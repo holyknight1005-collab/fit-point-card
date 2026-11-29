@@ -16986,6 +16986,17 @@ function ttsParseCell(raw) {
   if (tm) { start = tm[1].padStart(2, '0') + ':' + tm[2]; end = tm[3].padStart(2, '0') + ':' + tm[4]; t = (t.slice(0, tm.index) + ' ' + t.slice(tm.index + tm[0].length)).trim(); }
   const keep = t;   // 回番号を取る前（「やり直し講座①」のように名前に①がある授業のため）
   let cycMonth = null, cycNo = null;
+  // ks133: 合同の回「数学 合同 理系③・文系⑤」（ラベル＋回番号が2つ以上・前に空白）→ 授業ごとの回番号（joint）
+  const jm = t.match(/(?:^|\s)((?:[^\s・、,\/\d⓪①-⑳()]{1,8}\s*(?:\d{1,2}\s*[-ー－]\s*)?[⓪①-⑳]\s*[・、,\/]?\s*){2,})$/);
+  if (jm) {
+    const joint = [];
+    const re = /([^\s・、,\/\d⓪①-⑳()]{1,8})\s*(?:(\d{1,2})\s*[-ー－]\s*)?([⓪①-⑳])/g;
+    let g; while ((g = re.exec(jm[1]))) joint.push({ label: g[1], cycMonth: g[2] ? parseInt(g[2], 10) : null, cycNo: ttsCircNo(g[3]) });
+    const name = t.slice(0, t.length - jm[1].length).trim();
+    if (joint.length >= 2 && name) {   // 名前のあとに空白が要る（「数学 合同 理系③・文系⑤」）
+      return { name: name, keep: keep, cycMonth: null, cycNo: null, start: start, end: end, makeup: false, joint: joint };
+    }
+  }
   const cm = t.match(/(\d{1,2})\s*[-ー－]\s*([⓪①-⑳])\s*$/);
   if (cm) { cycMonth = parseInt(cm[1], 10); cycNo = ttsCircNo(cm[2]); t = t.slice(0, cm.index).trim(); }
   else { const cn = t.match(/([①-⑳])\s*$/); if (cn) { cycNo = ttsCircNo(cn[1]); t = t.slice(0, cn.index).trim(); } }
@@ -16993,6 +17004,12 @@ function ttsParseCell(raw) {
   let makeup = false;
   if (/\s*補習$/.test(t)) { makeup = true; t = t.replace(/\s*補習$/, '').trim(); }   // 「J北1年数学 補習」
   return { name: t, keep: keep, cycMonth: cycMonth, cycNo: cycNo, start: start, end: end, makeup: makeup };
+}
+// ks133: 合同の回の中から、その授業の回番号をえらぶ（label が入っていれば label、なければ授業名にラベルの文字が入っているか）
+function ttsJointPick(joint, cls, label) {
+  const L = ttsNorm(label || ''), cn = ttsNorm((cls && cls.name) || '');
+  for (const g of joint || []) { const gl = ttsNorm(g.label); if (L ? (gl === L || gl.endsWith(L) || L.endsWith(gl)) : (gl && cn.indexOf(gl) >= 0)) return g; }
+  return null;
 }
 // タブ全体 → { year, month, from, to, items:[{date, period, room, raw, teacher, ...ttsParseCell}] }
 function ttsParseTab(values) {
@@ -17134,18 +17151,19 @@ async function ttsCompare() {
   tts.scopeSet = scope;
   // 名前の覚え（tt_name_map）
   let map = [];
-  try { map = await sbGet('tt_name_map', 'select=id,gname,class_master_id,ignore,created_by&order=gname') || []; tts.mapOk = true; } catch (e) { tts.mapOk = false; }
+  try { map = await sbGet('tt_name_map', 'select=id,gname,class_master_id,ignore,created_by,label&order=gname') || []; tts.mapOk = true; tts.labelOk = true; }
+  catch (e) { tts.labelOk = false; try { map = await sbGet('tt_name_map', 'select=id,gname,class_master_id,ignore,created_by&order=gname') || []; tts.mapOk = true; } catch (e2) { tts.mapOk = false; } }   // ks133: label 列がまだないとき（SQL ac1 が先）
   tts.mapRows = map;
-  // 1つの名前に授業を2つ以上（「文系・理系合同」など）
+  // 1つの名前に授業を2つ以上（「文系・理系合同」など）。ks133: 授業ごとの label（合同の回番号の読み分け）
   const mapBy = {};
-  map.concat(Object.values(tts.localMap || {}).flat()).forEach(r => { const m = (mapBy[r.gname] = mapBy[r.gname] || { ignore: false, ids: [] }); if (r.ignore) m.ignore = true; else if (r.class_master_id && m.ids.indexOf(String(r.class_master_id)) < 0) m.ids.push(String(r.class_master_id)); });
+  map.concat(Object.values(tts.localMap || {}).flat()).forEach(r => { const m = (mapBy[r.gname] = mapBy[r.gname] || { ignore: false, ids: [], labels: {} }); if (r.ignore) m.ignore = true; else if (r.class_master_id && m.ids.indexOf(String(r.class_master_id)) < 0) { m.ids.push(String(r.class_master_id)); if (r.label) m.labels[String(r.class_master_id)] = r.label; } });
   // 授業名 → id（正規化した名前）
   const nameIdx = {}; all.forEach(c => { const k = ttsNorm(c.name); (nameIdx[k] = nameIdx[k] || []).push(String(c.id)); });
   const nameKeys = Object.keys(nameIdx).sort((a, b) => b.length - a.length);
   const resolve = (it) => {
     const k1 = ttsNorm(it.keep), k2 = ttsNorm(it.name);
-    for (const k of [k1, k2]) { const m = mapBy[k]; if (m) { if (m.ignore) return { ignore: true }; if (m.ids.length) return { ids: m.ids, how: 'map' }; } }
-    if (nameIdx[k1] && nameIdx[k1].length === 1) return { ids: [nameIdx[k1][0]], how: 'name', keepCyc: true };
+    for (const k of [k1, k2]) { const m = mapBy[k]; if (m) { if (m.ignore) return { ignore: true }; if (m.ids.length) return { ids: m.ids, how: 'map', labels: m.labels }; } }
+    if (!it.joint && nameIdx[k1] && nameIdx[k1].length === 1) return { ids: [nameIdx[k1][0]], how: 'name', keepCyc: true };
     if (nameIdx[k2] && nameIdx[k2].length === 1) return { ids: [nameIdx[k2][0]], how: 'name' };
     return null;
   };
@@ -17176,7 +17194,7 @@ async function ttsCompare() {
       // スタッフは、先生の行に自分の名前があるものだけ（責任者は全部）
       const fam = String(currentStaff.name || '').split(/[\s　]+/)[0];
       if (!(mgr && tts.scope !== 'mine') && fam && it.teacher.indexOf(fam) < 0) return;
-      (unmatched[k] = unmatched[k] || { key: k, name: it.name || it.keep, teacher: it.teacher, n: 0, dates: [], sug: suggest(ttsNorm(it.name)) });
+      (unmatched[k] = unmatched[k] || { key: k, name: it.name || it.keep, teacher: it.teacher, n: 0, dates: [], sug: suggest(ttsNorm(it.name)), jl: it.joint ? it.joint.map(g => g.label) : null });
       unmatched[k].n++; if (unmatched[k].dates.length < 4) unmatched[k].dates.push(it.date.slice(5).replace('-', '/') + ' ' + it.period + '限');
       return;
     }
@@ -17185,7 +17203,10 @@ async function ttsCompare() {
       if (!scope.has(id)) return;
       // 同じ授業・同じ日・同じ時刻が2つの時限の行に書いてあるとき（長い補習など）は1つに
       if (it.start && gItems.some(g => g.cid === id && g.date === it.date && g.start === it.start && g.end === it.end)) return;
-      gItems.push(Object.assign({}, it, { cid: id, how: r.how }));
+      // ks133: 合同の回は、その授業の label（なければ授業名にラベルが入っているか）の回番号
+      let jx = {};
+      if (it.joint) { const jg = ttsJointPick(it.joint, byId[id], (r.labels || {})[id]); jx = jg ? { cycMonth: jg.cycMonth, cycNo: jg.cycNo, jointLabel: jg.label } : { cycMonth: null, cycNo: null, jointMiss: true }; }
+      gItems.push(Object.assign({}, it, jx, { cid: id, how: r.how }));
     });
   });
   // ks125: 変則時間で2つ以上の時限をまたぐ授業（同じ授業・同じ日・となり合う時限）は1コマにまとめる（span に時限を持つ）
@@ -17251,6 +17272,7 @@ async function ttsCompare() {
         const am = s.cycle_month, gm = g.cycMonth != null ? g.cycMonth : (am != null ? +g.date.slice(5, 7) : null);   // 月なし＝授業日の月
         if (s.cycle_no !== g.cycNo || (gm != null && am !== gm)) ch.push({ k: 'cycle', t: (s.cycle_no != null ? ttsCycText(am, s.cycle_no) : '回なし') + ' → ' + ttsCycText(gm != null ? gm : am, g.cycNo) });
       }
+      if (g.jointMiss && !s.is_makeup) ch.push({ k: 'joint', t: 'この授業の回番号が Google に書いてありません（例「' + (g.name || '') + ' 理系③・文系⑤」）', soft: true });
       const ar = roomOf(s);
       if (g.room && g.room !== 'その他' && ar !== g.room) ch.push({ k: 'room', t: (ar ? dttRoomLabel(ar) : '教室未定') + ' → ' + dttRoomLabel(g.room), soft: true });
       if (ch.length) diffs.push({ type: 'change', cid: cid, date: d, g: g, s: s, ch: ch, on: ch.some(c => !c.soft) && !s.school, locked: false });
@@ -17298,7 +17320,7 @@ function ttsRender() {
       '<input type="checkbox" ' + (x.on ? 'checked ' : '') + (x.locked || x.applied ? 'disabled ' : '') + 'onchange="tts.diffs[' + i + '].on=this.checked" style="margin-top:3px;width:16px;height:16px">' +
       '<div style="flex:1">' + inner + (x.applied ? ' <b style="color:#1E8E3E">✓ 反映しました</b>' : '') + (x.err ? '<div style="color:#C0392B;font-size:12px">' + faiEsc(x.err) + '</div>' : '') + '</div></label>';
     const sect = (title, color, list, f) => list.length ? '<div style="' + card + ';border-left:5px solid ' + color + '"><b>' + title + '（' + list.length + '）</b>' + list.map(x => row(x, tts.diffs.indexOf(x), f(x))).join('') + '</div>' : '';
-    h += sect('🟢 Google だけにある → アプリに足す', '#1E8E3E', adds, x => '<b>' + faiEsc(ttsCname(x.cid)) + '</b> ' + ttsMd(x.date) + ' ' + x.g.period + '限' + (x.g.start ? ' ' + x.g.start + '〜' + x.g.end : '') + (x.g.makeup ? '・補習' : x.g.cycNo != null ? '　回：' + (x.g.cycMonth != null ? ttsCycText(x.g.cycMonth, x.g.cycNo) : ttpCirc(x.g.cycNo)) : '') +
+    h += sect('🟢 Google だけにある → アプリに足す', '#1E8E3E', adds, x => '<b>' + faiEsc(ttsCname(x.cid)) + '</b> ' + ttsMd(x.date) + ' ' + x.g.period + '限' + (x.g.start ? ' ' + x.g.start + '〜' + x.g.end : '') + (x.g.makeup ? '・補習' : x.g.cycNo != null ? '　回：' + (x.g.cycMonth != null ? ttsCycText(x.g.cycMonth, x.g.cycNo) : ttpCirc(x.g.cycNo)) + (x.g.jointLabel ? '（合同・' + faiEsc(x.g.jointLabel) + '）' : '') : '') + (x.g.jointMiss ? '<div style="font-size:11px;color:#C0392B">合同：この授業の回番号が Google に書いてありません（回なしで足します）</div>' : '') +
       '<div style="font-size:11px;color:var(--muted)">Google：' + faiEsc(x.g.raw) + (x.g.teacher ? '（' + faiEsc(x.g.teacher) + '）' : '') + '・' + faiEsc(dttRoomLabel(x.g.room)) + '</div>' +
       (x.applied ? '' : '<button onclick="event.preventDefault();event.stopPropagation();ttsToGoogle(' + tts.diffs.indexOf(x) + ',\'remove\')" style="' + FAI_BTN2 + ';padding:3px 8px;margin-top:4px">Google から消す</button>'));
     h += sect('🔴 アプリだけにある → アプリから消す', '#C0392B', rems, x => '<b>' + faiEsc(ttsCname(x.cid)) + '</b>' + (x.s.school ? '（' + faiEsc(x.s.school) + '）' : '') + ' ' + ttsMd(x.date) + ' ' + (x.s.period != null ? x.s.period + '限' : String(x.s.start_time || '').slice(0, 5)) + (x.s.cycle_no != null && !x.s.is_makeup ? '　回：' + ttsCycText(x.s.cycle_month, x.s.cycle_no) : '') + (x.s.is_makeup ? '・補習' : '') +
@@ -17306,7 +17328,7 @@ function ttsRender() {
       (x.applied ? '' : '<button onclick="event.preventDefault();event.stopPropagation();ttsToGoogle(' + tts.diffs.indexOf(x) + ',\'add\')" style="' + FAI_BTN2 + ';padding:3px 8px;margin-top:4px">📅 Google に書く</button>'));
     const roomOnly = chs.filter(x => !x.applied && x.ch.every(c => c.k === 'room'));
     if (roomOnly.length) h += '<div style="text-align:right;margin:-2px 0 6px"><button onclick="ttsRoomsToGoogle()" style="' + FAI_BTN2 + ';padding:4px 10px">📅 教室のちがい（' + roomOnly.length + '件）を全部 Google をアプリに合わせる</button></div>';
-    h += sect('🟡 ちがうところ → アプリを Google に合わせる', '#E0A800', chs, x => '<b>' + faiEsc(ttsCname(x.cid)) + '</b>' + (x.s.school ? '（' + faiEsc(x.s.school) + '）' : '') + ' ' + ttsMd(x.date) + '<div style="font-size:12px">' + x.ch.map(c => ({ period: '時限', time: '時刻', cycle: '回番号', room: '教室' })[c.k] + '：' + faiEsc(c.t)).join('　') + '</div>' +
+    h += sect('🟡 ちがうところ → アプリを Google に合わせる', '#E0A800', chs, x => '<b>' + faiEsc(ttsCname(x.cid)) + '</b>' + (x.s.school ? '（' + faiEsc(x.s.school) + '）' : '') + ' ' + ttsMd(x.date) + '<div style="font-size:12px">' + x.ch.map(c => ({ period: '時限', time: '時刻', cycle: '回番号', room: '教室', joint: '合同' })[c.k] + '：' + faiEsc(c.t)).join('　') + '</div>' +
       (x.ch.some(c => c.soft) && !x.ch.some(c => !c.soft) ? '<div style="font-size:11px;color:var(--muted)">教室だけのちがいは、はじめはチェックを外しています</div>' + (x.applied ? '' : '<button onclick="event.preventDefault();event.stopPropagation();ttsToGoogle(' + tts.diffs.indexOf(x) + ',\'room\')" style="' + FAI_BTN2 + ';padding:3px 8px;margin-top:4px">📅 Google をアプリに合わせる</button>') : '') + (x.s.school ? '<div style="font-size:11px;color:var(--muted)">学校別の回なので、はじめはチェックを外しています</div>' : ''));
     if (tts.diffs.some(x => !x.applied)) h += '<div style="position:sticky;bottom:0;background:var(--bg);padding:10px 0"><button onclick="ttsApply()" style="' + FAI_BTN + ';width:100%;padding:12px">✅ チェックしたものを反映（アプリを直す）</button></div>';
   }
@@ -17323,7 +17345,7 @@ function ttsRender() {
   if (tts.mapRows && tts.mapRows.length) {
     const mine = tts.mapRows.filter(r => mgr || String(r.created_by) === String(currentStaff.id));
     if (mine.length) h += '<details style="' + card + '"><summary style="cursor:pointer;font-size:13px;font-weight:700">🧠 覚えた名前（' + mine.length + '）</summary><div style="font-size:11px;color:var(--muted);margin:4px 0">まちがえて覚えたときは「消す」。' + (mgr ? '責任者は全部、' : '') + '自分が覚えさせたものを消せます。</div>' +
-      mine.map(r => '<div style="display:flex;gap:8px;align-items:center;padding:4px 0;border-top:1px solid var(--border);font-size:12px"><span style="flex:1">' + faiEsc(r.gname) + ' → ' + (r.ignore ? 'アプリにない講座' : faiEsc(ttsCname(r.class_master_id))) + '</span><button onclick="ttsDelMap(\'' + r.id + '\')" style="' + FAI_BTN2 + ';padding:3px 8px">消す</button></div>').join('') + '</details>';
+      mine.map(r => '<div style="display:flex;gap:8px;align-items:center;padding:4px 0;border-top:1px solid var(--border);font-size:12px"><span style="flex:1">' + faiEsc(r.gname) + ' → ' + (r.ignore ? 'アプリにない講座' : faiEsc(ttsCname(r.class_master_id))) + (r.label ? ' <span style="color:#7F8C8D">（合同：' + faiEsc(r.label) + '）</span>' : '') + '</span>' + (!r.ignore && tts.labelOk ? '<button onclick="ttsEditLabel(\'' + r.id + '\')" style="' + FAI_BTN2 + ';padding:3px 8px">合同の名前</button>' : '') + '<button onclick="ttsDelMap(\'' + r.id + '\')" style="' + FAI_BTN2 + ';padding:3px 8px">消す</button></div>').join('') + '</details>';
   }
   body.innerHTML = h;
 }
@@ -17335,6 +17357,15 @@ async function ttsSaveMap(i) {
   if (!u || !vals.length) { showToast('授業を選んでください', 'error'); return; }
   const ignore = vals.indexOf('__ignore__') >= 0;
   const rows = ignore ? [{ gname: u.key, class_master_id: null, ignore: true, created_by: currentStaff.id }] : vals.map(v => ({ gname: u.key, class_master_id: v, ignore: false, created_by: currentStaff.id }));
+  // ks133: 合同の名前（理系③・文系⑤）なら、授業ごとにどのラベルかを入れる（授業名に入っていればそれ・なければ聞く）
+  if (!ignore && u.jl && u.jl.length && tts.labelOk !== false) {
+    for (const r of rows) {
+      const c = (tts.byId || {})[String(r.class_master_id)];
+      const hit = u.jl.find(l => ttsNorm((c && c.name) || '').indexOf(ttsNorm(l)) >= 0);
+      const ans = hit || prompt('「' + ((c && c.name) || '') + '」は、合同の名前のどの回番号ですか？\n（' + u.jl.join('・') + ' のどれかを入力）', u.jl[rows.indexOf(r)] || '');
+      if (ans && ans.trim()) r.label = ans.trim();
+    }
+  }
   try {
     for (const r of rows) await sbPost('tt_name_map', r);
     showToast('「' + u.name + '」を覚えました' + (rows.length > 1 ? '（' + rows.length + 'つの授業）' : ''), 'success');
@@ -17343,6 +17374,14 @@ async function ttsSaveMap(i) {
     if (/23505|duplicate/.test(msg)) showToast('1つの名前に2つ以上の授業を覚えるには SQL tt2 が先です（1つ目だけ覚えました）', 'error');
     else { tts.localMap = tts.localMap || {}; tts.localMap[u.key] = rows; showToast('この画面を閉じるまでだけ覚えます（SQL tt1 が先）', 'info'); }
   }
+  await ttsRun();
+}
+// ks133: 覚えた名前に、合同の回番号のラベル（理系・文系など）を入れる・直す
+async function ttsEditLabel(id) {
+  const r = (tts.mapRows || []).find(x => String(x.id) === String(id)); if (!r) return;
+  const v = prompt('「' + ttsCname(r.class_master_id) + '」の合同のラベル（Google に「理系③・文系⑤」と書くときの「理系」など。空にすると消します）', r.label || '');
+  if (v === null) return;
+  try { await sbPatch('tt_name_map', 'id=eq.' + id, { label: v.trim() || null }); showToast('入れました', 'success'); } catch (e) { showToast('入れられませんでした（SQL ac1 が先）', 'error'); }
   await ttsRun();
 }
 async function ttsDelMap(id) {
@@ -17424,6 +17463,7 @@ async function ttsApply() {
           if (c.k === 'cycle') { const m = g.cycMonth != null ? g.cycMonth : (s.cycle_month != null ? +g.date.slice(5, 7) : null); patch.cycle_no = g.cycNo; patch.cycle_month = m; patch.cycle_year = m != null ? ttsCycYear(g.date, m) : (s.cycle_year || +g.date.slice(0, 4)); }
           if (c.k === 'room' && DTT_ROOMS.some(r => r.key === g.room)) patch.room = g.room;
         });
+        if (!Object.keys(patch).length) throw new Error('合同の回番号は、Google に「理系③・文系⑤」の形で書いてから、もう一度くらべてください');   // ks133
         await sbPatch('class_sessions', 'id=eq.' + s.id, patch);
         // 時限が変わったら出欠もいっしょに移す（同じ時限に同じ授業のほかの回が残らないとき）
         if (patch.period != null && patch.period !== s.period) {
@@ -17548,6 +17588,7 @@ async function ttpPush(ops, opts) {
       const Lt = await layoutFor(s.session_date); if (Lt.error) { out.ng.push(lb + '：' + Lt.error); continue; }
       const its = gHas(Lt, s.class_master_id, s.session_date, s.period, String(s.start_time || '').slice(0, 5));
       if (!its.length) { out.ok.push(lb + '：Google にはもともとありません'); continue; }
+      if (its[0].joint) { out.ng.push(lb + '：Google は合同のマス（' + its[0].raw + '）なので、手で直してください'); continue; }   // ks133
       const op = { label: lb + '（Google から消す）', cells: [] };
       clearItem(op, Lt, its[0]);
       plan.push(op);
@@ -17579,6 +17620,7 @@ async function ttpPush(ops, opts) {
       const col = Lt.colOf[s.session_date];
       if (col == null) { out.ng.push(lb + '：Google のタブにその日の列がありません'); continue; }
       const have = gHas(Lt, s.class_master_id, s.session_date, s.period, '');
+      if (have.some(i => i.joint)) { if (!q0.chain) out.ok.push(lb + '：Google に合同の回で入っています'); continue; }   // ks133: 合同のマスは書かない・動かさない
       if (have.some(i => i.row === rr.row)) { if (!q0.chain) out.ok.push(lb + '：Google にもう入っています'); continue; }
       const moveFrom = have[0] || null;   // ほかの教室の行にある → 動かす
       const occ = cellNow(Lt, rr.row, col).trim();
@@ -17586,13 +17628,13 @@ async function ttpPush(ops, opts) {
       if (occ) {
         const oit0 = Lt.P.items.find(i => i.row === rr.row && i.col === col && String(i.raw).trim() === occ);
         // 2つの授業がおたがいの教室へ（入れ替え）：相手もあとで動かす予定なら、相手のマスを先にどかす
-        if (oit0 && idsOf(oit0).some(oid => pend.has(qkey(oid, s.session_date, s.period)))) evict = oit0;
+        if (oit0 && !oit0.joint && idsOf(oit0).some(oid => pend.has(qkey(oid, s.session_date, s.period)))) evict = oit0;
       }
       if (occ && !evict) {
         // 行き先にいる授業：アプリでその日・その時限に別の教室へ動いていれば、いっしょに動かす
         const oit = Lt.P.items.find(i => i.row === rr.row && i.col === col && String(i.raw).trim() === occ);
         let chained = false;
-        if (oit) {
+        if (oit && !oit.joint) {
           for (const oid of idsOf(oit)) {
             const os = await sessOf(oid, s.session_date, s.period);
             if (!os) continue;
