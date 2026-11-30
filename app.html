@@ -7336,7 +7336,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261201ks140';   // ks140: 10/1〜11/30 の授業の報告書が 12/5 までに入っていなければ、12/6 に主担当へ1回だけ −3（ref report_past|2026-12|staff）
+const APP_VERSION = '20261201ks141';   // ks141: 抜けゼロのボーナス（1週間〔月〜日〕に −1 が1回もなく +1 が1回以上 → 翌週 +3／1か月 → 翌月 +5）
+// (ks140)   // ks140: 10/1〜11/30 の授業の報告書が 12/5 までに入っていなければ、12/6 に主担当へ1回だけ −3（ref report_past|2026-12|staff）
 // (ks139)   // ks139: 授業報告を「授業・日付・学校」で1つに（class_reports.school・SQL rp1）。学校別に分かれた回は学校ごとに報告書。学校なしの古い報告書はその日の全部の回をまかなう。書いた・まだを見るところ（今日の授業・未記入の窓・カレンダー・未入力一覧・出席表チェック・ポイント）を学校ごとに
 // (ks138)   // ks138: 同じ授業・同じ日・同じ限が学校ごとに分かれているとき、カレンダーの「入力する」・今日の授業から出席を開くと、いつも最初の学校が開いていた → 学校も渡して、その学校の回を開く
 // (ks137)   // ks137: 生徒のカレンダーに「冬期講習の時間割を設定中」（12/16〜1/17・共通テストまで）の帯・期間の日をうすい水色・日付の窓に一言。1/17 をすぎたら自動で出ない
@@ -13182,7 +13183,7 @@ function toggleMyPointLogs() {
   box.style.display = myPtLogOpen ? 'block' : 'none';
   if (myPtLogOpen) loadMyPointLogs();
 }
-const SP_KIND_LABEL = { todo: '✅ ToDo', todo_late: '⏰ ToDo 期限切れ', report: '📝 報告書', report_late: '📝 報告書 未記入', report_past: '📝 10〜11月の報告書', sv_report: '🪑 監督報告', sv_late: '🪑 監督報告 未記入', sv_kizuki: '💡 気づき', manual: '✋ 手で調整', reset: '🔄 リセット' };
+const SP_KIND_LABEL = { todo: '✅ ToDo', todo_late: '⏰ ToDo 期限切れ', report: '📝 報告書', report_late: '📝 報告書 未記入', report_past: '📝 10〜11月の報告書', bonus_week: '🏅 抜けゼロ（週）', bonus_month: '🏆 抜けゼロ（月）', sv_report: '🪑 監督報告', sv_late: '🪑 監督報告 未記入', sv_kizuki: '💡 気づき', manual: '✋ 手で調整', reset: '🔄 リセット' };
 async function loadMyPointLogs() {
   const box = document.getElementById('home-points-mylog');
   if (!box || !currentStaff) return;
@@ -13227,7 +13228,7 @@ async function loadMyPointLogs() {
           '<span style="font-family:\'DM Mono\',monospace;font-weight:700;flex-shrink:0;color:' + (d < 0 ? '#C0392B' : '#2E7D32') + '">' + (d > 0 ? '+' : '') + d + '</span></div>';
       }).join('') + '</div>';
     }
-    h += '<div style="font-size:10.5px;color:var(--muted);margin-top:6px;line-height:1.6">ToDo 完了 +1・期限切れ 1日 −1／報告書 翌日まで +1・3日すぎて1日 −1／監督報告 当日 +1・翌日から1日 −1</div>';
+    h += '<div style="font-size:10.5px;color:var(--muted);margin-top:6px;line-height:1.6">ToDo 完了 +1・期限切れ 1日 −1／報告書 翌日まで +1・3日すぎて1日 −1／監督報告 当日 +1・翌日から1日 −1／抜けゼロ 1週間 +3・1か月 +5</div>';
     box.innerHTML = h;
   } catch (e) {
     box.innerHTML = '<div style="font-size:12px;color:var(--muted)">内訳を読み込めませんでした</div>';
@@ -28145,6 +28146,53 @@ async function spSweepPastReports(today) {
     await staffPointAdd(uid, SP_PAST_REPORT.delta, 'report_past', '10〜11月の報告書が 12/5 までに入っていなかった（' + missByTeacher[uid] + '件）', ref);
   }
 }
+// ks141: 抜けゼロのボーナス。−1 の日は ref_key の最後の日付（なければ記録した日）で数える
+const SP_BONUS = { week: 3, month: 5, since: '2026-11-30' };
+const SP_MINUS_KINDS = ['todo', 'todo_late', 'report_late', 'sv_late', 'report_past'];
+function spLogDay(l) {
+  const m = String(l.ref_key || '').match(/\|(\d{4}-\d{2}-\d{2})$/);
+  return m ? m[1] : toJSTDateStr(new Date(l.created_at));
+}
+async function spSweepBonus(today) {
+  const thisMon = svdgMonday(today);
+  const lastMon = spAddDays(thisMon, -7);
+  const ym = today.slice(0, 7);
+  const a = ym.split('-').map(Number);
+  const pm = a[1] === 1 ? (a[0] - 1) + '-12' : a[0] + '-' + String(a[1] - 1).padStart(2, '0');
+  const pmFrom = pm + '-01', pmTo = spAddDays(ym + '-01', -1);
+  const doWeek = lastMon >= SP_BONUS.since;
+  const doMonth = pmFrom >= '2026-12-01';
+  if (!doWeek && !doMonth) return;
+  const from = doMonth ? (pmFrom < lastMon ? pmFrom : lastMon) : lastMon;
+  // 日付の ref は記録が数日あとになることがあるので、少し先まで読む
+  const logs = await sbGetAll('staff_point_logs', 'created_at=gte.' + from + 'T00:00:00%2B09:00&select=staff_id,delta,kind,ref_key,created_at') || [];
+  const st = await sbGet('staff', 'is_active=eq.true&select=id,staff_id') || [];
+  const refs = await spLoadRefSet();
+  const judge = (uid, d1, d2) => {
+    let plus = 0, minus = 0;
+    logs.forEach(l => {
+      if (l.staff_id !== uid) return;
+      const d = spLogDay(l);
+      if (d < d1 || d > d2) return;
+      if ((l.delta || 0) < 0 && SP_MINUS_KINDS.indexOf(l.kind) !== -1) minus++;
+      else if ((l.delta || 0) > 0 && l.kind !== 'manual' && l.kind !== 'reset' && String(l.kind || '').indexOf('bonus') !== 0) plus++;
+    });
+    return plus > 0 && minus === 0;
+  };
+  for (const x of st) {
+    if (String(x.staff_id || '').toLowerCase() === 'fit001') continue;
+    if (doWeek) {
+      const ref = 'bonus_week|' + lastMon + '|' + x.id;
+      if (!refs.has(ref) && judge(x.id, lastMon, spAddDays(lastMon, 6)))
+        await staffPointAdd(x.id, SP_BONUS.week, 'bonus_week', '🏅 抜けゼロ（' + spMd(lastMon) + '〜' + spMd(spAddDays(lastMon, 6)) + '）', ref);
+    }
+    if (doMonth) {
+      const ref = 'bonus_month|' + pm + '|' + x.id;
+      if (!refs.has(ref) && judge(x.id, pmFrom, pmTo))
+        await staffPointAdd(x.id, SP_BONUS.month, 'bonus_month', '🏆 抜けゼロ（' + Number(pm.slice(5)) + '月）', ref);
+    }
+  }
+}
 async function spSweepSupervision(today) {
   const rows = await sbGetAll('supervision_assignments',
     'cancelled=eq.false&sv_date=gte.' + STAFF_PT_RULE_SINCE + '&sv_date=lte.' + today + '&select=id,sv_date,period,staff_id,report_text,handover_text,reported_at') || [];
@@ -28187,6 +28235,7 @@ async function runStaffPointSweep() {
   try { await spSweepReports(today); } catch (e) { console.warn('report point sweep', e && e.message); }
   try { await spSweepPastReports(today); } catch (e) { console.warn('past report sweep', e && e.message); }   // ks140
   try { await spSweepSupervision(today); } catch (e) { console.warn('sv point sweep', e && e.message); }
+  try { await spSweepBonus(today); } catch (e) { console.warn('bonus sweep', e && e.message); }   // ks141（−1 を先に付けてから）
   try { if (isManagerStaff()) await svMonthlyKizukiTodo(); } catch (e) {}   // ks136
   try { if (typeof loadHomeStaffPoints === 'function') loadHomeStaffPoints(); } catch (e) {}
 }
