@@ -7336,7 +7336,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261201ks139';   // ks139: 授業報告を「授業・日付・学校」で1つに（class_reports.school・SQL rp1）。学校別に分かれた回は学校ごとに報告書。学校なしの古い報告書はその日の全部の回をまかなう。書いた・まだを見るところ（今日の授業・未記入の窓・カレンダー・未入力一覧・出席表チェック・ポイント）を学校ごとに
+const APP_VERSION = '20261201ks140';   // ks140: 10/1〜11/30 の授業の報告書が 12/5 までに入っていなければ、12/6 に主担当へ1回だけ −3（ref report_past|2026-12|staff）
+// (ks139)   // ks139: 授業報告を「授業・日付・学校」で1つに（class_reports.school・SQL rp1）。学校別に分かれた回は学校ごとに報告書。学校なしの古い報告書はその日の全部の回をまかなう。書いた・まだを見るところ（今日の授業・未記入の窓・カレンダー・未入力一覧・出席表チェック・ポイント）を学校ごとに
 // (ks138)   // ks138: 同じ授業・同じ日・同じ限が学校ごとに分かれているとき、カレンダーの「入力する」・今日の授業から出席を開くと、いつも最初の学校が開いていた → 学校も渡して、その学校の回を開く
 // (ks137)   // ks137: 生徒のカレンダーに「冬期講習の時間割を設定中」（12/16〜1/17・共通テストまで）の帯・期間の日をうすい水色・日付の窓に一言。1/17 をすぎたら自動で出ない
 // (ks136)   // ks136: 監督報告に「💡 改善したいこと」（kizuki_text・書いたら +1）・監督報告一覧に未記入（人ごと）・💡 週のまとめ（fit-ai ai7・表 sv_weekly_digests・SQL sv1）・毎月1日に責任者へ「先月の気づき」ToDo（2027-01〜）
@@ -13181,7 +13182,7 @@ function toggleMyPointLogs() {
   box.style.display = myPtLogOpen ? 'block' : 'none';
   if (myPtLogOpen) loadMyPointLogs();
 }
-const SP_KIND_LABEL = { todo: '✅ ToDo', todo_late: '⏰ ToDo 期限切れ', report: '📝 報告書', report_late: '📝 報告書 未記入', sv_report: '🪑 監督報告', sv_late: '🪑 監督報告 未記入', sv_kizuki: '💡 気づき', manual: '✋ 手で調整', reset: '🔄 リセット' };
+const SP_KIND_LABEL = { todo: '✅ ToDo', todo_late: '⏰ ToDo 期限切れ', report: '📝 報告書', report_late: '📝 報告書 未記入', report_past: '📝 10〜11月の報告書', sv_report: '🪑 監督報告', sv_late: '🪑 監督報告 未記入', sv_kizuki: '💡 気づき', manual: '✋ 手で調整', reset: '🔄 リセット' };
 async function loadMyPointLogs() {
   const box = document.getElementById('home-points-mylog');
   if (!box || !currentStaff) return;
@@ -28117,6 +28118,33 @@ async function spSweepReports(today) {
     }
   }
 }
+// ks140: 古い報告書（10/1〜11/30 の授業）：12/5 までに全部入っていなければ、12/6 に主担当へ1回だけ −3（何件残っていても −3）
+const SP_PAST_REPORT = { from: '2026-10-01', to: '2026-11-30', deadline: '2026-12-05', delta: -3, ref: 'report_past|2026-12' };
+async function spSweepPastReports(today) {
+  if (today <= SP_PAST_REPORT.deadline) return;
+  const refs = await spLoadRefSet();
+  const classes = await sbGetAll('class_master', 'select=id,name,category,teacher_staff_id') || [];
+  const cmap = {};
+  classes.forEach(c => { if (c.teacher_staff_id && !isReportExemptClass(c)) cmap[c.id] = c; });
+  const [sessions, reports] = await Promise.all([
+    sbGetAll('class_sessions', 'session_date=gte.' + SP_PAST_REPORT.from + '&session_date=lte.' + SP_PAST_REPORT.to + '&select=class_master_id,session_date,school'),
+    sbGetAll('class_reports', 'session_date=gte.' + SP_PAST_REPORT.from + '&session_date=lte.' + SP_PAST_REPORT.to + '&select=class_master_id,session_date,school,theme,content,student_notes')
+  ]);
+  const filled = new Set();
+  (reports || []).forEach(r => { if (spReportFilled(r)) repSetAdd(filled, r.class_master_id, r.session_date, r.school); });
+  const missByTeacher = {};
+  (sessions || []).forEach(ss => {
+    const c = cmap[ss.class_master_id];
+    if (!c) return;
+    if (repSetHas(filled, ss.class_master_id, ss.session_date, ss.school)) return;
+    missByTeacher[c.teacher_staff_id] = (missByTeacher[c.teacher_staff_id] || 0) + 1;
+  });
+  for (const uid of Object.keys(missByTeacher)) {
+    const ref = SP_PAST_REPORT.ref + '|' + uid;
+    if (refs.has(ref)) continue;
+    await staffPointAdd(uid, SP_PAST_REPORT.delta, 'report_past', '10〜11月の報告書が 12/5 までに入っていなかった（' + missByTeacher[uid] + '件）', ref);
+  }
+}
 async function spSweepSupervision(today) {
   const rows = await sbGetAll('supervision_assignments',
     'cancelled=eq.false&sv_date=gte.' + STAFF_PT_RULE_SINCE + '&sv_date=lte.' + today + '&select=id,sv_date,period,staff_id,report_text,handover_text,reported_at') || [];
@@ -28157,6 +28185,7 @@ async function runStaffPointSweep() {
   try { await runTodoPenaltySweep(); } catch (e) {}
   if (today < STAFF_PT_RULE_SINCE) return;
   try { await spSweepReports(today); } catch (e) { console.warn('report point sweep', e && e.message); }
+  try { await spSweepPastReports(today); } catch (e) { console.warn('past report sweep', e && e.message); }   // ks140
   try { await spSweepSupervision(today); } catch (e) { console.warn('sv point sweep', e && e.message); }
   try { if (isManagerStaff()) await svMonthlyKizukiTodo(); } catch (e) {}   // ks136
   try { if (typeof loadHomeStaffPoints === 'function') loadHomeStaffPoints(); } catch (e) {}
