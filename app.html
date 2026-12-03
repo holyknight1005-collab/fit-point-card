@@ -7336,7 +7336,7 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261202ks146';   // ks143: 🤖 J AI（試作・画面だけ）理系部の5人〔石田・菊池・久葉・竹田・天宮〕だけメニュー「授業・時間割」に。生徒の画面（授業→プリント→問題→つまずき→答え→わかった／先生に送る・写真の質問 10pt）と先生の画面の見本。AI は呼ばない／ks142: ks142: ToDo の締め切りを「その日の翌2時まで」に（todoTodayJST・期限切れ／遅れ／−1 は2時で日が変わる・表示に「翌2時まで」）／ks141: ks141: 抜けゼロのボーナス（1週間〔月〜日〕に −1 が1回もなく +1 が1回以上 → 翌週 +3／1か月 → 翌月 +5）
+const APP_VERSION = '20261203ks147';   // ks147: 🤖 J AI 授業ごとの入口（生徒のホームに「📘 北2年数学」など。jai_classes の entry_label・subject・entry_sort・show_entry で決める・同じ名前の授業は1つ）→ プリント（新しい順）→ 問題 → 発問モード（fit-ai ai9 action=jprint・ask を1つずつ・答えを AI がくらべる・2回まちがえたら答え・最後に記述の解答・先生へ＝fit_stu_msgs）。SQL jai4／ks146: ks143: 🤖 J AI（試作・画面だけ）理系部の5人〔石田・菊池・久葉・竹田・天宮〕だけメニュー「授業・時間割」に。生徒の画面（授業→プリント→問題→つまずき→答え→わかった／先生に送る・写真の質問 10pt）と先生の画面の見本。AI は呼ばない／ks142: ks142: ToDo の締め切りを「その日の翌2時まで」に（todoTodayJST・期限切れ／遅れ／−1 は2時で日が変わる・表示に「翌2時まで」）／ks141: ks141: 抜けゼロのボーナス（1週間〔月〜日〕に −1 が1回もなく +1 が1回以上 → 翌週 +3／1か月 → 翌月 +5）
 // (ks140)   // ks140: 10/1〜11/30 の授業の報告書が 12/5 までに入っていなければ、12/6 に主担当へ1回だけ −3（ref report_past|2026-12|staff）
 // (ks139)   // ks139: 授業報告を「授業・日付・学校」で1つに（class_reports.school・SQL rp1）。学校別に分かれた回は学校ごとに報告書。学校なしの古い報告書はその日の全部の回をまかなう。書いた・まだを見るところ（今日の授業・未記入の窓・カレンダー・未入力一覧・出席表チェック・ポイント）を学校ごとに
 // (ks138)   // ks138: 同じ授業・同じ日・同じ限が学校ごとに分かれているとき、カレンダーの「入力する」・今日の授業から出席を開くと、いつも最初の学校が開いていた → 学校も渡して、その学校の回を開く
@@ -11964,6 +11964,7 @@ function initStudentScreen() {
   fitPwCheckBanner();   // 20261107ks40: まだ5桁の子に新しいパスワードをすすめる
   try { if (typeof demoViewActive === 'undefined' || !demoViewActive) setTimeout(stuGuideMaybe, 600); } catch (e) {}   // 20261107ks41: はじめての子に使い方
   try { setTimeout(stuMsgBadgeStart, 1200); } catch (e) {}   // 20261115ks97: 先生からの返事の赤い数字
+  try { setTimeout(stuJaiMount, 900); } catch (e) {}   // ks147: 🤖 J AI の授業ごとの入口（jai_classes.show_entry の授業を受けている子だけ）
   animatePoints(document.getElementById('student-points'), s.points);
   loadTotalEarnedPoints();
   placeProfileButton();
@@ -79289,6 +79290,237 @@ async function mcRefreshRow(r) {
     // 前後の回のテーマ表示用
     if (c) { var th = String((document.getElementById('att-report-theme') || {}).value || (document.getElementById('att-report-content') || {}).value || '').trim(); if (th) c.themes[r.date] = th; }
   } catch (e) {}
+}
+
+// ===== ks147: 🤖 J AI 授業ごとの入口（生徒）＋ 授業プリントの発問モード（fit-ai ai9 action=jprint）=====
+// 入口は表で決める：jai_classes の entry_label（入口の名前）・subject・entry_sort・show_entry。同じ名前の授業は1つの入口（北2年＝文系・理系）。
+//   授業を足すときは SQL（jai_classes に1行＋jai_problems）だけ。app.html は直さなくてよい。SQL jai4・fit-ai ai9 が先
+// 入口 → プリント一覧（新しい順）→ 問題 → 発問モード（ask を1つずつ。答え〔文・🎤・📷〕を AI が steps の text とくらべる。
+//   合っていたら text → 次の ask／ちがったら どこがちがうか・何を確かめるか だけ／2回まちがえたら text → 次へ。全部終わったら記述の解答）
+//   わからないまま → 「先生に送る」で担当の先生の「生徒からの連絡」に届く。回数：1人1日10問（同じ問題の続きは数えない）
+const JSI_SUBJ_IC = { '数学': '📘', '物理': '🧲', '化学': '⚗️' };
+let jsiS = null;   // { step, entries, rows, entry, print, prob, th, msgs, busy, images, left, showHint }
+function jsiEsc(s) { return escapeHtml(s == null ? '' : String(s)); }
+// 数式（KaTeX）。jsDelivr から1回だけ読む。読めないときは文字のまま
+let jsiKatexP = null;
+function jsiKatex() {
+  if (window.renderMathInElement) return Promise.resolve(true);
+  if (jsiKatexP) return jsiKatexP;
+  const add = (tag, attrs) => new Promise((res, rej) => { const e = document.createElement(tag); Object.assign(e, attrs); e.onload = res; e.onerror = rej; document.head.appendChild(e); });
+  const base = 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/';
+  jsiKatexP = add('link', { rel: 'stylesheet', href: base + 'katex.min.css' }).catch(() => {})
+    .then(() => add('script', { src: base + 'katex.min.js' }))
+    .then(() => add('script', { src: base + 'contrib/auto-render.min.js' }))
+    .then(() => true).catch(() => { jsiKatexP = null; return false; });
+  return jsiKatexP;
+}
+function jsiMath(el) {
+  if (!el) return;
+  jsiKatex().then(ok => { if (!ok || !window.renderMathInElement) return; try {
+    window.renderMathInElement(el, { delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }, { left: '\\(', right: '\\)', display: false }], throwOnError: false });
+  } catch (e) {} });
+}
+
+// 生徒のホームに「🤖 J AI に聞く」と入口のボタン（受けている授業に入口があるときだけ）
+async function stuJaiMount() {
+  try {
+    if (!currentStudent || (typeof demoViewActive !== 'undefined' && demoViewActive)) return;
+    const ents = await fitRpc('jai_my_entries', {});
+    const home = document.getElementById('stu-pane-home');
+    const old = document.getElementById('stu-jai-card'); if (old) old.remove();
+    if (!home || !ents || !ents.length) return;
+    jsiS = Object.assign(jsiS || {}, { entries: ents });
+    const c = document.createElement('div'); c.id = 'stu-jai-card';
+    c.style.cssText = 'background:#EEF7FC;border:1.5px solid #9FD3EC;border-radius:18px;padding:12px 14px;color:#1F3A4D';
+    c.innerHTML = '<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px"><img src="' + JAI_ICON + '" alt="" style="width:40px;height:40px;border-radius:50%;object-fit:cover;border:2px solid #7FC8E8">' +
+      '<div style="flex:1"><div style="font-size:15px;font-weight:800">🤖 J AI に聞く</div><div style="font-size:11px;color:#4A6B80">授業プリントの問題を、1歩ずつ一緒に解こう</div></div></div>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:8px">' + ents.map((e, i) => '<button onclick="openStuJai(' + i + ')" style="flex:1 1 140px;padding:11px 12px;border:1.5px solid #7FC8E8;border-radius:14px;background:#fff;font-size:15px;font-weight:800;color:#1F3A4D;cursor:pointer;font-family:inherit;text-align:left">' + (JSI_SUBJ_IC[e.subject] || '📘') + ' ' + jsiEsc(e.entry_label) + '</button>').join('') + '</div>';
+    const ttl = home.querySelector('.stu-pane-title');
+    home.insertBefore(c, ttl ? ttl.nextSibling : home.firstChild);
+  } catch (e) { /* jai4 がまだ・入口なし → 出さない */ }
+}
+async function openStuJai(entryIdx) {
+  if (!currentStudent) return;
+  jsiS = Object.assign({ step: 'home', entries: [], rows: null, entry: null, print: null, prob: null, th: null, msgs: [], busy: false, images: [], left: null, showHint: false }, { entries: (jsiS && jsiS.entries) || [] });
+  let el = document.getElementById('jsi-screen');
+  if (!el) {
+    el = document.createElement('div'); el.id = 'jsi-screen';
+    el.style.cssText = 'position:fixed;inset:0;z-index:690;background:var(--bg);display:flex;flex-direction:column;overflow:hidden';
+    el.innerHTML = '<div style="display:flex;align-items:center;gap:10px;padding:12px 16px;background:var(--surface);border-bottom:1px solid var(--border)">' +
+      '<img src="' + JAI_ICON + '" alt="" style="width:30px;height:30px;border-radius:50%;object-fit:cover;border:2px solid #7FC8E8">' +
+      '<div style="font-size:17px;font-weight:800;color:var(--text);flex:1">J AI に聞く</div>' +
+      '<button onclick="jsiClose()" style="background:none;border:1px solid var(--border);border-radius:8px;padding:6px 12px;font-size:12px;color:var(--muted);cursor:pointer;font-family:inherit">閉じる</button></div>' +
+      '<div id="jsi-body" style="flex:1;overflow-y:auto;padding:12px 16px 80px;max-width:640px;width:100%;margin:0 auto;box-sizing:border-box"></div>';
+    document.body.appendChild(el);
+  }
+  el.style.display = 'flex';
+  jsiKatex();
+  jsiRender();
+  try {
+    const both = await Promise.all([fitRpc('jai_my_entries', {}), fitRpc('jai_problem_list', {})]);
+    jsiS.entries = both[0] || []; jsiS.rows = both[1] || [];
+  } catch (e) { jsiS.rows = []; jsiS.err = 'まだ使えません（準備中です）'; }
+  if (entryIdx != null && jsiS.entries[entryIdx]) { jsiS.entry = jsiS.entries[entryIdx].entry_label; jsiS.step = 'prints'; }
+  else if (jsiS.entries.length === 1) { jsiS.entry = jsiS.entries[0].entry_label; jsiS.step = 'prints'; }
+  jsiRender();
+  faiCall('jprint', { op: 'usage' }).then(j => { if (j && j.ok) { jsiS.left = j.left; const e = document.getElementById('jsi-left'); if (e) e.textContent = '今日あと ' + j.left + ' 問'; } });
+}
+function jsiClose() { const el = document.getElementById('jsi-screen'); if (el) el.style.display = 'none'; if (jsiRecog) { try { jsiRecog.stop(); } catch (e) {} } }
+function jsiGo(p) { Object.assign(jsiS, p || {}); jsiRender(); const b = document.getElementById('jsi-body'); if (b) b.scrollTop = 0; }
+// 入口の問題（文系・理系で同じプリントが2つずつ入っている → プリント名＋番号で1つに）
+function jsiEntryRows() {
+  const seen = {}, out = [];
+  (jsiS.rows || []).filter(r => r.entry_label === jsiS.entry).forEach(r => { const k = r.print_title + '\u0001' + r.no; if (seen[k]) return; seen[k] = 1; out.push(r); });
+  return out;
+}
+function jsiPrints() {
+  const m = {};
+  jsiEntryRows().forEach(r => { const k = r.print_title; if (!m[k]) m[k] = { title: r.print_title, date: r.print_date, items: [] }; m[k].items.push(r); });
+  return Object.values(m).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || a.title.localeCompare(b.title))
+    .map(p => { p.items.sort((x, y) => (x.sort - y.sort) || String(x.no).localeCompare(String(y.no))); return p; });
+}
+function jsiMd(d) { if (!d) return ''; const a = String(d).split('-'); return (+a[1]) + '/' + (+a[2]); }
+function jsiBack(js) { return '<button onclick="' + js + '" style="background:none;border:none;font-size:13px;font-weight:700;cursor:pointer;color:#1A73E8;padding:0;margin-bottom:10px;font-family:inherit">‹ もどる</button>'; }
+const JSI_BIG = 'display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:var(--surface);border:1.5px solid var(--border);border-radius:14px;padding:13px 14px;margin-bottom:10px;cursor:pointer;font-family:inherit;color:var(--text)';
+function jsiRender() {
+  const b = document.getElementById('jsi-body'); if (!b || !jsiS) return;
+  const s = jsiS; let h = '';
+  if (s.rows === null) h = '<div style="color:var(--muted);font-size:13px;padding:20px 0;text-align:center">読み込み中…</div>';
+  else if (s.step === 'home') {
+    h = '<div style="font-size:12px;color:var(--muted);margin-bottom:10px">どの授業のプリント？</div>' +
+      (s.entries.length ? s.entries.map((e, i) => '<button onclick="jsiGo({step:\'prints\',entry:jsiS.entries[' + i + '].entry_label})" style="' + JSI_BIG + ';border-color:#7FC8E8"><span style="font-size:26px">' + (JSI_SUBJ_IC[e.subject] || '📘') + '</span><span style="flex:1;font-size:16px;font-weight:800">' + jsiEsc(e.entry_label) + '</span><span style="color:var(--muted)">›</span></button>').join('')
+        : '<div style="' + JAI_CARD + ';font-size:13px;color:var(--muted)">' + jsiEsc(s.err || '使える授業がまだありません') + '</div>');
+  } else if (s.step === 'prints') {
+    const ps = jsiPrints();
+    h = (s.entries.length > 1 ? jsiBack("jsiGo({step:'home'})") : '') +
+      '<div style="font-size:16px;font-weight:800;margin-bottom:4px">' + (JSI_SUBJ_IC[(s.entries.find(e => e.entry_label === s.entry) || {}).subject] || '📘') + ' ' + jsiEsc(s.entry) + '</div>' +
+      '<div style="font-size:12px;color:var(--muted);margin-bottom:10px">プリントをえらぼう（新しい順）<span id="jsi-left" style="float:right">' + (s.left != null ? '今日あと ' + s.left + ' 問' : '') + '</span></div>' +
+      (ps.length ? ps.map((p, i) => '<button onclick="jsiGo({step:\'items\',print:' + JSON.stringify(p.title).replace(/"/g, '&quot;') + '})" style="' + JSI_BIG + '"><span style="font-size:12px;color:var(--muted);width:40px;flex-shrink:0">' + jsiMd(p.date) + '</span><span style="flex:1;font-weight:800;font-size:14px">' + jsiEsc(p.title) + '</span><span style="font-size:11px;color:var(--muted)">' + p.items.length + '問 ›</span></button>').join('')
+        : '<div style="' + JAI_CARD + ';font-size:13px;color:var(--muted)">まだプリントが入っていません</div>');
+  } else if (s.step === 'items') {
+    const p = jsiPrints().find(x => x.title === s.print);
+    if (!p) { s.step = 'prints'; return jsiRender(); }
+    h = jsiBack("jsiGo({step:'prints'})") + '<div style="font-size:15px;font-weight:800;margin-bottom:2px">' + jsiEsc(p.title) + '</div><div style="font-size:12px;color:var(--muted);margin-bottom:10px">' + jsiMd(p.date) + '・問題をえらぼう</div>' +
+      p.items.map(r => '<button onclick="jsiStart(\'' + r.id + '\')" style="' + JSI_BIG + ';flex-direction:column;align-items:stretch;gap:6px">' +
+        '<span style="display:flex;align-items:center;gap:8px"><b style="font-size:16px">' + jsiEsc(r.no) + '</b><span style="font-size:12px;color:var(--muted);flex:1">' + jsiEsc(r.unit || '') + '・発問 ' + (r.n_steps || 0) + 'つ</span>' +
+        (r.tag ? '<span style="font-size:11px;font-weight:800;border-radius:10px;padding:2px 8px;' + (r.tag === '授業' ? 'background:#E8730C;color:#fff' : 'background:#E3F1E6;color:#1E7A35') + '">' + (r.tag === '授業' ? '授業で' : '宿題') + '</span>' : '') + '</span>' +
+        '<span class="jsi-q" style="font-size:13px;line-height:1.8;white-space:pre-wrap;color:var(--text);max-height:5.4em;overflow:hidden">' + jsiEsc(r.question) + '</span></button>').join('');
+  } else if (s.step === 'chat') h = jsiChatHtml();
+  b.innerHTML = h;
+  jsiMath(b);
+  if (s.step === 'chat') { const c = document.getElementById('jsi-end'); if (c) c.scrollIntoView({ block: 'end' }); }
+}
+function jsiErr(j) {
+  const e = (j && j.error) || '';
+  return ({ limit: '今日の J AI は10問までです。また明日聞こう（わからないところは「先生に連絡」へ）', month: '今月の J AI はおしまいです。わからないところは「先生に連絡」へ',
+    not_allowed: 'この問題は、いまは聞けません', not_student: '生徒のアカウントでログインしてください', thread_max: 'この問題で送れる回数をこえました。「先生に送る」を使ってね',
+    closed: 'この問題はもう終わっています', not_deployed: 'J AI はまだ準備中です', network: '通信がうまくいきませんでした。もう一度送ってね',
+    ai_failed: 'うまく判定できませんでした。もう一度送ってね', empty: '答えを書くか、写真をつけてね' })[e] || ('うまくいきませんでした（' + e + '）');
+}
+async function jsiStart(pid, fresh) {
+  if (jsiS.busy) return;
+  jsiS.busy = true; try { showLoading(); } catch (e) {}
+  const j = await faiCall('jprint', { op: 'start', problem_id: pid, fresh: !!fresh });
+  jsiS.busy = false; try { hideLoading(); } catch (e) {}
+  if (!j || !j.ok) { showToast(jsiErr(j), 'error'); return; }
+  const prob = jsiEntryRows().find(r => r.id === pid) || (jsiS.rows || []).find(r => r.id === pid);
+  jsiS.prob = prob; jsiS.th = j; jsiS.images = []; jsiS.showHint = false; jsiS.closed = null;
+  jsiS.msgs = (j.history || []).filter(m => m.k !== 'solution');
+  if (j.left != null) jsiS.left = j.left;
+  jsiGo({ step: 'chat' });
+  if (j.resumed) showToast('前の続きから始めます');
+}
+function jsiBubble(m) {
+  if (m.role === 'student') return '<div style="display:flex;justify-content:flex-end;margin-bottom:8px"><div style="background:#E8730C;color:#fff;border-radius:14px 14px 4px 14px;padding:8px 12px;font-size:14px;max-width:80%;white-space:pre-wrap;line-height:1.7">' + jsiEsc(m.body) + (m.img ? '<div style="font-size:10px;opacity:.85">📷 写真つき</div>' : '') + (m.mode === 'voice' ? '<div style="font-size:10px;opacity:.85">🎤</div>' : '') + '</div></div>';
+  if (m.k === 'reveal') return '<div style="margin:0 0 10px 34px;background:#E9F6EC;border:1px solid #9ED3AA;border-radius:12px;padding:9px 12px;font-size:14px;line-height:1.9;white-space:pre-wrap"><div style="font-size:11px;font-weight:800;color:#1E7A35;margin-bottom:2px">✅ この段の答え</div>' + jsiEsc(m.body) + '</div>';
+  const ask = m.k === 'ask', ok = m.k === 'correct', ng = m.k === 'wrong' || m.k === 'reveal_after_miss';
+  return '<div style="display:flex;gap:6px;margin-bottom:10px"><img src="' + JAI_ICON + '" alt="" style="width:28px;height:28px;border-radius:50%;object-fit:cover;border:2px solid #7FC8E8;flex-shrink:0">' +
+    '<div style="background:' + (ask ? '#EEF7FC' : 'var(--surface)') + ';border:1px solid ' + (ask ? '#9FD3EC' : ng ? '#F2C38B' : 'var(--border)') + ';border-radius:4px 14px 14px 14px;padding:9px 12px;font-size:14px;line-height:1.9;max-width:86%;white-space:pre-wrap">' +
+    (ask ? '<div style="font-size:11px;font-weight:800;color:#1A73E8">❓ 発問' + (m.idx != null ? ' ' + (m.idx + 1) : '') + '</div>' : ok ? '<span style="font-weight:800;color:#1E7A35">⭕ </span>' : ng ? '<span style="font-weight:800;color:#C5551F">🔍 </span>' : '') +
+    jsiEsc(m.body) + '</div></div>';
+}
+function jsiChatHtml() {
+  const s = jsiS, th = s.th || {}, p = s.prob || {};
+  let askNo = 0; s.msgs.forEach(m => { if (m.role !== 'student' && m.k === 'ask') m.idx = askNo++; });
+  let h = jsiBack("jsiGo({step:'items'})") +
+    '<div style="' + JAI_CARD + '"><div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)"><b style="font-size:15px;color:var(--text)">' + jsiEsc(p.no || '') + '</b>' + jsiEsc(p.unit || '') + '<span style="flex:1"></span>発問 ' + Math.min((th.idx || 0) + (th.done ? 0 : 1), th.total || 0) + '／' + (th.total || 0) + '</div>' +
+    '<div style="font-size:14px;line-height:1.9;margin-top:6px;white-space:pre-wrap">' + jsiEsc(p.question || '') + '</div>' +
+    (p.figure_url ? '<img src="' + jsiEsc(p.figure_url) + '" alt="" style="display:block;max-width:100%;margin:6px auto;border-radius:8px;background:#fff">' : '') + '</div>' +
+    '<div style="height:6px;background:#E6EEF3;border-radius:3px;margin:-2px 0 12px;overflow:hidden"><div style="height:100%;width:' + Math.round(100 * (th.idx || 0) / Math.max(1, th.total || 1)) + '%;background:#7FC8E8"></div></div>';
+  h += s.msgs.map(jsiBubble).join('');
+  if (s.busy) h += '<div style="font-size:12px;color:var(--muted);margin:6px 0 10px 34px">J AI が見ています…</div>';
+  if (th.done) {
+    const sol = th.solution || { steps: [], answer: '' };
+    h += '<div style="' + JAI_CARD + ';border-color:#9ED3AA;background:#F6FBF7"><div style="font-size:14px;font-weight:800;color:#1E7A35;margin-bottom:6px">📝 記述の解答（このまま書けば OK）</div>' +
+      '<div style="font-size:14px;line-height:2;white-space:pre-wrap">' + sol.steps.map(t => jsiEsc(t)).join('\n') + '</div>' +
+      '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #9ED3AA;font-size:14px;white-space:pre-wrap"><b>答え</b>　' + jsiEsc(sol.answer) + '</div></div>';
+    if (s.closed) h += '<div style="' + JAI_CARD + ';text-align:center;font-size:14px;font-weight:800">' + (s.closed === 'teacher' ? '📨 先生に送りました。返事は「先生に連絡」に来ます' : '🎉 よくがんばったね！ノートに記述の解答を書いておこう') + '</div>' +
+      '<button onclick="jsiGo({step:\'items\'})" style="' + JSI_BIG + ';justify-content:center;font-weight:800">ほかの問題へ</button>';
+    else h += '<textarea id="jsi-note" rows="2" placeholder="（まだわからないとき）どこがわからない？　書くと先生に伝わります" style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--border);border-radius:10px;font-size:13px;font-family:inherit;margin-bottom:8px"></textarea>' +
+      '<div style="display:flex;gap:8px"><button onclick="jsiClose2(\'solved\')" style="flex:1;padding:12px;border:none;border-radius:12px;background:#1E8E3E;color:#fff;font-size:15px;font-weight:800;cursor:pointer;font-family:inherit">わかった！</button>' +
+      '<button onclick="jsiClose2(\'teacher\')" style="flex:1;padding:10px;border:1.5px solid #E8730C;border-radius:12px;background:var(--surface);color:#E8730C;font-size:13px;font-weight:800;cursor:pointer;font-family:inherit">まだわからない<br><span style="font-size:11px">先生に送る</span></button></div>';
+  } else {
+    h += (s.showHint && th.hint ? '<div style="background:#FFF7E6;border:1px solid #F0C36D;border-radius:10px;padding:8px 12px;font-size:13px;margin-bottom:8px">💡 使う公式：' + jsiEsc(String(th.hint).replace(/^使う公式[：:]\s*/, '')) + '</div>' : '') +
+      (s.images.length ? '<div style="font-size:12px;margin-bottom:4px">📷 写真つき <a href="#" onclick="event.preventDefault();jsiS.images=[];jsiRender()" style="color:var(--muted)">外す</a></div>' : '') +
+      '<div style="display:flex;gap:6px;margin:6px 0 8px"><textarea id="jsi-in" rows="2" placeholder="答えを書こう（🎤 声・📷 ノートの写真でも OK）" style="flex:1;padding:9px 10px;border:1px solid var(--border);border-radius:10px;font-size:14px;font-family:inherit;resize:vertical"></textarea>' +
+      '<div style="display:flex;flex-direction:column;gap:4px"><button id="jsi-mic" onclick="jsiMic()" title="声で入力" style="' + JAI_PILL + ';margin:0;padding:6px 10px">🎤</button>' +
+      '<label title="写真をつける" style="' + JAI_PILL + ';margin:0;padding:6px 10px;text-align:center">📷<input type="file" accept="image/*" style="display:none" onchange="jsiPhoto(this)"></label></div></div>' +
+      '<button onclick="jsiSend()" ' + (s.busy ? 'disabled' : '') + ' style="width:100%;padding:12px;border:none;border-radius:12px;background:#1A73E8;color:#fff;font-size:15px;font-weight:800;cursor:pointer;font-family:inherit;opacity:' + (s.busy ? '.5' : '1') + '">答えを送る</button>' +
+      '<div style="display:flex;gap:8px;margin-top:8px">' + (th.hint ? '<button onclick="jsiS.showHint=!jsiS.showHint;jsiRender()" style="' + JAI_PILL + ';flex:1;margin:0">💡 使う公式</button>' : '') +
+      '<button onclick="jsiSend(true)" ' + (s.busy ? 'disabled' : '') + ' style="' + JAI_PILL + ';flex:1;margin:0">🤔 わからない</button></div>' +
+      '<div style="font-size:11px;color:var(--muted);margin-top:8px;line-height:1.6">ちがっていたら、どこを確かめるかを教えてくれます。2回まちがえると、その段の答えが出ます。</div>';
+  }
+  return h + '<div id="jsi-end"></div>';
+}
+async function jsiPhoto(inp) {
+  const f = inp.files && inp.files[0]; if (!f) return;
+  try { const data = await rjShrinkImage(f); jsiS.images = [{ media_type: 'image/jpeg', data: data }]; const t = (document.getElementById('jsi-in') || {}).value || ''; jsiRender(); const e = document.getElementById('jsi-in'); if (e) e.value = t; }
+  catch (e) { showToast('写真を読み込めませんでした'); }
+}
+async function jsiSend(giveup) {
+  const s = jsiS; if (s.busy || !s.th || s.th.done) return;
+  const el = document.getElementById('jsi-in');
+  const t = giveup ? '' : (el ? el.value.trim() : '');
+  if (!giveup && !t && !s.images.length) { showToast('答えを書くか、写真をつけてね'); return; }
+  const imgs = giveup ? [] : s.images.slice(), mode = jsiVoiceUsed ? 'voice' : 'text';
+  s.msgs.push({ role: 'student', body: giveup ? 'わからない' : (t || '（写真で答えた）'), img: imgs.length > 0, mode: giveup ? 'choice' : mode });
+  s.busy = true; jsiRender();
+  const j = await faiCall('jprint', giveup ? { op: 'answer', thread_id: s.th.thread_id, giveup: true } : { op: 'answer', thread_id: s.th.thread_id, text: t, images: imgs, mode: mode });
+  s.busy = false; jsiVoiceUsed = false;
+  if (!j || !j.ok) {
+    s.msgs.pop(); showToast(jsiErr(j), 'error'); jsiRender();
+    const e2 = document.getElementById('jsi-in'); if (e2 && t) e2.value = t; return;
+  }
+  s.images = []; s.showHint = false;
+  if (j.feedback) s.msgs.push({ role: 'ai', body: j.feedback, k: j.result });
+  if (j.reveal_text) s.msgs.push({ role: 'ai', body: j.reveal_text, k: 'reveal' });
+  if (j.reveal_text && !j.done && j.ask) s.msgs.push({ role: 'ai', body: j.ask, k: 'ask' });
+  s.th = Object.assign({}, s.th, j);
+  jsiRender();
+}
+async function jsiClose2(res) {
+  const s = jsiS; if (s.busy || !s.th) return;
+  const note = ((document.getElementById('jsi-note') || {}).value || '').trim();
+  s.busy = true;
+  const j = await faiCall('jprint', { op: 'close', thread_id: s.th.thread_id, result: res, note: note });
+  s.busy = false;
+  if (!j || !j.ok) { showToast(jsiErr(j), 'error'); return; }
+  s.closed = res; jsiRender();
+}
+// 音声入力（ks144 と同じしくみ）
+let jsiRecog = null, jsiVoiceUsed = false;
+function jsiMic() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition, inp = document.getElementById('jsi-in'), btn = document.getElementById('jsi-mic');
+  if (jsiRecog) { try { jsiRecog.stop(); } catch (e) {} return; }
+  if (!SR) { showToast('この画面ではボタンの音声入力が使えません。キーボードのマイク🎤で話してください'); return; }
+  try {
+    const r = new SR(); jsiRecog = r; r.lang = 'ja-JP'; r.interimResults = true; r.continuous = false;
+    const base = inp ? inp.value : '';
+    r.onresult = e => { jsiVoiceUsed = true; if (inp) inp.value = base + Array.from(e.results).map(x => x[0].transcript).join(''); };
+    r.onerror = e => showToast('音声入力が使えませんでした（' + (e.error || '') + '）。キーボードのマイク🎤を使ってください');
+    r.onend = () => { jsiRecog = null; if (btn) { btn.textContent = '🎤'; btn.style.background = ''; } };
+    r.start(); if (btn) { btn.textContent = '●'; btn.style.background = '#FDE9D6'; }
+  } catch (e) { jsiRecog = null; showToast('音声入力が使えませんでした。キーボードのマイク🎤を使ってください'); }
 }
 
 // ===== ks143: 🤖 J AI（試作・画面だけ）=====
