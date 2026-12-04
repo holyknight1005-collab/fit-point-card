@@ -284,7 +284,7 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「家庭の登録」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261202kd12';   // kd12：レッスン（枠）に担当コーチを選ぶ（「🗓 枠と申請」の枠ごと・確定のとき・レッスンの登録のとき。保護者の画面に「担当：〇〇コーチ」。コーチの名簿は「⚙ PE スタッフ」のコーチ名。SQL kids10。LINE のお知らせにはまだ入れない）／kd11：①保護者の希望から、いくつでも確定できる（チェックした希望ごとに場所・種類）②スタッフがレッスンを直接登録（「＋ レッスンを登録」）③場所に「その他」（スタッフだけ・場所の名前を必ず書く・保護者には「その他（○○）」と出る）・家庭の登録のメールの表示に「届かないときは迷惑メールも」（SQL kids9）／kd10：日程変更の画面の文言を保護者用の使い方（校正 No.44・No.39）に合わせた「日程変更の申請です。新しい日程が確定するまでは、元の予約がそのまま維持されます。」
+const KD_VERSION = '20261204kd13';   // kd13：責任者・代表は見るだけ（家庭の登録・枠と申請の編集は PE スタッフの印がある人だけ）。⚙ PE スタッフの設定を変えられるのは admin と上場（fit009）だけ／kd12：レッスン（枠）に担当コーチを選ぶ（「🗓 枠と申請」の枠ごと・確定のとき・レッスンの登録のとき。保護者の画面に「担当：〇〇コーチ」。コーチの名簿は「⚙ PE スタッフ」のコーチ名。SQL kids10。LINE のお知らせにはまだ入れない）／kd11：①保護者の希望から、いくつでも確定できる（チェックした希望ごとに場所・種類）②スタッフがレッスンを直接登録（「＋ レッスンを登録」）③場所に「その他」（スタッフだけ・場所の名前を必ず書く・保護者には「その他（○○）」と出る）・家庭の登録のメールの表示に「届かないときは迷惑メールも」（SQL kids9）／kd10：日程変更の画面の文言を保護者用の使い方（校正 No.44・No.39）に合わせた「日程変更の申請です。新しい日程が確定するまでは、元の予約がそのまま維持されます。」
 //   // kd9：レッスンの種類はスタッフが確定のときに選ぶ（保護者は種類を選ばない・確定まで「未定」）／保護者に「次回やってほしいこと」の欄（公式LINE ですり合わせ）。SQL kids8 が先
 //   // kd8：希望の日時で選べる時間を広げた（土日・祝日・長い休み〔7/20〜8/31・12/25〜1/10・3/20〜4/10〕10:00〜18:00／ふだんの平日 13:00〜18:00。SQL kids7 が先）
 //   // kd7：PE スタッフ（上場・郡）の確認メモで保護者の画面の言い方を直した（「📅 カレンダー」・「🔔 LINE通知設定」「💬 公式LINEへ」を横並び・備考欄・「fit kids からお知らせ」）／希望の日時の締め切りを3日前に（枠からえらぶのと同じ。SQL kids6）
@@ -296,6 +296,7 @@ const KD_VERSION = '20261202kd12';   // kd12：レッスン（枠）に担当コ
 const KD_URL = location.origin + location.pathname;
 const KD_HDR = { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json' };
 const KD_GRADES = ['年少', '年中', '年長', '小1', '小2', '小3', '小4', '小5', '小6'];
+const KD_SETTERS = ['fit009'];   // kd13：admin のほかに PE スタッフの設定を変えられる人（上場）
 const KD_MANAGERS = ['fit001', 'fit002', 'fit003', 'fit010'];   // 責任者（代表・橋田・石田・亀井）。app.html と同じ4人
 let ME = null;                       // { kind, row }
 let PERM = { manager: false, slots: false, register: false };
@@ -462,7 +463,7 @@ function guideKey() { return 'kd_guide_v1_' + (ME ? ME.kind + '_' + (ME.row.id |
 function guideList() { return ME && ME.kind === 'staff' ? GUIDE_S : GUIDE_P; }
 function guideMaybe() {
   if (!ME || (ME.kind !== 'parent' && ME.kind !== 'staff')) return;
-  if (ME.kind === 'staff' && !(PERM.manager || PERM.slots || PERM.register)) return;
+  if (ME.kind === 'staff' && !(PERM.viewSlots || PERM.viewFam || PERM.viewStf)) return;
   let seen = false; try { seen = localStorage.getItem(guideKey()) === '1'; } catch (e) {}
   if (seen || $('#ov').innerHTML) return;   // ほかの案内（LINE の結果など）が出ているときは出さない
   guideOpen(0);
@@ -900,25 +901,30 @@ async function loadPerm() {
     try { const p = await api('staff_permissions?staff_id=eq.' + encodeURIComponent(r.staff_id) + '&select=is_manager'); manager = !!(p && p[0] && p[0].is_manager); } catch (e) {}
   }
   let mine = null;
-  try { const p = await api('pe_staff?staff_uuid=eq.' + encodeURIComponent(r.id) + '&select=*'); mine = p && p[0]; } catch (e) { PERM = { manager: manager, slots: manager, register: manager, err: e.message }; return; }
-  PERM = { manager: manager, slots: manager || !!(mine && mine.can_slots), register: manager || !!(mine && mine.can_register) };
+  try { const p = await api('pe_staff?staff_uuid=eq.' + encodeURIComponent(r.id) + '&select=*'); mine = p && p[0]; } catch (e) { PERM = { manager: manager, slots: false, register: false, setter: false, viewSlots: manager, viewFam: manager, viewStf: manager, err: e.message }; return; }
+  // kd13：責任者は「見るだけ」。編集できるのは PE スタッフの印がある分だけ。PE スタッフの設定を変えられるのは admin と上場（fit009）だけ
+  const setter = r.role === 'admin' || KD_SETTERS.indexOf(String(r.staff_id || '').toLowerCase()) >= 0;
+  const slots = !!(mine && mine.can_slots), register = !!(mine && mine.can_register);
+  PERM = { manager: manager, slots: slots, register: register, setter: setter,
+    viewSlots: slots || manager || setter, viewFam: register || manager || setter, viewStf: manager || setter };
 }
 async function viewStaff() {
   app().innerHTML = '<div class="card center muted">読み込み中…</div>';
   await Promise.all([loadPerm(), lineLoad()]);
   if (PERM.err) { app().innerHTML = '<div class="card"><div class="msg bad" style="display:block;margin-top:0">PE の表を読めませんでした（SQL kids1 がまだかもしれません）。</div><div class="muted" style="margin-top:8px;word-break:break-all">' + esc(PERM.err) + '</div><div class="row" style="margin-top:12px"><button class="btn" onclick="route()">もう一度</button><a class="btn ghost" href="app.html">fitアプリへ</a></div></div>'; return; }
-  if (!PERM.manager && !PERM.slots && !PERM.register) {
-    app().innerHTML = '<div class="card center"><div class="big">🔒</div><b>PE の画面を使う設定が、まだありません</b><div class="muted" style="margin-top:6px">責任者（石田など）に「PE スタッフ」の設定を頼んでください。</div><div class="row" style="justify-content:center;margin-top:14px"><a class="btn ghost" href="app.html">fitアプリへ</a><button class="btn plain" onclick="doLogout()">ログアウト</button></div></div>';
+  if (!PERM.viewSlots && !PERM.viewFam && !PERM.viewStf) {
+    app().innerHTML = '<div class="card center"><div class="big">🔒</div><b>PE の画面を使う設定が、まだありません</b><div class="muted" style="margin-top:6px">上場さん（または admin）に「PE スタッフ」の設定を頼んでください。</div><div class="row" style="justify-content:center;margin-top:14px"><a class="btn ghost" href="app.html">fitアプリへ</a><button class="btn plain" onclick="doLogout()">ログアウト</button></div></div>';
     return;
   }
-  if (TAB === 'fam' && !PERM.register) TAB = PERM.manager ? 'stf' : 'slot';
+  if (TAB === 'fam' && !PERM.viewFam) TAB = PERM.viewSlots ? 'slot' : 'stf';
+  if (TAB === 'slot' && !PERM.viewSlots) TAB = PERM.viewFam ? 'fam' : 'stf';
   renderStaff();
 }
 function renderStaff() {
   const tabs = [];
-  if (PERM.register) tabs.push(['fam', '👪 家庭の登録']);
-  if (PERM.slots) tabs.push(['slot', '🗓 枠と申請']);
-  if (PERM.manager) tabs.push(['stf', '⚙ PE スタッフ']);
+  if (PERM.viewFam) tabs.push(['fam', '👪 家庭の登録']);
+  if (PERM.viewSlots) tabs.push(['slot', '🗓 枠と申請']);
+  if (PERM.viewStf) tabs.push(['stf', '⚙ PE スタッフ']);
   app().innerHTML = '<div class="tabs">' + tabs.map(t => '<button class="tab' + (TAB === t[0] ? ' on' : '') + '" data-tab="' + t[0] + '">' + t[1] + '</button>').join('') + '</div><div id="pane"><div class="card center muted">読み込み中…</div></div>' +
     '<div class="row" style="justify-content:center;margin-top:8px">' + (LINE.ready && PERM.slots ? '<button class="btn plain" id="st-line">🔔 LINE のお知らせ' + (LINE.linked ? '：オン' : '') + '</button>' : '') + '<button class="btn plain" onclick="guideOpen(0)">📖 使い方</button><a class="btn plain" href="app.html">fitアプリへ</a><button class="btn plain" onclick="doLogout()">ログアウト</button></div>';
   const stl = $('#st-line'); if (stl) stl.onclick = openLine;
@@ -947,6 +953,13 @@ async function paneFam() {
   pane.querySelectorAll('[data-su-act]').forEach(b => b.onclick = () => signupAct(b.dataset.suAct, b.dataset.suid));
   $('#fam-new').onclick = () => openFamForm();
   pane.querySelectorAll('[data-act]').forEach(b => b.onclick = () => famAct(b.dataset.act, b.dataset.pid, b.dataset.kid));
+  if (!PERM.register) kdViewOnly(pane, '#fam-new,[data-su-act],[data-act]');   // kd13
+}
+// kd13：見るだけ（責任者・代表で PE スタッフの印がない人）。編集のボタンを外し、選ぶボタン・欄は押せなくする
+function kdViewOnly(pane, removeSel, disableSel) {
+  pane.querySelectorAll(removeSel).forEach(el => el.remove());
+  if (disableSel) pane.querySelectorAll(disableSel).forEach(el => { el.disabled = true; el.onclick = null; el.onchange = null; });
+  pane.insertAdjacentHTML('afterbegin', '<div class="msg info" style="display:block;margin-top:0;margin-bottom:12px">👀 見るだけです。登録・確定・変更は、PE スタッフ（「⚙ PE スタッフ」で印がある人）が行います。</div>');
 }
 function famHtml(f) {
   const p = f.parent;
@@ -1169,6 +1182,7 @@ async function paneSlot() {
     catch (e) { sel.value = before; alertBox('担当を変えられませんでした：' + e.message); }
     sel.disabled = false;
   });
+  if (!PERM.slots) kdViewOnly(pane, '#sl-new,#sl-add,#sl-places,[data-sact],button[data-ract="ng"],button[data-ract="move"]', 'button[data-ract],select[data-coach]');   // kd13
 }
 function reqAct(act, rid, sid, no) {
   const r = REQS.find(x => x.id === rid); if (!r) return;
@@ -1410,14 +1424,16 @@ async function paneStf() {
   } catch (e) { pane.innerHTML = '<div class="card"><div class="msg bad" style="display:block;margin-top:0">読み込めませんでした</div><div class="muted" style="word-break:break-all;margin-top:6px">' + esc(e.message) + '</div></div>'; return; }
   const row = s => { const r = PESTAFF[s.id] || {}; return '<div class="stf"><div class="stf-n">' + esc(s.name || '') + ' <span class="muted">' + esc(s.staff_id || '') + '</span></div><label><input type="checkbox" data-su="' + esc(s.id) + '" data-col="can_slots"' + (r.can_slots ? ' checked' : '') + '>枠・承認</label><label><input type="checkbox" data-su="' + esc(s.id) + '" data-col="can_register"' + (r.can_register ? ' checked' : '') + '>家庭の登録</label><input class="in stf-coach" data-cu="' + esc(s.id) + '" maxlength="20" placeholder="コーチ名（例：すずコーチ）" value="' + esc(r.coach_name || '') + '" style="width:170px;height:auto;padding:6px 9px;font-size:13px"></div>'; };
   const on = STAFF.filter(s => PESTAFF[s.id] && (PESTAFF[s.id].can_slots || PESTAFF[s.id].can_register)), off = STAFF.filter(s => on.indexOf(s) < 0);
-  pane.innerHTML = '<div class="card"><h2>PE スタッフ</h2><div class="muted">印をつけた人が、このページを使えます。責任者（代表・橋田・石田・亀井）は、印がなくても全部使えます。<br>コーチ名を入れた人が、レッスンの担当にえらべます（印がなくてもえらべます）。</div><div id="stf-msg" class="msg good" style="display:none"></div>' +
+  pane.innerHTML = '<div class="card"><h2>PE スタッフ</h2><div class="muted">印をつけた人が、このページで登録・確定・変更をできます（「枠・承認」＝🗓 枠と申請、「家庭の登録」＝👪 家庭の登録）。責任者（代表・橋田・石田・亀井）は、印がなければ見るだけです。<br>この設定を変えられるのは、admin と上場さんだけです。<br>コーチ名を入れた人が、レッスンの担当にえらべます（印がなくてもえらべます）。</div><div id="stf-msg" class="msg good" style="display:none"></div>' +
     '<h3 style="margin-top:14px">使える人</h3>' + (on.length ? on.map(row).join('') : '<div class="muted">まだいません</div>') +
     '<h3 style="margin-top:18px">ほかのスタッフ</h3><input class="in" id="stf-q" placeholder="名前でさがす" style="margin-bottom:6px"><div id="stf-off">' + off.map(row).join('') + '</div></div>';
-  $('#stf-q').oninput = e => { const q = e.target.value.trim(); $('#stf-off').innerHTML = off.filter(s => !q || String(s.name || '').indexOf(q) >= 0 || String(s.staff_id || '').indexOf(q) >= 0).map(row).join(''); bind(); };
+  $('#stf-q').oninput = e => { const q = e.target.value.trim(); $('#stf-off').innerHTML = off.filter(s => !q || String(s.name || '').indexOf(q) >= 0 || String(s.staff_id || '').indexOf(q) >= 0).map(row).join(''); if (PERM.setter) bind(); else pane.querySelectorAll('input[data-su],input[data-cu]').forEach(c => { c.disabled = true; }); };
   function bind() { pane.querySelectorAll('input[data-su]').forEach(c => c.onchange = () => saveStf(c)); pane.querySelectorAll('input[data-cu]').forEach(c => c.onchange = () => saveCoach(c)); }
-  bind();
+  if (PERM.setter) bind();
+  else { pane.querySelectorAll('input[data-su],input[data-cu]').forEach(c => { c.disabled = true; }); pane.insertAdjacentHTML('afterbegin', '<div class="msg info" style="display:block;margin-top:0;margin-bottom:12px">👀 見るだけです。この設定を変えられるのは、admin と上場さんだけです。</div>'); }   // kd13
 }
 async function saveStf(c) {
+  if (!PERM.setter) return;   // kd13
   const su = c.dataset.su, cur = PESTAFF[su] || { staff_uuid: su, can_slots: false, can_register: false };
   const next = Object.assign({}, cur, { [c.dataset.col]: c.checked, updated_at: new Date().toISOString() });
   c.disabled = true;
@@ -1429,6 +1445,7 @@ async function saveStf(c) {
 }
 // kd12：コーチ名（空にすると担当の候補から外れる。今までの枠の担当の名前はそのまま）
 async function saveCoach(c) {
+  if (!PERM.setter) return;   // kd13
   const su = c.dataset.cu, v = c.value.trim() || null;
   c.disabled = true;
   try {
