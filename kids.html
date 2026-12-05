@@ -298,7 +298,8 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「家庭の登録」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261206kd18';   // kd18：まとめて設定に 入会日・在籍／休会／退会（日つき）・セット（サタデースクール）・学年・学校。SQL なし
+const KD_VERSION = '20261206kd19';   // kd19：学年に中1〜中3・🏊 教室の名簿に「🎓 学年を上げる」（4月に年1回・SQL kc_grade）
+// kd18：まとめて設定に 入会日・在籍／休会／退会（日つき）・セット（サタデースクール）・学年・学校。SQL なし
 // kd17：🏊 教室の名簿に「☑ まとめて設定」（チェックした子のクラス・コースを一度に入れる・教室ごとに全員）。SQL なし
 // kd16：🏊 教室に「🗓 日程」（◯月分の①〜④を作る・日を動かす・休み・第5週・公開・申請期間・カレンダー）と、保護者の画面に教室の日程・月間時間割。SQL kc2
 // kd15：🏊 教室の名簿に「退会者」のしぼりこみ（退会した所属を退会日の新しい順に・管理者は押して在籍に戻せる）。SQL なし
@@ -314,7 +315,7 @@ const KD_VERSION = '20261206kd18';   // kd18：まとめて設定に 入会日�
 //   // kd2：スタッフ「枠と申請」に、枠の登録（日・時刻・場所）と場所のリスト
 const KD_URL = location.origin + location.pathname;
 const KD_HDR = { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json' };
-const KD_GRADES = ['年少', '年中', '年長', '小1', '小2', '小3', '小4', '小5', '小6'];
+const KD_GRADES = ['年少', '年中', '年長', '小1', '小2', '小3', '小4', '小5', '小6', '中1', '中2', '中3'];   // kd19：中1〜中3
 const KD_SETTERS = ['fit009'];   // kd13：admin のほかに PE スタッフの設定を変えられる人（上場）
 const KD_MANAGERS = ['fit001', 'fit002', 'fit003', 'fit010'];   // 責任者（代表・橋田・石田・亀井）。app.html と同じ4人
 let ME = null;                       // { kind, row }
@@ -1485,7 +1486,7 @@ async function paneCls() {
   const filters = [['all', '全部'], ...KC.rooms.map(r => [r.id, r.name]), ['nocls', 'クラス未設定'], ['nocourse', 'コース未設定'], ['left', '退会者（' + left.length + '）']];
   let html = kcSubTabs() + '<div class="card"><div class="row"><div style="flex:1;min-width:150px"><h2 style="margin:0">🏊 教室の名簿</h2><div class="muted">' +
     KC.rooms.map(r => esc(r.name) + ' ' + count(r.id) + '人').join('・') + '（在籍）</div></div>' +
-    (PERM.classAdmin ? '<button class="btn sun" id="kc-add">＋ 子どもを登録</button><button class="btn ghost" id="kc-imp">📥 名簿を取り込む</button><button class="btn ghost" id="kc-cls">⚙ クラスの設定</button><button class="btn' + (KC.bulk ? '' : ' ghost') + '" id="kc-bulk">☑ まとめて設定' + (KC.bulk ? '（中）' : '') + '</button>' : '') + '</div>' +
+    (PERM.classAdmin ? '<button class="btn sun" id="kc-add">＋ 子どもを登録</button><button class="btn ghost" id="kc-imp">📥 名簿を取り込む</button><button class="btn ghost" id="kc-cls">⚙ クラスの設定</button><button class="btn' + (KC.bulk ? '' : ' ghost') + '" id="kc-bulk">☑ まとめて設定' + (KC.bulk ? '（中）' : '') + '</button><button class="btn ghost" id="kc-grade">🎓 学年を上げる</button>' : '') + '</div>' +
     (noClass.length || noCourse.length ? '<div class="msg bad" style="display:block">' + (noClass.length ? 'クラス（曜日・時間）が決まっていない所属が ' + noClass.length + '件あります。' : '') + (noCourse.length ? 'コース（月4回・月2回）が決まっていない所属が ' + noCourse.length + '件あります。' : '') + (PERM.classAdmin ? '名前を押して決めてください。' : '') + '</div>' : '') +
     '</div><div class="tabs">' + filters.map(f => '<button class="tab' + (KC.filter === f[0] ? ' on' : '') + '" data-kcf="' + esc(f[0]) + '">' + esc(f[1]) + '</button>').join('') + '</div>';
   let list = live;
@@ -1518,8 +1519,31 @@ async function paneCls() {
   $('#kc-imp').onclick = kcImport;
   $('#kc-cls').onclick = kcClassList;
   $('#kc-bulk').onclick = () => { KC.bulk = !KC.bulk; KC.sel = new Set(); paneCls(); };
+  $('#kc-grade').onclick = kcGradeUp;
   if (KC.bulk && KC.filter !== 'left') { kcBulkWire(); return; }
   pane.querySelectorAll('[data-kce]').forEach(d => d.onclick = () => kcEnrForm(KC.enr.find(e => e.id === d.dataset.kce)));
+}
+// kd19：4月に学年を1つ上げる（年に1回・3/1〜5/31・PE 個別の子も上がる。中3 はそのまま）
+async function kcGradeUp() {
+  const t = todayJST(), y = Number(t.slice(0, 4)) + (Number(t.slice(5, 7)) >= 6 ? 1 : 0);   // 6月からは次の年の4月
+  openOv('<div class="modal-h"><b>🎓 学年を上げる（' + y + '年4月）</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div><div class="muted center">読み込み中…</div>');
+  let r;
+  try { r = await rpc('kids_promote_grades', { p_year: y, p_dry: true }); }
+  catch (e) { $('#ov .modal').insertAdjacentHTML('beforeend', '<div class="msg bad" style="display:block">読めませんでした（SQL kc_grade がまだかもしれません）：' + esc(e.message) + '</div>'); return; }
+  const c = r.counts || {};
+  const rows = KD_GRADES.filter(g => c[g]).map((g, i) => { const nx = KD_GRADES[KD_GRADES.indexOf(g) + 1]; return '<div class="row" style="min-height:30px"><span style="width:52px"><b>' + esc(g) + '</b></span><span style="width:52px">' + c[g] + '人</span><span>→ ' + (nx ? '<b>' + esc(nx) + '</b>' : 'そのまま（中3）') + '</span></div>'; }).join('');
+  openOv('<div class="modal-h"><b>🎓 学年を上げる（' + y + '年4月）</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
+    (r.done ? '<div class="msg info" style="display:block;margin-top:0">' + y + '年は、' + esc(kcJstLabel(r.done_at)) + ' に上げました。1年に1回だけです。</div>'
+            : '<div class="muted">fit kids の子ども全員（教室の子も、PE 個別の子も）の学年を1つずつ上げます。中3の子はそのままです。使っていない子は上げません。1年に1回だけ押せます。</div>') +
+    '<div style="margin:10px 0">' + (rows || '<div class="muted">学年が入っている子がいません。</div>') + '</div>' +
+    (!r.done && !r.can ? '<div class="msg bad" style="display:block">押せるのは ' + y + '年3月1日〜5月31日です（4月の学年上げ用）。そのころに、もう一度開いてください。</div>' : '') +
+    (r.can ? '<div class="msg bad" id="kg-msg" style="display:none"></div><div class="row" style="margin-top:12px"><button class="btn ghost" onclick="closeOv()">やめる</button><button class="btn sun" id="kg-go">学年を上げる</button></div>' : '<button class="btn wide ghost" onclick="closeOv()" style="margin-top:12px">とじる</button>'));
+  const go = $('#kg-go'); if (!go) return;
+  go.onclick = async () => {
+    busy(go, true, '上げています…');
+    try { const d = await rpc('kids_promote_grades', { p_year: y, p_dry: false }); await paneCls(); alertBox(d.moved + '人の学年を上げました。' + (d.stay ? '中3の ' + d.stay + '人はそのままです（卒業する子は、名前を押して退会にしてください）。' : '')); }
+    catch (e) { busy(go, false); showMsg('kg-msg', e.message); }
+  };
 }
 // kd17：まとめて設定（チェックした所属に、クラス・コースを一度に入れる）
 function kcBulkBar() {
