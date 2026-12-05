@@ -284,7 +284,8 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「家庭の登録」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261205kd14';   // kd14：🏊 教室（集団教室：体育・水泳・英会話・サタデー）の名簿。教室・クラス・所属（コース・在籍）・CSV の取り込み・クラスの設定。管理者＝「教室の管理」の印・一般スタッフ＝「教室を見る」の印（SQL kc1）
+const KD_VERSION = '20261205kd15';   // kd15：🏊 教室の名簿に「退会者」のしぼりこみ（退会した所属を退会日の新しい順に・管理者は押して在籍に戻せる）。SQL なし
+//   // kd14：🏊 教室（集団教室：体育・水泳・英会話・サタデー）の名簿。教室・クラス・所属（コース・在籍）・CSV の取り込み・クラスの設定。管理者＝「教室の管理」の印・一般スタッフ＝「教室を見る」の印（SQL kc1）
 //   // kd13：責任者・代表は見るだけ（家庭の登録・枠と申請の編集は PE スタッフの印がある人だけ）。⚙ PE スタッフの設定を変えられるのは admin と上場（fit009）だけ／kd12：レッスン（枠）に担当コーチを選ぶ（「🗓 枠と申請」の枠ごと・確定のとき・レッスンの登録のとき。保護者の画面に「担当：〇〇コーチ」。コーチの名簿は「⚙ PE スタッフ」のコーチ名。SQL kids10。LINE のお知らせにはまだ入れない）／kd11：①保護者の希望から、いくつでも確定できる（チェックした希望ごとに場所・種類）②スタッフがレッスンを直接登録（「＋ レッスンを登録」）③場所に「その他」（スタッフだけ・場所の名前を必ず書く・保護者には「その他（○○）」と出る）・家庭の登録のメールの表示に「届かないときは迷惑メールも」（SQL kids9）／kd10：日程変更の画面の文言を保護者用の使い方（校正 No.44・No.39）に合わせた「日程変更の申請です。新しい日程が確定するまでは、元の予約がそのまま維持されます。」
 //   // kd9：レッスンの種類はスタッフが確定のときに選ぶ（保護者は種類を選ばない・確定まで「未定」）／保護者に「次回やってほしいこと」の欄（公式LINE ですり合わせ）。SQL kids8 が先
 //   // kd8：希望の日時で選べる時間を広げた（土日・祝日・長い休み〔7/20〜8/31・12/25〜1/10・3/20〜4/10〕10:00〜18:00／ふだんの平日 13:00〜18:00。SQL kids7 が先）
@@ -1444,7 +1445,7 @@ async function kcLoad() {
   const [rooms, classes, enr] = await Promise.all([
     api('kc_rooms?is_active=eq.true&select=*&order=sort_no'),
     api('kc_classes?select=*&order=sort_no,weekday,start_time'),
-    api('kc_enrollments?status=neq.left&select=*&order=created_at')
+    api('kc_enrollments?select=*&order=created_at')   // kd15：退会も読む（退会者の一覧に使う）
   ]);
   KC.rooms = rooms || []; KC.classes = classes || []; KC.enr = enr || [];
   const ids = [...new Set(KC.enr.map(e => e.child_id))];
@@ -1460,7 +1461,8 @@ async function paneCls() {
   const live = KC.enr.filter(e => e.status !== 'left');
   const noClass = live.filter(e => !e.class_id), noCourse = live.filter(e => !e.course);
   const count = rid => live.filter(e => e.room_id === rid && e.status === 'active').length;
-  const filters = [['all', '全部'], ...KC.rooms.map(r => [r.id, r.name]), ['nocls', 'クラス未設定'], ['nocourse', 'コース未設定']];
+  const left = KC.enr.filter(e => e.status === 'left');   // kd15
+  const filters = [['all', '全部'], ...KC.rooms.map(r => [r.id, r.name]), ['nocls', 'クラス未設定'], ['nocourse', 'コース未設定'], ['left', '退会者（' + left.length + '）']];
   let html = '<div class="card"><div class="row"><div style="flex:1;min-width:150px"><h2 style="margin:0">🏊 教室の名簿</h2><div class="muted">' +
     KC.rooms.map(r => esc(r.name) + ' ' + count(r.id) + '人').join('・') + '（在籍）</div></div>' +
     (PERM.classAdmin ? '<button class="btn sun" id="kc-add">＋ 子どもを登録</button><button class="btn ghost" id="kc-imp">📥 名簿を取り込む</button><button class="btn ghost" id="kc-cls">⚙ クラスの設定</button>' : '') + '</div>' +
@@ -1476,6 +1478,12 @@ async function paneCls() {
   });
   const kidSort = (a, b) => KD_GRADES.indexOf((KC.kids[a.child_id] || {}).grade) - KD_GRADES.indexOf((KC.kids[b.child_id] || {}).grade) || String((KC.kids[a.child_id] || {}).name).localeCompare(String((KC.kids[b.child_id] || {}).name), 'ja');
   const shown = groups.filter(g => g.items.length);
+  if (KC.filter === 'left') {   // kd15：退会者（退会日の新しい順）
+    html += left.length ? '<div class="fam"><div class="fam-h"><b>退会者</b><span class="muted">' + left.length + '件（退会日の新しい順）</span></div>' +
+      left.slice().sort((a, b) => String(b.left_on || '').localeCompare(String(a.left_on || ''))).map(e => { const k = KC.kids[e.child_id] || {}; return '<div class="kid off" data-kce="' + esc(e.id) + '" style="cursor:' + (PERM.classAdmin ? 'pointer' : 'default') + '"><span class="kid-n">' + esc(k.name || '（名前なし）') + '</span>' + (k.grade ? '<span class="chip">' + esc(k.grade) + '</span>' : '') + kcRoomChip(kcRoom(e.room_id)) + '<span class="muted">' + esc(kcClassLabel(kcClass(e.class_id))) + '</span><span class="sp"></span><span class="muted">退会 ' + esc(e.left_on ? e.left_on.replace(/-/g, '/') : '（日付なし）') + '</span></div>'; }).join('') + '</div>' +
+      (PERM.classAdmin ? '<div class="muted" style="margin:0 4px 12px">まちがえて退会にしたときは、名前を押して「在籍」に戻してください。</div>' : '')
+      : '<div class="card center muted">退会した子はいません。</div>';
+  } else
   html += shown.length ? shown.map(g => {
     const small = g.items.filter(e => e.status === 'active' && KD_GRADES.indexOf((KC.kids[e.child_id] || {}).grade) <= KD_GRADES.indexOf('小3')).length;
     return '<div class="fam"><div class="fam-h">' + kcRoomChip(g.room) + '<b>' + esc(kcClassLabel(g.cls)) + '</b><span class="muted">' + g.items.length + '人' + (g.room.name === '水泳' && g.cls ? '（小3以下 ' + small + '人・担当 ' + g.cls.staff_count + '人）' : '') + '</span>' + (g.cls && !g.cls.is_active ? '<span class="muted">（使っていないクラス）</span>' : '') + '</div>' +
