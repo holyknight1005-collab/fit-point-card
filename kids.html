@@ -298,7 +298,8 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「家庭の登録」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261207kd20';   // kd20：「🗓 枠と申請」に「📜 申請の履歴（この14日）」（確定・お断り・取り消し・中止を新しい順に。決めたスタッフ・時刻・希望・返事の文）。決めた人は pe_requests.decided_by（前から記録あり）。SQL なし
+const KD_VERSION = '20261207kd21';   // kd21：LINE をつないでいない保護者に、保護者の画面の上に「🔔 LINE でお知らせを受け取りましょう」の案内。スタッフの申請・履歴に「保護者 LINE：未接続」の印（公式LINE でも連絡が要る相手）。SQL なし
+// kd20：「🗓 枠と申請」に「📜 申請の履歴（この14日）」（確定・お断り・取り消し・中止を新しい順に。決めたスタッフ・時刻・希望・返事の文）。決めた人は pe_requests.decided_by（前から記録あり）。SQL なし
 // kd19：新しい申請・変更・取り消しの LINE のお知らせを「PE スタッフの名簿にいる人全員」へ（今までは「枠・承認」の印の人だけ）。「🔔 LINE のお知らせ」ボタンも PE スタッフ全員に出す（PE の画面を使う設定がない人も、🔒 の画面からつなげる）。Edge Function pe-line pl4 と組み。SQL なし
 // kd18：まとめて設定に 入会日・在籍／休会／退会（日つき）・セット（サタデースクール）・学年・学校。SQL なし
 // kd17：🏊 教室の名簿に「☑ まとめて設定」（チェックした子のクラス・コースを一度に入れる・教室ごとに全員）。SQL なし
@@ -777,6 +778,7 @@ async function viewParent() {
   const newsHtml = news.map(r => '<div class="fam"><div class="row"><b>' + esc(kidName(r.child_id)) + '</b>' + kindChip(r.kind) + '<span class="muted">' + (r.status === 'rejected' ? '今回は日程が合いませんでした' : 'この日程はなくなりました') + '</span></div>' +
     '<div class="muted" style="color:var(--ink)">' + esc(r.confirmed_slot_id ? slotText(r.confirmed_slot_id) : firstWishText(r)) + '</div>' + (r.reply ? '<div class="msg info" style="display:block">スタッフより：' + esc(r.reply) + '</div>' : '') + '</div>').join('');
   app().innerHTML =
+    (LINE.ready && !LINE.linked ? '<div class="card" style="border:2px solid #06c755;background:#effcf3;margin-bottom:12px"><b>🔔 LINE でお知らせを受け取りましょう</b><div class="muted" style="margin-top:4px">今は LINE がつながっていないため、日程が決まったとき・変わったとき・お返事があったときのお知らせが届きません。1回つなぐだけで、fit kids の公式LINE から届くようになります。</div><button class="btn wide" id="p-line2" style="margin-top:10px;background:#06c755;border-color:#06c755">LINE でお知らせを受け取る</button></div>' : '') +   // kd21
     (P.kids.length
       ? '<button class="btn sun wide big-btn" id="p-new">＋ レッスンを予約する</button>'
       : '<div class="card center"><div class="big">🙇</div>お子さまの登録がまだありません。<div class="muted">fit kids のスタッフまでお問い合わせください。</div></div>') +
@@ -788,6 +790,7 @@ async function viewParent() {
     '<div class="row" style="justify-content:center;margin-top:18px"><button class="btn plain" onclick="guideOpen(0)">📖 使い方</button><button class="btn plain" onclick="openChangePw()">🔑 パスワードを変える</button><button class="btn plain" onclick="doLogout()">ログアウト</button></div>';
   const nb = $('#p-new'); if (nb) nb.onclick = () => startBooking(null);
   const lnb = $('#p-line'); if (lnb) lnb.onclick = openLine;
+  const lnb2 = $('#p-line2'); if (lnb2) lnb2.onclick = openLine;   // kd21
   app().querySelectorAll('[data-pact]').forEach(b => b.onclick = () => parentAct(b.dataset.pact, b.dataset.rid));
   app().querySelectorAll('[data-kcpm]').forEach(b => b.onclick = () => kcParentCal(b.dataset.kcpm));   // kd16
 }
@@ -1146,6 +1149,7 @@ async function loadSlots() {
     const uids = [...new Set(HIST.map(r => r.decided_by).filter(Boolean))];
     if (uids.length) (await api('staff?id=in.(' + uids.join(',') + ')&select=id,name') || []).forEach(x => { HSTAFF[x.id] = x.name; });
   } catch (e) { HIST = []; }
+  LP_OK = false; if (LINE.ready) { try { LINE_PARENTS = {}; (await rpc('pe_line_parents') || []).forEach(id => { LINE_PARENTS[id] = true; }); LP_OK = true; } catch (e) {} }   // kd21：読めなかったときは印を出さない
   SKIDS = {}; SPAR = {};
   const kids = (REQS.length || HIST.length) ? (await api('kids_children?select=id,name,grade,parent_id') || []) : [];
   kids.forEach(k => { SKIDS[k.id] = k; });
@@ -1168,6 +1172,9 @@ async function setSlotCoach(sid, uuid) {
   await apiPatch('pe_slots', 'id=eq.' + encodeURIComponent(sid), { coach_staff: c ? c.staff_uuid : null, coach_name: c ? c.coach_name : null });
 }
 function sKid(r) { const k = SKIDS[r.child_id] || {}; return esc(k.name || '（名前なし）') + (k.grade ? ' <span class="chip">' + esc(k.grade) + '</span>' : ''); }
+// kd21：保護者が LINE をつないでいないときの印（確定・お断りの連絡が LINE で届かない）
+let LP_OK = false;
+const lineOff = pid => (LINE.ready && LP_OK && !LINE_PARENTS[pid]) ? '<span class="chip" style="background:#fdecea;color:#b3261e" title="確定・お断りの連絡は LINE で届きません。公式LINE でも連絡してください">保護者 LINE：未接続</span>' : '';
 // kd20：申請の履歴（決めた人・時刻・結果・返事）
 function jstTime(ts) { if (!ts) return ''; const d = new Date(new Date(ts).getTime() + 9 * 3600000).toISOString(); return dateLabel(d.slice(0, 10)) + ' ' + d.slice(11, 16); }
 function histHtml() {
@@ -1183,7 +1190,7 @@ function histHtml() {
     const who = r.status === 'cancelled' && !r.decided_by ? '保護者' : (by || '—');
     const when = jstTime(r.status === 'cancelled' && !r.decided_by ? r.updated_at : (r.decided_at || r.updated_at));
     const asked = (r.wishes && r.wishes.length) ? r.wishes.map(wishText).join('／') : [r.slot1_id, r.slot2_id, r.slot3_id].filter(Boolean).map(sSlotText).join('／');
-    return '<div class="fam"><div class="row"><b>' + sKid(r) + '</b>' + chip + '<span class="sp"></span><span class="muted">' + esc((SPAR[r.parent_id] || {}).name || '') + ' さま</span></div>' +
+    return '<div class="fam"><div class="row"><b>' + sKid(r) + '</b>' + chip + lineOff(r.parent_id) + '<span class="sp"></span><span class="muted">' + esc((SPAR[r.parent_id] || {}).name || '') + ' さま</span></div>' +
       '<div><b>' + esc(who) + '</b><span class="muted">・' + esc(when) + '</span>　' + esc(res) + '</div>' +
       (asked ? '<div class="muted">希望：' + esc(asked) + '</div>' : '') +
       (r.reply && r.reply !== '日程を変更しました' ? '<div class="msg info" style="display:block">返事：' + esc(r.reply) + '</div>' : '') + '</div>';
@@ -1195,7 +1202,7 @@ async function paneSlot() {
   const pend = REQS.filter(r => r.status === 'pending');
   const pendHtml = pend.map(r => {
     const old = r.change_of ? REQS.find(x => x.id === r.change_of) : null;
-    return '<div class="fam"><div class="row"><b>' + sKid(r) + '</b>' + (kindChip(r.kind) || '<span class="chip">種類：確定のときに決める</span>') + (r.change_of ? '<span class="chip blue">日程の変更</span>' : '') + '<span class="sp"></span><span class="muted">' + esc((SPAR[r.parent_id] || {}).name || '') + ' さま</span></div>' +
+    return '<div class="fam"><div class="row"><b>' + sKid(r) + '</b>' + (kindChip(r.kind) || '<span class="chip">種類：確定のときに決める</span>') + (r.change_of ? '<span class="chip blue">日程の変更</span>' : '') + lineOff(r.parent_id) + '<span class="sp"></span><span class="muted">' + esc((SPAR[r.parent_id] || {}).name || '') + ' さま</span></div>' +
       (old ? '<div class="muted">今の日程：' + esc(sSlotText(old.confirmed_slot_id)) + '（確定すると、こちらは自動で取り消されます）</div>' : '') +
       (r.hope ? '<div class="msg info" style="display:block">次回やってほしいこと：' + esc(r.hope) + '</div>' : '') +
       (r.message ? '<div class="msg info" style="display:block">備考：' + esc(r.message) + '</div>' : '') +
