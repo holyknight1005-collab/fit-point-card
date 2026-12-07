@@ -298,7 +298,8 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「家庭の登録」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261207kd19';   // kd19：新しい申請・変更・取り消しの LINE のお知らせを「PE スタッフの名簿にいる人全員」へ（今までは「枠・承認」の印の人だけ）。「🔔 LINE のお知らせ」ボタンも PE スタッフ全員に出す（PE の画面を使う設定がない人も、🔒 の画面からつなげる）。Edge Function pe-line pl4 と組み。SQL なし
+const KD_VERSION = '20261207kd20';   // kd20：「🗓 枠と申請」に「📜 申請の履歴（この14日）」（確定・お断り・取り消し・中止を新しい順に。決めたスタッフ・時刻・希望・返事の文）。決めた人は pe_requests.decided_by（前から記録あり）。SQL なし
+// kd19：新しい申請・変更・取り消しの LINE のお知らせを「PE スタッフの名簿にいる人全員」へ（今までは「枠・承認」の印の人だけ）。「🔔 LINE のお知らせ」ボタンも PE スタッフ全員に出す（PE の画面を使う設定がない人も、🔒 の画面からつなげる）。Edge Function pe-line pl4 と組み。SQL なし
 // kd18：まとめて設定に 入会日・在籍／休会／退会（日つき）・セット（サタデースクール）・学年・学校。SQL なし
 // kd17：🏊 教室の名簿に「☑ まとめて設定」（チェックした子のクラス・コースを一度に入れる・教室ごとに全員）。SQL なし
 // kd16：🏊 教室に「🗓 日程」（◯月分の①〜④を作る・日を動かす・休み・第5週・公開・申請期間・カレンダー）と、保護者の画面に教室の日程・月間時間割。SQL kc2
@@ -1125,7 +1126,8 @@ function showIssued(parent, j, send, isNew) {
 }
 
 // ----- 枠と申請（kd2：枠の登録と場所のリスト／kd3：申請の承認・確定した日程を動かす・中止）-----
-let PLACES = [], SLOTS = [], REQS = [], COACHES = [];   // kd12：COACHES＝担当にえらべるコーチ（pe_staff のコーチ名が入っている人）
+let PLACES = [], SLOTS = [], REQS = [], COACHES = [], HIST = [], HSLOTS = {}, HSTAFF = {};   // kd20：HIST＝決まった申請の履歴（14日）・HSLOTS＝履歴の過ぎた枠・HSTAFF＝決めた人の名前
+//   // kd12：COACHES＝担当にえらべるコーチ（pe_staff のコーチ名が入っている人）
 // 開始時刻の目安（保護者が希望の日時で選べる時間と同じ）。ほかの時刻もえらべる
 function usualHours(d) { const w = wishDay(d), out = []; for (let h = w.from; h <= w.to; h++) out.push(h); return out; }
 let SKIDS = {}, SPAR = {};   // スタッフ用：子ども・保護者の名前
@@ -1135,10 +1137,19 @@ async function loadSlots() {
   SLOTS = await api('pe_slots?slot_date=gte.' + t0 + '&select=*&order=slot_date,start_time') || [];
   try { COACHES = await api('pe_staff?coach_name=not.is.null&select=staff_uuid,coach_name,coach_sort&order=coach_sort.nullslast,coach_name') || []; } catch (e) { COACHES = []; }   // kd12：SQL kids10 の前は空
   REQS = await api('pe_requests?status=in.(pending,confirmed)&select=*&order=created_at') || [];
+  // kd20：申請の履歴（この14日に決まった・取り消された申請。だれが・いつ・どう決めたか）
+  HIST = []; HSLOTS = {}; HSTAFF = {};
+  try {
+    HIST = await api('pe_requests?status=in.(confirmed,rejected,cancelled)&updated_at=gte.' + addDays(t0, -14) + 'T00:00:00%2B09:00&select=*&order=updated_at.desc&limit=80') || [];
+    const sids = [...new Set(HIST.map(r => r.confirmed_slot_id).filter(id => id && !SLOTS.some(s => s.id === id)))];
+    if (sids.length) (await api('pe_slots?id=in.(' + sids.join(',') + ')&select=*') || []).forEach(s => { HSLOTS[s.id] = s; });
+    const uids = [...new Set(HIST.map(r => r.decided_by).filter(Boolean))];
+    if (uids.length) (await api('staff?id=in.(' + uids.join(',') + ')&select=id,name') || []).forEach(x => { HSTAFF[x.id] = x.name; });
+  } catch (e) { HIST = []; }
   SKIDS = {}; SPAR = {};
-  const kids = REQS.length ? (await api('kids_children?select=id,name,grade,parent_id') || []) : [];
+  const kids = (REQS.length || HIST.length) ? (await api('kids_children?select=id,name,grade,parent_id') || []) : [];
   kids.forEach(k => { SKIDS[k.id] = k; });
-  const pids = [...new Set(REQS.map(r => r.parent_id))];
+  const pids = [...new Set(REQS.concat(HIST).map(r => r.parent_id))];
   if (pids.length) (await api('parent_accounts?id=in.(' + pids.join(',') + ')&select=id,name') || []).forEach(p => { SPAR[p.id] = p; });
 }
 function slotUse(id) {
@@ -1146,7 +1157,7 @@ function slotUse(id) {
   REQS.forEach(r => { if (r.status === 'confirmed' && r.confirmed_slot_id === id) conf++; else if (r.status === 'pending' && (r.slot1_id === id || r.slot2_id === id || r.slot3_id === id)) pend++; });
   return { conf: conf, pend: pend };
 }
-const sSlot = id => SLOTS.find(s => s.id === id);
+const sSlot = id => SLOTS.find(s => s.id === id) || HSLOTS[id];   // kd20：履歴の過ぎた枠も
 const sPlace = id => PLACES.find(p => p.id === id) || {};
 function sSlotText(id) { const s = sSlot(id); if (!s) return '（過ぎた枠・なくなった枠）'; return dateLabel(s.slot_date) + ' ' + timeLabel(s.start_time) + '　' + (sPlace(s.place_id).name || '') + (s.place_note ? '（' + s.place_note + '）' : ''); }
 // kd12：担当コーチ
@@ -1157,6 +1168,27 @@ async function setSlotCoach(sid, uuid) {
   await apiPatch('pe_slots', 'id=eq.' + encodeURIComponent(sid), { coach_staff: c ? c.staff_uuid : null, coach_name: c ? c.coach_name : null });
 }
 function sKid(r) { const k = SKIDS[r.child_id] || {}; return esc(k.name || '（名前なし）') + (k.grade ? ' <span class="chip">' + esc(k.grade) + '</span>' : ''); }
+// kd20：申請の履歴（決めた人・時刻・結果・返事）
+function jstTime(ts) { if (!ts) return ''; const d = new Date(new Date(ts).getTime() + 9 * 3600000).toISOString(); return dateLabel(d.slice(0, 10)) + ' ' + d.slice(11, 16); }
+function histHtml() {
+  if (!HIST.length) return '<div class="card center muted">この14日に決まった申請は、まだありません。</div>';
+  return HIST.map(r => {
+    const by = r.decided_by ? (HSTAFF[r.decided_by] || 'スタッフ') : '';
+    let res, chip;
+    if (r.status === 'confirmed') { res = '確定：' + sSlotText(r.confirmed_slot_id); chip = '<span class="chip blue">確定</span>'; }
+    else if (r.status === 'rejected') { res = '今回はむずかしい（お断り）'; chip = '<span class="chip">お断り</span>'; }
+    else if (r.reply === '日程を変更しました') { res = '日程の変更で、新しい日程に入れかえ'; chip = '<span class="chip">変更</span>'; }
+    else if (r.decided_by) { res = '中止'; chip = '<span class="chip">中止</span>'; }
+    else { res = '保護者が取り消し'; chip = '<span class="chip">取り消し</span>'; }
+    const who = r.status === 'cancelled' && !r.decided_by ? '保護者' : (by || '—');
+    const when = jstTime(r.status === 'cancelled' && !r.decided_by ? r.updated_at : (r.decided_at || r.updated_at));
+    const asked = (r.wishes && r.wishes.length) ? r.wishes.map(wishText).join('／') : [r.slot1_id, r.slot2_id, r.slot3_id].filter(Boolean).map(sSlotText).join('／');
+    return '<div class="fam"><div class="row"><b>' + sKid(r) + '</b>' + chip + '<span class="sp"></span><span class="muted">' + esc((SPAR[r.parent_id] || {}).name || '') + ' さま</span></div>' +
+      '<div><b>' + esc(who) + '</b><span class="muted">・' + esc(when) + '</span>　' + esc(res) + '</div>' +
+      (asked ? '<div class="muted">希望：' + esc(asked) + '</div>' : '') +
+      (r.reply && r.reply !== '日程を変更しました' ? '<div class="msg info" style="display:block">返事：' + esc(r.reply) + '</div>' : '') + '</div>';
+  }).join('');
+}
 async function paneSlot() {
   const pane = $('#pane');
   try { await loadSlots(); } catch (e) { pane.innerHTML = '<div class="card"><div class="msg bad" style="display:block;margin-top:0">読み込めませんでした</div><div class="muted" style="word-break:break-all;margin-top:6px">' + esc(e.message) + '</div></div>'; return; }
@@ -1195,6 +1227,7 @@ async function paneSlot() {
   pane.innerHTML =
     (note ? '<div class="msg info" style="display:block;margin-top:0;margin-bottom:12px">' + esc(note) + '</div>' : '') +
     '<h2 class="sec" style="margin-top:0">📨 申請（確認中 ' + pend.length + '件）</h2>' + (pendHtml || '<div class="card center muted">確認中の申請はありません。</div>') +
+    '<details class="card" style="margin-top:12px"><summary style="cursor:pointer"><b>📜 申請の履歴（この14日・' + HIST.length + '件）</b><span class="muted">　だれが・いつ・どう決めたか</span></summary><div style="margin-top:8px">' + histHtml() + '</div></details>' +
     '<div class="card" style="margin-top:18px"><div class="row"><div style="flex:1;min-width:150px"><h2 style="margin:0">🗓 レッスンの枠</h2><div class="muted">今日からの枠 ' + SLOTS.length + 'こ（保護者に出ている枠 ' + open + 'こ）・1枠60分</div></div><button class="btn ghost sm" id="sl-places">📍 場所のリスト</button><button class="btn sun" id="sl-new">＋ 枠を登録</button><button class="btn" id="sl-add">＋ レッスンを登録</button></div></div>' +
     (dayHtml || '<div class="card center muted">今日からの枠は、まだありません。「＋ 枠を登録」から入れてください。</div>');
   $('#sl-new').onclick = () => openSlotForm();
