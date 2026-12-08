@@ -298,7 +298,7 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「家庭の登録」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261208kd27';   // kd27：振替の申請と承認。保護者は権利の「振替を申請」（水泳＝水泳のどの回でも・三津⇔道後・英会話）か、日をえらばず希望を書く。休会の月は振替だけの参加はできない。スタッフは ✅ 申請 の「🎫 振替の申請」で 承認（水泳は小3以下の上限）・別の日を提案・お断り、🎫 振替 から代わりに申請。振替の回を1時間前までに欠席すると権利がもどる（再振替）、出席で「使った」。権利は 水泳と体育・英会話の月2回だけ。SQL kc5
+const KD_VERSION = '20261208kd28';   // kd28：📋 出席 に「📥 月の出席を CSV で」（管理者だけ・実際に開いた日の月・教室ごと。名前・学年・クラス・コース・日ごとの出欠・通常の出席・振替の出席・欠席・振替の残り。SQL なし）
 // kd25：🏊 教室に「✅ 申請」（◯月分の 月4回・月2回・今月は休会。保護者は申請期間だけ・スタッフは代理でいつでも・水泳のいつもとちがう曜日時間は確認待ち→確定／むずかしい・定員 小3以下＝担当×3・未申請を先月どおり〔月2回は①②〕）。保護者の画面に教室の申請。教室の子に「👪 保護者をつなぐ」。個別（PE）と教室を分ける（kids_children.is_pe・教室だけの家庭には予約を出さない）。日程の回に参加者。SQL kc3
 // kd24：🏊 教室に「📖 教室の使い方」（PE 個別の「📖 使い方」と同じ形の5枚：教室のページ・クラスの設定・子どもの登録・月の日程を作る・公開する）。はじめて教室を開いたとき1回出る。SQL なし
 // kd23（PE 上場さんの依頼）：🗓 教室の日程で回を押すと「🗑 この回を削除する」（後の回の番号①②…を自動で詰める）。サタデースクールを道後体育・英会話とは別の教室に（SQL kc2b に教室があれば、登録・取り込みはサタデースクールの教室へ）。SQL kc2b（＋6人を移すなら kc2b_sat_move）
@@ -2053,6 +2053,69 @@ async function kcAbsentUndo(seatId, done) {
   try { await rpc('kc_absent_undo', { p_seat: seatId }); if (done) await done(); }
   catch (e) { alertBox(String(e.message || '').replace(/^fit: /, '')); }
 }
+// ----- kd28：月の出席を CSV で（kc6・SQL なし）。管理者だけ -----
+// ・実際に開いた日（held_date）の月で、教室ごとにまとめる。列＝教室・名前・学年・クラス・コース・日ごとの出欠・通常の出席・振替の出席・欠席・振替の残り
+// ・記号：◯ 出席／振◯ 振替で出席／欠 欠席（連絡あり）／無 欠席（連絡なし）／欠連 前に欠席の連絡／？ まだつけていない（すんだ回）／予・振予 これから
+function kcCsvMark(x, s) {
+  const mk = x.kind === 'makeup', past = kcSesStart(s) < Date.now();
+  if (x.attend === 'present') return mk ? '振◯' : '◯';
+  if (x.attend === 'absent') return '欠';
+  if (x.attend === 'noshow') return '無';
+  if (x.status === 'absent') return '欠連';
+  return past ? '？' : (mk ? '振予' : '予');
+}
+function kcCsvCell(v) { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+async function kcCsvBuild(ym, roomId) {
+  const from = ym + '-01', to = addDays(kcNextMonth(ym, 1) + '-01', -1);
+  const ses = (await api('kc_sessions?held_date=gte.' + from + '&held_date=lte.' + to + '&status=eq.open&select=*&order=held_date,start_time') || [])
+    .filter(s => !roomId || (kcClass(s.class_id) || {}).room_id === roomId);
+  let seats = [];
+  for (let i = 0; i < ses.length; i += 60) seats = seats.concat(await api('kc_seats?session_id=in.(' + ses.slice(i, i + 60).map(s => s.id).join(',') + ')&status=in.(confirmed,absent)&select=*') || []);
+  const months = [...new Set(ses.map(s => s.cycle_month))];
+  const ch = months.length ? await api('kc_choices?cycle_month=in.(' + months.join(',') + ')&select=*') || [] : [];
+  const credits = await api('kc_credits?status=in.(available,applied,booked)&select=*') || [];
+  const lines = [];
+  KC.rooms.filter(r => !roomId || r.id === roomId).forEach(r => {
+    const rs = ses.filter(s => (kcClass(s.class_id) || {}).room_id === r.id).sort((a, b) => kcSesStart(a) - kcSesStart(b)); if (!rs.length) return;
+    const rSeats = seats.filter(x => rs.some(s => s.id === x.session_id));
+    const kids = [...new Set(rSeats.map(x => x.child_id))].sort((a, b) => String((KC.kids[a] || {}).name).localeCompare(String((KC.kids[b] || {}).name), 'ja'));
+    if (!kids.length) return;
+    lines.push(['教室', '名前', '学年', 'クラス', 'コース'].concat(rs.map(s => dateLabel(s.held_date) + ' ' + String(s.start_time).slice(0, 5)), ['通常の出席', '振替の出席', '欠席', '振替の残り']));
+    kids.forEach(kid => {
+      const k = KC.kids[kid] || {}, e = KC.enr.find(x => x.child_id === kid && x.room_id === r.id) || KC.enr.find(x => x.child_id === kid && kcRoom(x.room_id).makeup_group === r.makeup_group) || {};
+      const crs = ch.filter(c => c.enrollment_id === e.id).map(c => KC_CRS[c.course]).filter(Boolean);
+      const mine = rSeats.filter(x => x.child_id === kid);
+      const cells = rs.map(s => { const x = mine.find(y => y.session_id === s.id); return x ? kcCsvMark(x, s) : ''; });
+      const reg = mine.filter(x => x.kind !== 'makeup' && x.attend === 'present').length, mk = mine.filter(x => x.kind === 'makeup' && x.attend === 'present').length;
+      const ab = mine.filter(x => x.status === 'absent' || x.attend === 'absent' || x.attend === 'noshow').length;
+      const left = credits.filter(c => c.enrollment_id === e.id && kcCrLive(c)).length;
+      lines.push([r.name, k.name || '', k.grade || '', kcClassLabel(kcClass(e.class_id)), [...new Set(crs)].join('・')].concat(cells, [reg, mk, ab, left]));
+    });
+    lines.push([]);
+  });
+  return lines;
+}
+function kcCsvForm() {
+  const ym0 = (KC.day || todayJST()).slice(0, 7);
+  openOv('<div class="modal-h"><b>📥 月の出席を CSV で</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
+    '<div class="muted">実際に開いた日の月で、教室ごとに一覧にします（Excel で開けます）。</div>' +
+    '<div class="two"><div><label class="lbl" for="kcx-m">月</label><input class="in" type="month" id="kcx-m" value="' + esc(ym0) + '"></div>' +
+    '<div><label class="lbl" for="kcx-r">教室</label><select class="in" id="kcx-r"><option value="">全部</option>' + KC.rooms.map(r => '<option value="' + esc(r.id) + '">' + esc(r.name) + '</option>').join('') + '</select></div></div>' +
+    '<div class="muted" style="margin-top:8px">記号：◯ 出席／振◯ 振替で出席／欠 欠席（連絡あり）／無 欠席（連絡なし）／欠連 前に欠席の連絡／？ まだつけていない／予・振予 これからの回</div>' +
+    '<div class="msg bad" id="kcx-msg" style="display:none"></div><button class="btn wide" id="kcx-go" style="margin-top:14px">ダウンロード</button>');
+  $('#kcx-go').onclick = async () => {
+    const ym = $('#kcx-m').value, rid = $('#kcx-r').value; if (!/^\d{4}-\d{2}$/.test(ym)) return showMsg('kcx-msg', '月をえらんでください');
+    const b = $('#kcx-go'); busy(b, true);
+    try {
+      const lines = await kcCsvBuild(ym, rid);
+      if (!lines.length) { busy(b, false); return showMsg('kcx-msg', 'この月の教室の回がありません'); }
+      const csv = '﻿' + lines.map(l => l.map(kcCsvCell).join(',')).join('\r\n');
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+      a.download = 'fitkids_出席_' + ym + (rid ? '_' + kcRoom(rid).name : '') + '.csv'; document.body.appendChild(a); a.click(); a.remove();
+      busy(b, false);
+    } catch (e) { busy(b, false); showMsg('kcx-msg', '作れませんでした：' + e.message); }
+  };
+}
 // スタッフ：📋 出席（日ごと）
 async function paneClsAtt() {
   const pane = $('#pane');
@@ -2068,7 +2131,7 @@ async function paneClsAtt() {
   KC.att = { ses: ses, seats: seats, credits: credits };
   let html = kcSubTabs() + '<div class="card"><div class="row"><button class="btn ghost sm" id="kca-prev" aria-label="前の日">‹</button><h2 style="margin:0;flex:1;text-align:center">📋 ' + esc(dateLabel(d)) + 'の出席</h2><button class="btn ghost sm" id="kca-next" aria-label="次の日">›</button></div>' +
     '<div class="row" style="justify-content:center;margin-top:8px"><input class="in" type="date" id="kca-d" value="' + esc(d) + '" style="width:auto">' + (d !== todayJST() ? '<button class="btn ghost sm" id="kca-today">今日</button>' : '') + '</div>' +
-    '<div class="muted" style="margin-top:6px;text-align:center">出席は、教室の管理者と、教室を見るスタッフ（当日のコーチ）がつけられます。</div></div>';
+    '<div class="muted" style="margin-top:6px;text-align:center">出席は、教室の管理者と、教室を見るスタッフ（当日のコーチ）がつけられます。</div>' + (adm ? '<button class="btn ghost wide" id="kca-csv" style="margin-top:8px">📥 月の出席を CSV で</button>' : '') + '</div>';   // kd28
   if (!ses.length) html += '<div class="card center muted">この日の教室はありません。</div>';
   ses.forEach(s => {
     const c = kcClass(s.class_id) || {}, r = kcRoom(c.room_id), list = seats.filter(x => x.session_id === s.id).sort((a, b) => String((KC.kids[a.child_id] || {}).name).localeCompare(String((KC.kids[b.child_id] || {}).name), 'ja'));
@@ -2087,6 +2150,7 @@ async function paneClsAtt() {
   $('#kca-prev').onclick = () => go(addDays(d, -1)); $('#kca-next').onclick = () => go(addDays(d, 1));
   $('#kca-d').onchange = () => { if ($('#kca-d').value) go($('#kca-d').value); };
   const td = $('#kca-today'); if (td) td.onclick = () => go(todayJST());
+  const cv = $('#kca-csv'); if (cv) cv.onclick = kcCsvForm;   // kd28
   pane.querySelectorAll('[data-kcat]').forEach(b => b.onclick = async () => {
     const x = seats.find(y => y.id === b.dataset.seat), m = x && x.attend === b.dataset.kcat ? null : b.dataset.kcat;   // 同じボタンをもう一度押すと消す
     busy(b, true);
