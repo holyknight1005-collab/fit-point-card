@@ -298,7 +298,7 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「家庭の登録」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261208kd26';   // kd26：🏊 教室に「📋 出席」（日ごとに 出席・欠席〔連絡あり〕・欠席〔連絡なし〕をつける。管理者と教室を見るスタッフ）・「🎫 振替」（振替の権利の一覧・手で足す・消す）。欠席：保護者は「これからの回」から（始まる1時間前までなら権利が1つ・所属ごとに5つまで・申請期限は欠席日＋14日 23:59・利用は年度末）。スタッフは代理で欠席・権利をつけるかえらべる。SQL kc4
+const KD_VERSION = '20261208kd27';   // kd27：振替の申請と承認。保護者は権利の「振替を申請」（水泳＝水泳のどの回でも・三津⇔道後・英会話）か、日をえらばず希望を書く。休会の月は振替だけの参加はできない。スタッフは ✅ 申請 の「🎫 振替の申請」で 承認（水泳は小3以下の上限）・別の日を提案・お断り、🎫 振替 から代わりに申請。振替の回を1時間前までに欠席すると権利がもどる（再振替）、出席で「使った」。権利は 水泳と体育・英会話の月2回だけ。SQL kc5
 // kd25：🏊 教室に「✅ 申請」（◯月分の 月4回・月2回・今月は休会。保護者は申請期間だけ・スタッフは代理でいつでも・水泳のいつもとちがう曜日時間は確認待ち→確定／むずかしい・定員 小3以下＝担当×3・未申請を先月どおり〔月2回は①②〕）。保護者の画面に教室の申請。教室の子に「👪 保護者をつなぐ」。個別（PE）と教室を分ける（kids_children.is_pe・教室だけの家庭には予約を出さない）。日程の回に参加者。SQL kc3
 // kd24：🏊 教室に「📖 教室の使い方」（PE 個別の「📖 使い方」と同じ形の5枚：教室のページ・クラスの設定・子どもの登録・月の日程を作る・公開する）。はじめて教室を開いたとき1回出る。SQL なし
 // kd23（PE 上場さんの依頼）：🗓 教室の日程で回を押すと「🗑 この回を削除する」（後の回の番号①②…を自動で詰める）。サタデースクールを道後体育・英会話とは別の教室に（SQL kc2b に教室があれば、登録・取り込みはサタデースクールの教室へ）。SQL kc2b（＋6人を移すなら kc2b_sat_move）
@@ -820,6 +820,7 @@ async function viewParent() {
     const [eid, ym] = b.dataset.kcpc.split('|'), K = P.kc, e = K.enr.find(x => x.id === eid), m = K.months.find(x => x.cycle_month === ym);
     if (e && m) kcChooseForm({ enr: e, mon: m, ses: K.ses, classes: K.classes, rooms: K.rooms, choice: (K.ch || []).find(x => x.enrollment_id === eid && x.cycle_month === ym), seats: K.seats || [], staff: false, kid: kidName(e.child_id), done: viewParent });
   });
+  kcParentMakeupWire();   // kd27
   const nb = $('#p-new'); if (nb) nb.onclick = () => startBooking(null);
   const lnb = $('#p-line'); if (lnb) lnb.onclick = openLine;
   const lnb2 = $('#p-line2'); if (lnb2) lnb2.onclick = openLine;   // kd21
@@ -1696,7 +1697,7 @@ async function kcLoadMonth(ym) {
   ]);
   KC.mon = (m || [])[0] || null; KC.ses = ss || [];
   KC.mseats = null;   // kd25：回ごとの参加（SQL kc3 の前は読めないので出さない）
-  try { let a = []; const ids = KC.ses.map(x => x.id); for (let i = 0; i < ids.length; i += 60) a = a.concat(await api('kc_seats?session_id=in.(' + ids.slice(i, i + 60).join(',') + ')&status=neq.rejected&select=*') || []); KC.mseats = a; } catch (e) {}
+  try { let a = []; const ids = KC.ses.map(x => x.id); for (let i = 0; i < ids.length; i += 60) a = a.concat(await api('kc_seats?session_id=in.(' + ids.slice(i, i + 60).join(',') + ')&status=in.(confirmed,pending)&select=*') || []); KC.mseats = a; } catch (e) {}   // kd27：欠席・提案中は数えない
 }
 async function paneClsMonth() {
   const pane = $('#pane');
@@ -1906,23 +1907,24 @@ async function paneClsReq() {
   const ym = KC.month, adm = PERM.classAdmin;
   try { await kcLoadReq(ym); }
   catch (e) { pane.innerHTML = kcSubTabs() + '<div class="card"><div class="msg bad" style="display:block;margin-top:0">申請の表を読めませんでした（SQL kc3 がまだかもしれません）。</div><div class="muted" style="word-break:break-all;margin-top:6px">' + esc(e.message) + '</div></div>'; kcSubWire(); return; }
+  const mkHtml = await kcMakeupReqHtml();   // kd27：振替の申請（月に関係なく、申請中を全部）
   const mon = KC.mon, ses = KC.ses, ch = KC.ch, seats = KC.seats;
   const live = KC.enr.filter(e => e.status === 'active' && e.class_id);
   const chOf = e => ch.find(c => c.enrollment_id === e.id);
-  const none = live.filter(e => !chOf(e)), pend = seats.filter(x => x.status === 'pending');
+  const none = live.filter(e => !chOf(e)), pend = seats.filter(x => x.status === 'pending' && x.kind !== 'makeup');   // kd27：振替は上の「🎫 振替の申請」
   const noCls = KC.enr.filter(e => e.status === 'active' && !e.class_id).length;
   let html = kcSubTabs() + '<div class="card"><div class="row"><button class="btn ghost sm" id="kcr-prev" aria-label="前の月">‹</button><h2 style="margin:0;flex:1;text-align:center">✅ ' + Number(ym.slice(0, 4)) + '年 ' + kcMonthLabel(ym) + 'の申請</h2><button class="btn ghost sm" id="kcr-next" aria-label="次の月">›</button></div>';
-  if (!mon) { pane.innerHTML = html + '<div class="muted" style="margin-top:10px">この月の日程は、まだ作っていません。「🗓 日程」で作って公開すると、保護者が申請できます。</div></div>'; kcSubWire(); kcReqWire(); return; }
+  if (!mon) { pane.innerHTML = html + '<div class="muted" style="margin-top:10px">この月の日程は、まだ作っていません。「🗓 日程」で作って公開すると、保護者が申請できます。</div></div>' + mkHtml; kcSubWire(); kcReqWire(); kcMakeupReqWire(paneClsReq); return; }
   const closed = Date.now() > new Date(mon.close_at).getTime();
   html += '<div class="row" style="margin-top:10px;justify-content:center">' + (mon.status === 'published' ? (kcInWindow(mon) ? '<span class="chip" style="background:#E6F6EC;color:#1E7A43">申請の受付中</span>' : closed ? '<span class="chip">しめきり後</span>' : '<span class="chip">受付前</span>') : '<span class="chip" style="background:#FFF4E0;color:#A0610A">下書き（保護者はまだ申請できません）</span>') +
     '<span class="muted">' + esc(kcJstLabel(mon.open_at)) + ' 〜 ' + esc(kcJstLabel(mon.close_at)) + '</span></div>' +
     '<div class="row" style="margin-top:8px;justify-content:center"><span class="chip blue">申請 ' + (live.length - none.length) + ' / ' + live.length + '人</span><span class="chip"' + (none.length ? ' style="background:#FDECEC;color:var(--red)"' : '') + '>未申請 ' + none.length + '人</span><span class="chip"' + (pend.length ? ' style="background:#FFF4E0;color:#A0610A"' : '') + '>確認待ち ' + pend.length + '件</span></div>' +
     (noCls ? '<div class="muted" style="margin-top:6px">クラスが決まっていない所属が ' + noCls + '件あります（申請できません。名簿で決めてください）。</div>' : '') +
-    (adm && none.length ? '<button class="btn ghost wide" id="kcr-carry" style="margin-top:10px">未申請の ' + none.length + '人を先月どおりにする</button>' : '') + '</div>';
+    (adm && none.length ? '<button class="btn ghost wide" id="kcr-carry" style="margin-top:10px">未申請の ' + none.length + '人を先月どおりにする</button>' : '') + '</div>' + mkHtml;
   if (pend.length) {
     html += '<h2 class="sec">⏳ 確認待ち（いつもとちがう曜日・時間）</h2>' + pend.map(x => {
       const s = ses.find(y => y.id === x.session_id) || {}, c = kcClass(s.class_id) || {}, k = KC.kids[x.child_id] || {};
-      const inSes = seats.filter(y => y.session_id === s.id && y.status !== 'rejected'), low = inSes.filter(y => kcLow((KC.kids[y.child_id] || {}).grade)).length, cap = (s.staff_count || 0) * 3, over = kcRoom(c.room_id).name === '水泳' && low > cap;
+      const inSes = seats.filter(y => y.session_id === s.id && (y.status === 'confirmed' || y.status === 'pending')), low = inSes.filter(y => kcLow((KC.kids[y.child_id] || {}).grade)).length, cap = (s.staff_count || 0) * 3, over = kcRoom(c.room_id).name === '水泳' && low > cap;
       return '<div class="fam"><div class="row"><b>' + esc(k.name || '') + '</b>' + (k.grade ? '<span class="chip">' + esc(k.grade) + '</span>' : '') + kcRoomChip(kcRoom(c.room_id)) + '<span>' + esc(dateLabel(s.held_date || '') + ' ' + kcTimeRange(s.start_time || '00:00', s.minutes)) + '</span></div>' +
         '<div class="muted">いつもは ' + esc(kcClassLabel(kcClass((KC.enr.find(e => (ch.find(cc => cc.id === x.choice_id) || {}).enrollment_id === e.id) || {}).class_id))) + '　この回：' + inSes.length + '人' + (kcRoom(c.room_id).name === '水泳' ? '（小3以下 ' + low + ' / 上限 ' + cap + '）' : '') + '</div>' +
         (over ? '<div class="msg bad" style="display:block">小3以下が上限をこえています（担当 ' + (s.staff_count || 0) + '人 × 3）。</div>' : '') +
@@ -1939,7 +1941,7 @@ async function paneClsReq() {
           (c && c.course === 'm2' ? '<div class="muted" style="margin:-2px 0 4px 10px">' + esc(kcChoiceText(c, seats, ses)) + '</div>' : '');
       }).join('') + '</div>';
   });
-  pane.innerHTML = html; kcSubWire(); kcReqWire();
+  pane.innerHTML = html; kcSubWire(); kcReqWire(); kcMakeupReqWire(paneClsReq);
 }
 function kcReqWire() {
   const pane = $('#pane'), ym = KC.month;
@@ -2011,8 +2013,25 @@ const kcCrLive = c => ['available', 'applied', 'booked'].indexOf(kcCrState(c)) >
 const kcYmd = ts => kcJst(ts).slice(0, 10);
 // 欠席の画面（保護者・スタッフ共通）。ctx：{ seat, ses, kid, room, staff, liveCredits, done }
 function kcAbsentForm(ctx) {
-  const s = ctx.ses, start = kcSesStart(s), timely = Date.now() <= start - 3600000, capped = ctx.liveCredits >= 5;
+  const s = ctx.ses, start = kcSesStart(s), timely = Date.now() <= start - 3600000, mk = ctx.seat.kind === 'makeup', capped = !mk && ctx.liveCredits >= 5;
   const will = timely && !capped;
+  if (mk) {   // kd27：振替の回の欠席（再振替）
+    openOv('<div class="modal-h"><b>この振替の回を欠席しますか？</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
+      '<div class="row"><b>' + esc(ctx.kid || '') + '</b>' + (ctx.room ? kcRoomChip(ctx.room) : '') + '<span class="chip blue">振替</span><span>' + esc(dateLabel(s.held_date) + ' ' + kcTimeRange(s.start_time, s.minutes)) + '</span></div>' +
+      (ctx.staff ? '<label class="row" style="margin-top:12px"><input type="checkbox" id="ka-cr"' + (timely ? ' checked' : '') + ' style="width:20px;height:20px"><span>振替の権利をもどす</span></label><div class="muted">' + (timely ? '開始の1時間前より前の連絡です。' : '開始の1時間前を過ぎた連絡です（ふだんは権利がなくなります）。') + '</div>'
+        : '<div class="msg ' + (timely ? 'info' : 'bad') + '" style="display:block">' + (timely ? '振替の権利がもどります（' + esc(dateLabel(addDays(s.held_date, 14))) + ' 23:59 までに、もう一度申請できます）。' : '始まる1時間前を過ぎているので、この振替の権利はなくなります。') + '</div>') +
+      '<label class="lbl" for="ka-note">ひとこと（なくてもよい）</label><input class="in" id="ka-note" placeholder="例：熱が出たため">' +
+      '<div class="msg bad" id="ka-msg" style="display:none"></div><div class="row" style="margin-top:14px"><button class="btn ghost" onclick="closeOv()">やめる</button><button class="btn" id="ka-go">欠席する</button></div>');
+    $('#ka-go').onclick = async () => {
+      const b = $('#ka-go'); busy(b, true);
+      try {
+        const r = await rpc('kc_absent', { p_seat: ctx.seat.id, p_note: ($('#ka-note').value || '').trim() || null, p_credit: ctx.staff ? $('#ka-cr').checked : null });
+        closeOv(); if (ctx.done) await ctx.done();
+        alertBox('欠席にしました。' + (r.credit ? '振替の権利がもどりました。' : '振替の権利はなくなりました。'));
+      } catch (e) { busy(b, false); showMsg('ka-msg', String(e.message || '').replace(/^fit: /, '')); }
+    };
+    return;
+  }
   openOv('<div class="modal-h"><b>この回を欠席しますか？</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
     '<div class="row"><b>' + esc(ctx.kid || '') + '</b>' + (ctx.room ? kcRoomChip(ctx.room) : '') + '<span>' + esc(dateLabel(s.held_date) + ' ' + kcTimeRange(s.start_time, s.minutes)) + '</span></div>' +
     (ctx.staff
@@ -2026,7 +2045,7 @@ function kcAbsentForm(ctx) {
     try {
       const r = await rpc('kc_absent', { p_seat: ctx.seat.id, p_note: ($('#ka-note').value || '').trim() || null, p_credit: ctx.staff ? $('#ka-cr').checked : null });
       closeOv(); if (ctx.done) await ctx.done();
-      alertBox('欠席にしました。' + (r.credit ? '振替の権利が1つつきました。' : r.capped ? '権利がもう5つあるので、権利はつけていません。' : '振替の権利はつけていません。'));
+      alertBox('欠席にしました。' + (r.credit ? '振替の権利が1つつきました。' : r.capped ? '権利がもう5つあるので、権利はつけていません。' : r.nocourse && !r.late ? '（このコースは振替の対象ではありません）' : '振替の権利はつけていません。'));
     } catch (e) { busy(b, false); showMsg('ka-msg', String(e.message || '').replace(/^fit: /, '')); }
   };
 }
@@ -2091,7 +2110,7 @@ async function paneClsCred() {
   const live = KC.enr.filter(e => e.status !== 'left');
   const rows = live.map(e => ({ e: e, list: cr.filter(c => c.enrollment_id === e.id) })).filter(o => showAll || o.list.some(c => kcCrLive(c)));
   let html = kcSubTabs() + '<div class="card"><div class="row"><h2 style="margin:0;flex:1">🎫 振替の権利</h2>' + (adm ? '<button class="btn ghost sm" id="kcc-add">＋ 権利を足す</button>' : '') + '</div>' +
-    '<div class="muted">休んだ回の振替の権利です。申請期限＝欠席日＋14日の 23:59・利用期限＝年度末（3/31）・1つの教室で5つまで。</div>' +
+    '<div class="muted">休んだ回の振替の権利です。申請期限＝欠席日＋14日の 23:59・利用期限＝年度末（3/31）・1つの教室で5つまで。振替の申請の承認は「✅ 申請」で。</div>' +
     '<label class="row" style="margin-top:8px"><input type="checkbox" id="kcc-all"' + (showAll ? ' checked' : '') + ' style="width:18px;height:18px"><span>権利のない子・使った権利も出す</span></label></div>';
   if (!rows.length) html += '<div class="card center muted">' + (showAll ? 'まだ権利はありません。' : 'いま使える権利のある子はいません。') + '</div>';
   KC.rooms.forEach(r => {
@@ -2099,7 +2118,7 @@ async function paneClsCred() {
     html += '<div class="fam"><div class="fam-h">' + kcRoomChip(r) + '<span class="muted">' + rr.length + '人</span></div>' + rr.map(o => {
       const k = KC.kids[o.e.child_id] || {}, n = o.list.filter(kcCrLive).length;
       return '<div style="margin:6px 0"><div class="row"><b>' + esc(k.name || '') + '</b><span class="chip' + (n >= 5 ? '" style="background:#FDECEC;color:var(--red)' : ' blue') + '">' + n + ' / 5</span></div>' +
-        o.list.map(c => { const stt = kcCrState(c); return '<div class="muted" style="margin-left:10px' + (kcCrLive(c) ? ';color:var(--ink)' : '') + '">・' + esc(KC_CR[stt]) + '　申請期限 ' + esc(kcJstLabel(c.apply_by)) + (c.reason ? '　（' + esc(c.reason) + '）' : '') + (adm && (stt === 'available' || stt === 'applied') ? ' <button class="btn plain sm" data-kccv="' + esc(c.id) + '">消す</button>' : '') + '</div>'; }).join('') + '</div>';
+        o.list.map(c => { const stt = kcCrState(c); return '<div class="muted" style="margin-left:10px' + (kcCrLive(c) ? ';color:var(--ink)' : '') + '">・' + esc(KC_CR[stt]) + '　申請期限 ' + esc(kcJstLabel(c.apply_by)) + (c.reason ? '　（' + esc(c.reason) + '）' : '') + (adm && stt === 'available' ? ' <button class="btn ghost sm" data-kccp="' + esc(c.id) + '">代わりに振替を申請</button>' : '') + (adm && (stt === 'available' || stt === 'applied') ? ' <button class="btn plain sm" data-kccv="' + esc(c.id) + '">消す</button>' : '') + '</div>'; }).join('') + '</div>';
     }).join('') + '</div>';
   });
   pane.innerHTML = html; kcSubWire();
@@ -2118,6 +2137,7 @@ async function paneClsCred() {
       try { await rpc('kc_credit_add', { p_enrollment: e, p_reason: rs }); closeOv(); paneClsCred(); } catch (er) { busy(b, false); showMsg('kca-msg', String(er.message).replace(/^fit: /, '')); }
     };
   };
+  pane.querySelectorAll('[data-kccp]').forEach(b => b.onclick = () => { const c = cr.find(x => x.id === b.dataset.kccp); if (c) kcStaffMakeup(c, false, paneClsCred); });   // kd27
   pane.querySelectorAll('[data-kccv]').forEach(b => b.onclick = () => {
     openOv('<div class="modal-h"><b>この権利を消しますか？</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div><label class="lbl" for="kcv-r">理由</label><input class="in" id="kcv-r" placeholder="例：まちがえてつけたため">' +
       '<div class="msg bad" id="kcv-msg" style="display:none"></div><div class="row" style="margin-top:14px"><button class="btn ghost" onclick="closeOv()">やめる</button><button class="btn" id="kcv-go">消す</button></div>');
@@ -2132,19 +2152,153 @@ async function paneClsCred() {
 function kcParentUpcoming(e, K) {
   if (!P.kcReady || !K.seats) return '';
   const now = Date.now();
+  const crEnr = id => ((K.credits || []).find(c => c.id === id) || {}).enrollment_id;   // kd27：振替の回は、どの所属の権利かでならべる（三津⇔道後）
   const list = K.seats.filter(x => x.child_id === e.child_id && (x.status === 'confirmed' || x.status === 'absent')).map(x => ({ x: x, s: K.ses.find(s => s.id === x.session_id) }))
-    .filter(o => o.s && o.s.status === 'open' && (K.classes.find(c => c.id === o.s.class_id) || {}).room_id === e.room_id && kcSesStart(o.s) + (o.s.minutes || 60) * 60000 > now)
+    .filter(o => o.s && o.s.status === 'open' && (o.x.kind === 'makeup' ? crEnr(o.x.credit_id) === e.id : (K.classes.find(c => c.id === o.s.class_id) || {}).room_id === e.room_id) && kcSesStart(o.s) + (o.s.minutes || 60) * 60000 > now)
     .sort((a, b) => kcSesStart(a.s) - kcSesStart(b.s)).slice(0, 8);
-  const crs = (K.credits || []).filter(c => c.enrollment_id === e.id && kcCrState(c) === 'available');
   let h = '';
   if (list.length) h += '<div style="margin-top:8px"><b>これからの回</b>' + list.map(o => {
     const st = kcSesStart(o.s), ab = o.x.status === 'absent';
-    return '<div class="row" style="margin-top:4px"><span' + (ab ? ' style="text-decoration:line-through;color:var(--muted)"' : '') + '>' + esc(dateLabel(o.s.held_date) + ' ' + String(o.s.start_time).slice(0, 5) + '〜') + '</span>' +
+    return '<div class="row" style="margin-top:4px"><span' + (ab ? ' style="text-decoration:line-through;color:var(--muted)"' : '') + '>' + esc(dateLabel(o.s.held_date) + ' ' + String(o.s.start_time).slice(0, 5) + '〜') + '</span>' + (o.x.kind === 'makeup' ? '<span class="chip blue">振替</span>' : '') +
       (ab ? '<span class="chip" style="background:#FDECEC;color:var(--red)">欠席</span>' + (now <= st - 3600000 ? '<button class="btn plain sm" data-kcpu="' + esc(o.x.id) + '">取り消す</button>' : '')
           : now < st ? '<button class="btn ghost sm" data-kcpa="' + esc(o.x.id + '|' + e.id) + '">欠席する</button>' : '<span class="muted">きょうの回</span>') + '</div>';
   }).join('') + '<div class="muted">欠席は、始まる1時間前までにアプリで出すと、振替の権利がつきます。</div></div>';
-  if (crs.length) h += '<div class="msg info" style="display:block">🎫 振替の権利 <b>' + crs.length + 'つ</b>（いちばん早い申請期限 ' + esc(kcJstLabel(crs.map(c => c.apply_by).sort()[0])) + '）。振替の申請は、次の版でできるようになります。</div>';
+  h += kcParentMakeup(e, K);   // kd27
   return h;
+}
+// ----- kd27：振替の申請と承認＝SQL kc5 -----
+// ・保護者：権利の「振替を申請」→ 振替できる回を1つ（水泳＝水泳のどの回でも／三津・道後＝体育どうし／英会話＝英会話）。日をえらばず希望をひとことでもよい
+// ・スタッフ（管理者）：✅ 申請の「振替の申請」で 承認（水泳は小3以下の上限）・別の日を提案・お断り。🎫 振替から代わりに申請（そのまま確定）
+// ・その月が休会の子は、振替だけの参加はできない（No.11）。振替の日を1時間前までに欠席すると、同じ権利がもどる（再振替）
+function kcGroupOf(roomId, rooms) { return ((rooms || []).find(r => r.id === roomId) || {}).makeup_group || ''; }
+// 振替先の候補。ctx：{ credit, enr, rooms, classes, ses, seats（その子の席）, choices（その子の申請）, staff }
+function kcMakeupCands(ctx) {
+  const now = Date.now(), grp = kcGroupOf(ctx.enr.room_id, ctx.rooms), cls = id => ctx.classes.find(c => c.id === id) || {};
+  const mine = new Set((ctx.seats || []).filter(x => x.child_id === ctx.credit.child_id && x.status !== 'rejected').map(x => x.session_id));
+  const okMonth = ym => ctx.staff || (ctx.choices || []).some(ch => ch.child_id === ctx.credit.child_id && ch.cycle_month === ym && (ch.course === 'm4' || ch.course === 'm2') && grp === kcGroupOf(((ctx.enrAll || []).concat([ctx.enr]).find(e => e.id === ch.enrollment_id) || {}).room_id, ctx.rooms));
+  const all = (ctx.ses || []).filter(s => s.status === 'open' && grp && kcGroupOf(cls(s.class_id).room_id, ctx.rooms) === grp && kcSesStart(s) - (ctx.staff ? 0 : 3600000) > now && s.held_date <= ctx.credit.use_by && !mine.has(s.id))
+    .sort((a, b) => kcSesStart(a) - kcSesStart(b));
+  return { ok: all.filter(s => okMonth(s.cycle_month)), paused: [...new Set(all.filter(s => !okMonth(s.cycle_month)).map(s => s.cycle_month))] };
+}
+// 振替の申請・提案の画面（保護者・スタッフ共通）。ctx に kid, offer（スタッフの別の日の提案）, cap（回→{low,cap} 水泳の定員）, done
+function kcMakeupForm(ctx) {
+  const c0 = kcMakeupCands(ctx), cls = id => ctx.classes.find(c => c.id === id) || {}, room = id => ctx.rooms.find(r => r.id === id) || {};
+  const title = ctx.offer ? '別の日を提案する' : '振替を申請する';
+  const rows = c0.ok.map(s => {
+    const r = room(cls(s.class_id).room_id), cp = ctx.cap && ctx.cap[s.id];
+    return '<label class="kid" style="cursor:pointer"><input type="radio" name="km-s" value="' + esc(s.id) + '" style="width:20px;height:20px"><span>' + esc(dateLabel(s.held_date) + ' ' + kcTimeRange(s.start_time, s.minutes)) + '</span>' + kcRoomChip(r) +
+      (cp && r.name === '水泳' ? '<span class="muted"' + (cp.low >= cp.cap ? ' style="color:var(--red)"' : '') + '>小3以下 ' + cp.low + ' / ' + cp.cap + '</span>' : '') + '</label>';
+  }).join('');
+  openOv('<div class="modal-h"><b>🎫 ' + title + '</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
+    '<div class="row"><b>' + esc(ctx.kid || '') + '</b>' + kcRoomChip(room(ctx.enr.room_id)) + '</div>' +
+    (ctx.offer ? (ctx.credit.wish ? '<div class="muted">保護者の希望：' + esc(ctx.credit.wish) + '</div>' : '') : '<div class="muted">申請期限 ' + esc(kcJstLabel(ctx.credit.apply_by)) + '・振替に行けるのは ' + esc(dateLabel(ctx.credit.use_by)) + ' まで。' + (ctx.staff ? 'スタッフが入れた振替は、そのまま確定します。' : '申請のあと、fit kids が確認して決めます。') + '</div>') +
+    '<div style="max-height:46vh;overflow:auto;margin-top:8px">' + (rows || '<div class="muted">いま えらべる回がありません。</div>') + '</div>' +
+    (c0.paused.length ? '<div class="muted" style="margin-top:6px">' + c0.paused.map(kcMonthLabel).join('・') + 'は休会（または申請がない）ので、振替だけの参加はできません。</div>' : '') +
+    (ctx.offer ? '' : '<label class="row" style="margin-top:10px"><input type="radio" name="km-s" value="" style="width:20px;height:20px"><span>日をえらばずに、希望を書いて申請する（まだ日程が出ていない月に行きたいとき）</span></label>' +
+      '<input class="in" id="km-wish" placeholder="例：2月の日曜の午前に行きたいです">') +
+    '<div class="msg bad" id="km-msg" style="display:none"></div><div class="row" style="margin-top:14px"><button class="btn ghost" onclick="closeOv()">やめる</button><button class="btn" id="km-go">' + (ctx.offer ? '提案する' : ctx.staff ? '振替を入れる' : '申請する') + '</button></div>');
+  const wish = $('#km-wish'); if (wish) wish.oninput = () => { const r = document.querySelector('input[name="km-s"][value=""]'); if (r) r.checked = true; };
+  $('#km-go').onclick = async () => {
+    const pick = document.querySelector('input[name="km-s"]:checked'); if (!pick) return showMsg('km-msg', '回をえらんでください');
+    const w = wish ? (wish.value || '').trim() : '';
+    if (!pick.value && !w) return showMsg('km-msg', '希望をひとこと書いてください');
+    const b = $('#km-go'); busy(b, true);
+    try {
+      if (ctx.offer) await rpc('kc_makeup_offer', { p_credit: ctx.credit.id, p_session: pick.value });
+      else await rpc('kc_makeup_apply', { p_credit: ctx.credit.id, p_session: pick.value || null, p_wish: w || null });
+      closeOv(); if (ctx.done) await ctx.done();
+      alertBox(ctx.offer ? '提案しました。保護者が「この日にする」を押すと決まります。' : ctx.staff && pick.value ? '振替を入れました（確定）。' : '振替を申請しました。fit kids が確認して決めます。');
+    } catch (e) { busy(b, false); showMsg('km-msg', String(e.message || '').replace(/^fit: /, '')); }
+  };
+}
+// 保護者：振替の権利と申請のようす（これからの回の下）
+function kcParentMakeup(e, K) {
+  const crs = (K.credits || []).filter(c => c.enrollment_id === e.id && ['available', 'applied'].indexOf(kcCrState(c)) >= 0).sort((a, b) => String(a.apply_by).localeCompare(String(b.apply_by)));
+  if (!crs.length) return '';
+  const sesTxt = sid => { const s = K.ses.find(y => y.id === sid); return s ? dateLabel(s.held_date) + ' ' + String(s.start_time).slice(0, 5) + '〜' : ''; };
+  return '<div style="margin-top:8px"><b>🎫 振替の権利</b>' + crs.map(c => {
+    const st = (K.seats || []).find(x => x.id === c.booked_seat && (x.status === 'pending' || x.status === 'offered'));
+    if (c.status === 'available') return '<div class="row" style="margin-top:4px"><span>使える（申請期限 ' + esc(kcJstLabel(c.apply_by)) + '）</span><button class="btn sun sm" data-kcpk="' + esc(c.id + '|' + e.id) + '">振替を申請</button></div>';
+    if (st && st.status === 'offered') return '<div class="fam" style="margin-top:4px;background:#FFF8EC"><div>fit kids からの提案：<b>' + esc(sesTxt(st.session_id)) + '</b></div><div class="row" style="margin-top:6px"><button class="btn sm" data-kcpo="' + esc(st.id) + '|1">この日にする</button><button class="btn ghost sm" data-kcpo="' + esc(st.id) + '|0">断る</button></div></div>';
+    return '<div class="row" style="margin-top:4px"><span>申請中：' + esc(st ? sesTxt(st.session_id) : '希望「' + (c.wish || '') + '」') + '（確認中）</span><button class="btn plain sm" data-kcpx="' + esc(c.id) + '">取り下げる</button></div>';
+  }).join('') + '</div>';
+}
+// 保護者の画面のボタン
+function kcParentMakeupWire() {
+  const K = P.kc; if (!K) return;
+  app().querySelectorAll('[data-kcpk]').forEach(b => b.onclick = () => {
+    const [cid, eid] = b.dataset.kcpk.split('|'), c = (K.credits || []).find(x => x.id === cid), e = K.enr.find(x => x.id === eid); if (!c || !e) return;
+    kcMakeupForm({ credit: c, enr: e, enrAll: K.enr, rooms: K.rooms, classes: K.classes, ses: K.ses, seats: K.seats || [], choices: K.ch || [], staff: false, kid: kidName(e.child_id), done: viewParent });
+  });
+  app().querySelectorAll('[data-kcpo]').forEach(b => b.onclick = async () => {
+    const [sid, ok] = b.dataset.kcpo.split('|'); busy(b, true);
+    try { await rpc('kc_makeup_answer', { p_seat: sid, p_ok: ok === '1' }); await viewParent(); alertBox(ok === '1' ? '振替の日が決まりました。' : 'お断りしました。もう一度、振替を申請できます。'); }
+    catch (e) { busy(b, false); alertBox(String(e.message || '').replace(/^fit: /, '')); }
+  });
+  app().querySelectorAll('[data-kcpx]').forEach(b => b.onclick = async () => {
+    busy(b, true);
+    try { await rpc('kc_makeup_cancel', { p_credit: b.dataset.kcpx }); await viewParent(); }
+    catch (e) { busy(b, false); alertBox(String(e.message || '').replace(/^fit: /, '')); }
+  });
+}
+// スタッフ：これからの回（公開した月）と、その回の席（振替の候補・定員を出すため）
+async function kcLoadMakeupBase() {
+  const today = todayJST();
+  const mons = (await api('kc_months?status=eq.published&select=cycle_month') || []).map(m => m.cycle_month);
+  const ses = mons.length ? (await api('kc_sessions?held_date=gte.' + today + '&status=eq.open&cycle_month=in.(' + mons.join(',') + ')&select=*&order=held_date,start_time') || []) : [];
+  let seats = [];
+  for (let i = 0; i < ses.length; i += 60) seats = seats.concat(await api('kc_seats?session_id=in.(' + ses.slice(i, i + 60).map(s => s.id).join(',') + ')&select=*') || []);
+  return { ses: ses, seats: seats };
+}
+function kcCapMap(ses, seats) {
+  const m = {};
+  ses.forEach(s => { m[s.id] = { low: seats.filter(x => x.session_id === s.id && x.status === 'confirmed' && kcLow((KC.kids[x.child_id] || {}).grade)).length, cap: (s.staff_count || 0) * 3 }; });
+  return m;
+}
+// スタッフ：振替の申請・提案の画面をひらく（代わりに申請＝offer なし／別の日を提案＝offer）
+async function kcStaffMakeup(credit, offer, done) {
+  const e = KC.enr.find(x => x.id === credit.enrollment_id); if (!e) return alertBox('教室の登録が見つかりません');
+  try {
+    const b = await kcLoadMakeupBase();
+    kcMakeupForm({ credit: credit, enr: e, enrAll: KC.enr, rooms: KC.rooms, classes: KC.classes, ses: b.ses, seats: b.seats, choices: [], staff: true, offer: offer, cap: kcCapMap(b.ses, b.seats), kid: (KC.kids[e.child_id] || {}).name, done: done });
+  } catch (er) { alertBox('読めませんでした：' + er.message); }
+}
+// スタッフ：✅ 申請 の上に出す「🎫 振替の申請」
+async function kcMakeupReqHtml() {
+  let cr = [], seats = [], ses = [], cap = {};
+  try {
+    cr = await api('kc_credits?status=eq.applied&select=*&order=applied_at') || [];
+    const sids = cr.map(c => c.booked_seat).filter(Boolean);
+    if (sids.length) seats = await api('kc_seats?id=in.(' + sids.join(',') + ')&select=*') || [];
+    const sesIds = [...new Set(seats.map(x => x.session_id))];
+    if (sesIds.length) {
+      ses = await api('kc_sessions?id=in.(' + sesIds.join(',') + ')&select=*') || [];
+      const all = await api('kc_seats?session_id=in.(' + sesIds.join(',') + ')&select=*') || [];
+      cap = kcCapMap(ses, all);
+    }
+  } catch (e) { KC.mk = null; return ''; }
+  KC.mk = { cr: cr, seats: seats };
+  if (!cr.length) return '';
+  const adm = PERM.classAdmin;
+  return '<h2 class="sec">🎫 振替の申請（' + cr.length + '件）</h2>' + cr.map(c => {
+    const e = KC.enr.find(x => x.id === c.enrollment_id) || {}, k = KC.kids[c.child_id] || {}, st = seats.find(x => x.id === c.booked_seat), s = st && ses.find(y => y.id === st.session_id), cl = s && kcClass(s.class_id), r = cl ? kcRoom(cl.room_id) : {}, cp = s && cap[s.id];
+    const over = s && r.name === '水泳' && kcLow(k.grade) && cp && cp.low + 1 > cp.cap;
+    return '<div class="fam"><div class="row"><b>' + esc(k.name || '') + '</b>' + (k.grade ? '<span class="chip">' + esc(k.grade) + '</span>' : '') + kcRoomChip(kcRoom(e.room_id)) + '<span class="muted">申請 ' + esc(kcJstLabel(c.applied_at)) + '</span></div>' +
+      (s ? '<div>希望の回：' + kcRoomChip(r) + ' <b>' + esc(dateLabel(s.held_date) + ' ' + kcTimeRange(s.start_time, s.minutes)) + '</b>' + (r.name === '水泳' && cp ? '<span class="muted">　小3以下 ' + cp.low + ' / 上限 ' + cp.cap + '</span>' : '') + (st.status === 'offered' ? '<span class="chip" style="background:#FFF4E0;color:#A0610A">提案中（保護者の答え待ち）</span>' : '') + '</div>'
+         : '<div>希望：' + esc(c.wish || '') + '<span class="muted">（日はえらんでいません）</span></div>') +
+      (over && st.status === 'pending' ? '<div class="msg bad" style="display:block">この子を入れると、小3以下が上限をこえます。別の日を提案してください。</div>' : '') +
+      (adm ? '<div class="row" style="margin-top:8px">' + (st && st.status === 'pending' ? '<button class="btn sm" data-kcmd="ok" data-sid="' + esc(st.id) + '">承認する</button>' : '') +
+        '<button class="btn ghost sm" data-kcmo="' + esc(c.id) + '">別の日を提案</button>' + (st && st.status === 'pending' ? '<button class="btn ghost sm" data-kcmd="ng" data-sid="' + esc(st.id) + '">お断り</button>' : '') + '</div>' : '') + '</div>';
+  }).join('');
+}
+function kcMakeupReqWire(done) {
+  const pane = $('#pane'); if (!PERM.classAdmin || !KC.mk) return;
+  pane.querySelectorAll('[data-kcmd]').forEach(b => b.onclick = async () => {
+    busy(b, true);
+    try { await rpc('kc_makeup_decide', { p_seat: b.dataset.sid, p_ok: b.dataset.kcmd === 'ok' }); await done(); }
+    catch (e) { busy(b, false); alertBox(String(e.message || '').replace(/^fit: /, '')); }
+  });
+  pane.querySelectorAll('[data-kcmo]').forEach(b => b.onclick = () => { const c = KC.mk.cr.find(x => x.id === b.dataset.kcmo); if (c) kcStaffMakeup(c, true, done); });
 }
 function kcSubTabs() { return '<div class="tabs">' + [['roster', '👦 名簿'], ['month', '🗓 日程'], ['req', '✅ 申請'], ['att', '📋 出席'], ['cred', '🎫 振替']].map(t => '<button class="tab' + ((KC.view || 'roster') === t[0] ? ' on' : '') + '" data-kcv="' + t[0] + '">' + t[1] + '</button>').join('') + '<button class="tab" id="kc-guide" style="margin-left:auto">📖 教室の使い方</button></div>'; }
 function kcSubWire() { $('#pane').querySelectorAll('[data-kcv]').forEach(b => b.onclick = () => { KC.view = b.dataset.kcv; paneCls(); }); const g = $('#kc-guide'); if (g) g.onclick = () => guideOpen(0, 'cls'); guideClsMaybe(); }
