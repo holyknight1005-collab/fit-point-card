@@ -107,6 +107,7 @@ main{max-width:1300px;margin:0 auto;padding:14px 16px 40px}
 .ct-mode button{border:1px solid #E6DFD3;background:#fff;padding:5px 14px;font-size:13px;font-weight:700;cursor:pointer;color:#444}
 .ct-mode button:first-child{border-radius:8px 0 0 8px}
 .ct-mode button:last-child{border-radius:0 8px 8px 0;border-left:0}
+.ct-mode button+button{border-left:0}
 .ct-mode button.on{background:#7B4FBF;border-color:#7B4FBF;color:#fff}
 .ct-row{display:flex;gap:8px;align-items:baseline;padding:6px 12px;border-top:1px solid var(--thin);font-size:14px}
 .ct-row:first-of-type{border-top:0}
@@ -201,6 +202,8 @@ main{max-width:1300px;margin:0 auto;padding:14px 16px 40px}
   state.pickId = null;
   state.pcache = {};     // ピックアップの授業日（番号ごと）
   if (/^\d+$/.test(qs.get('p') || '')) { state.view = 'pick'; state.pickId = +qs.get('p'); }
+  // 20261213tb4: ピックアップを学年でしぼる（高校部で1・2年と3年の授業がまざるとき。?pg=12 / ?pg=3）
+  state.pg = /^(12|3)$/.test(qs.get('pg') || '') ? qs.get('pg') : '';
   state.ctMode = load('fit_tt_ctmode') === 'date' ? 'date' : 'course';
 
   function pad(n) { return String(n).padStart(2, '0'); }
@@ -479,11 +482,15 @@ main{max-width:1300px;margin:0 auto;padding:14px 16px 40px}
     var mlist = Object.keys(months).sort().slice(0, 8);
     var per = {};
     var res = await Promise.all(mlist.map(function (m) { return fetchData(m).catch(function () { return null; }); }));
-    mlist.forEach(function (m, i) { per[m] = (res[i] && res[i].periods) || []; });
+    var gby = {};   // tb4: 授業名 → 学年（各月の時間割から）
+    mlist.forEach(function (m, i) {
+      per[m] = (res[i] && res[i].periods) || [];
+      ((res[i] && res[i].sessions) || []).forEach(function (x) { if (x.name && x.grades) gby[x.name] = String(x.grades); });
+    });
     var list = (rows || []).map(function (s) {
       var p = s.period, t = (p != null) ? ptime(s.d, p, per[s.d.slice(0, 7)]) : null;
       var st = s.start_time || '', en = s.end_time || '';
-      return { date: s.d, period: p, name: s.name, makeup: s.makeup, subject: s.subject || '', start: st || (t ? t[0] : ''),
+      return { date: s.d, period: p, name: s.name, makeup: s.makeup, subject: s.subject || '', grades: gby[s.name] || '', start: st || (t ? t[0] : ''),
         time: (st && t && st !== t[0]) ? st + (en ? '〜' + en : '') : (t ? t[0] + '〜' + t[1] : (st ? st + (en ? '〜' + en : '') : '')) };
     });
     var cnt = {};
@@ -491,9 +498,18 @@ main{max-width:1300px;margin:0 auto;padding:14px 16px 40px}
     var isCt = P.category === 'common_test', y1 = +String(P.sess_until).slice(0, 4);
     var a = list.length ? list[0].date : P.sess_from, b = list.length ? list[list.length - 1].date : P.sess_until;
     var sub = jpDate(a) + '〜' + jpDate(b) + (isCt && CT_EXAM[y1] ? '　／　共通テスト本番：<b>' + CT_EXAM[y1] + '</b>' : '');
-    var C = { title: String(P.label).replace(/\s*日程$/, '') + ' 日程', sub: sub, rows: isCt ? CT_ROWS : [], list: list, failed: rows === null };
+    var has12 = list.some(function (x) { return pgHit(x.grades, '12'); }), has3 = list.some(function (x) { return pgHit(x.grades, '3'); });
+    var C = { title: String(P.label).replace(/\s*日程$/, '') + ' 日程', sub: sub, rows: isCt ? CT_ROWS : [], list: list, failed: rows === null,
+      gsplit: state.div !== 'chu' && has12 && has3 };
     if (rows !== null) state.pcache[id] = C;
     return C;
+  }
+  // tb4: その授業の学年が、えらんだ学年（'12'＝1・2年／'3'＝3年）に入るか。学年の決まっていない授業はどちらにも出す
+  function pgHit(grades, pg) {
+    var gs = String(grades || '').split(/[^0-9]+/).filter(Boolean);
+    if (!gs.length) return true;
+    var want = pg === '12' ? ['1', '2'] : ['3'];
+    return gs.some(function (g) { return want.indexOf(g) !== -1; });
   }
   function ctDate(ds) {
     var p = ds.split('-'), d = new Date(+p[0], +p[1] - 1, +p[2]), w = d.getDay();
@@ -537,12 +553,20 @@ main{max-width:1300px;margin:0 auto;padding:14px 16px 40px}
       }).join('');
     }).join('') + '</div>';
   }
-  function renderCT(C) {
+  function renderCT(C0) {
     var t = todayJST();
+    var C = C0, pgSel = '';
+    if (C0.gsplit) {   // tb4: 1・2年／3年でしぼる
+      var pg = state.pg;
+      if (pg) C = Object.assign({}, C0, { list: C0.list.filter(function (x) { return pgHit(x.grades, pg); }), title: C0.title.replace(/\s*日程$/, '') + '（' + (pg === '12' ? '高1・2' : '高3') + '）日程' });
+      pgSel = '<div class="ct-mode" style="margin-left:8px">' + [['', '全学年'], ['12', '1・2年'], ['3', '3年']].map(function (o) {
+        return '<button data-pg="' + o[0] + '"' + (pg === o[0] ? ' class="on"' : '') + '>' + o[1] + '</button>';
+      }).join('') + '</div>';
+    }
     var head = '<div class="ct-h">' + esc(C.title) + '</div>' + '<div class="ct-sub">' + C.sub + '</div>';
     if (C.failed) return head + '<div class="err">時間割を読み込めませんでした。時間をおいて開き直してください。</div>';
     if (!C.list.length && (state.ctMode !== 'course' || !(C.rows || []).length)) return head + '<div class="empty">日程はまだ登録されていません。決まり次第、このページでお知らせします。</div>';
-    var mode = '<div class="ct-mode"><button data-m="course"' + (state.ctMode === 'course' ? ' class="on"' : '') + '>一覧表</button><button data-m="date"' + (state.ctMode === 'date' ? ' class="on"' : '') + '>日付順</button></div>';
+    var mode = '<div class="ct-mode"><button data-m="course"' + (state.ctMode === 'course' ? ' class="on"' : '') + '>一覧表</button><button data-m="date"' + (state.ctMode === 'date' ? ' class="on"' : '') + '>日付順</button></div>' + pgSel;
     var body = '';
     if (state.ctMode === 'course') {
       body = renderCTTable(C, t);
@@ -575,8 +599,11 @@ main{max-width:1300px;margin:0 auto;padding:14px 16px 40px}
   }
   function showCTBind() {
     var el = document.getElementById('content');
-    el.querySelectorAll('.ct-mode button').forEach(function (bt) {
+    el.querySelectorAll('.ct-mode button[data-m]').forEach(function (bt) {
       bt.onclick = function () { state.ctMode = bt.getAttribute('data-m'); store('fit_tt_ctmode', state.ctMode); el.innerHTML = renderCT(state.cur); showCTBind(); };
+    });
+    el.querySelectorAll('.ct-mode button[data-pg]').forEach(function (bt) {
+      bt.onclick = function () { state.pg = bt.getAttribute('data-pg'); syncUrl(); el.innerHTML = renderCT(state.cur); showCTBind(); };
     });
   }
 
@@ -682,6 +709,7 @@ main{max-width:1300px;margin:0 auto;padding:14px 16px 40px}
     if (state.month === todayJST().slice(0, 7)) u.searchParams.delete('m'); else u.searchParams.set('m', state.month);
     if (state.view === 'ct') u.searchParams.set('v', 'ct'); else u.searchParams.delete('v');
     if (state.view === 'pick') u.searchParams.set('p', state.pickId); else u.searchParams.delete('p');
+    if (state.view === 'pick' && state.pg) u.searchParams.set('pg', state.pg); else u.searchParams.delete('pg');
     try { history.replaceState(null, '', u.toString()); } catch (e) {}
   }
 
