@@ -7391,7 +7391,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261215ks190';   // ks190: 冬期 受講チェックのカードに大きな「📝 Google シートを開いて入力する」ボタン（入力はシートだけ・アプリは見るだけ）
+const APP_VERSION = '20261215ks191';   // ks191: ①冬期 受講チェックが「読み込み中…」で止まることがあるのを直す ②代表モード中に上の 高校部／中学部 を押すとスタッフ画面に戻る ③冬期 受講チェックの集計を 学年ごと／学校ごと で切りかえ
+// (ks190)   // ks190: 冬期 受講チェックのカードに大きな「📝 Google シートを開いて入力する」ボタン（入力はシートだけ・アプリは見るだけ）
 // (ks189)   // ks189: 経営サマリー ①「高校部 学年別 内訳」を押すと学校×学年の人数 ②「今月の新規入塾」「今月の退塾」を押すとだれかの一覧
 // (ks188)   // ks188（ks187 は PR #27 が使う）: ❄️ 冬期面談の進み具合バー（スタッフのホームの上・代表モードの f i t のいま の上）。押すと面談タブ／講習状況
 // (ks186)   // ks186: ❄️ 冬期 受講チェック（Google シート「冬期講習 受講チェック」を fit-sheets gs6 で読む）を 面談タブ と 代表モードの講習状況 に（読むだけ）
@@ -14446,7 +14447,7 @@ function applyDivisionToggleUI() {
   ['高校部', '中学部'].forEach(d => {
     const b = document.getElementById('division-btn-' + d);
     if (!b) return;
-    const on = (currentDivision === d);
+    const on = (currentDivision === d) && !(typeof execModeOn !== 'undefined' && execModeOn);   // ks191: 代表モード中は 高校部・中学部 を押せる見た目に
     // 20261108ks49: 帯が白になったので、選んでいない方も読める色に
     b.classList.toggle('on', on);
     b.style.background = on ? '#fff' : 'transparent';
@@ -14457,6 +14458,8 @@ function applyDivisionToggleUI() {
 // （集計・一覧の絞り込みは後続バージョンで各クエリに反映する）
 function setDivision(d) {
   if (d !== '高校部' && d !== '中学部') return;
+  // ks191: 代表モード中に 高校部／中学部 を押したら、代表モードを閉じてその部門のスタッフ画面に戻る
+  if (typeof execModeOn !== 'undefined' && execModeOn && typeof exitExecMode === 'function') { try { exitExecMode(); } catch (e) {} }
   currentDivision = d;
   try { localStorage.setItem('fit_division', d); } catch (e) {}
   applyDivisionToggleUI();
@@ -19172,7 +19175,7 @@ async function faiRjSave(idx) {
 // ・面談タブ（スタッフ）と 代表モードの「🗓 講習状況」の2か所に同じカードを出す
 const WC_SHEET_ID = '173E9NHmKRVBpCif40C5tomr33-gPeubXFc1PWMFb1yA';
 const WC_TAB = '冬期受講チェック';
-let wc = { rows: null, at: 0, busy: false, err: '', grade: 'all', school: 'all', only: 'all', open: {} };
+let wc = { rows: null, at: 0, busy: false, err: '', grade: 'all', school: 'all', only: 'all', open: {}, by: 'grade' };   // ks191: by＝集計を 学年ごと／学校ごと
 const WC_FLAGS = [['plan', '受講予定'], ['fix', '確定'], ['zen', '全集'], ['fes', 'フェス'], ['chou', '長文']];
 function wcYes(v) { return String(v == null ? '' : v).trim().toUpperCase() === 'TRUE'; }
 function wcParse(values) {
@@ -19190,14 +19193,15 @@ function wcParse(values) {
   return out;
 }
 async function wcLoad(force) {
-  if (wc.busy) return;
+  if (wc.busy) return wc.busy;   // ks191: 読み込み中なら同じ読み込みを待つ（2か所から同時に開いても「読み込み中…」で止まらない）
   if (!force && wc.rows && Date.now() - wc.at < 60000) return;
-  wc.busy = true; wc.err = '';
-  try {
+  wc.err = '';
+  wc.busy = (async () => { try {
     const j = await ttsCall('read', { sheet_id: WC_SHEET_ID, tab: WC_TAB });
     if (!j || !j.ok) { wc.err = (j && j.error === 'sheet_not_allowed') ? 'このシートをまだ読めません（fit-sheets の更新が先）' : ttsErrText(j); }
     else { const rows = wcParse(j.values); if (!rows) wc.err = 'シートの見出し（学年・学校・名前…）が見つかりませんでした'; else { wc.rows = rows; wc.at = Date.now(); } }
-  } finally { wc.busy = false; }
+  } finally { wc.busy = false; } })();
+  return wc.busy;
 }
 function wcPaint(holderId) {
   const el = document.getElementById(holderId); if (!el) return;
@@ -19228,10 +19232,21 @@ function wcPaint(holderId) {
   const line = (label, c) => '<tr><td ' + td.replace('center', 'left') + '><b>' + escapeHtml(label) + '</b></td><td ' + td + '>' + c.n + '</td>'
     + '<td ' + td + '><b style="color:#1F7A3A">' + c.done + '</b></td><td ' + td + '><b style="color:' + (c.un ? '#C0392B' : 'inherit') + '">' + c.un + '</b></td><td ' + td + '>' + c.end + '</td>'
     + WC_FLAGS.map(f => '<td ' + td + '>' + c[f[0]] + '</td>').join('') + '</tr>';
-  let tbl = '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr><th ' + th + '></th><th ' + th + '>人数</th><th ' + th + '>面談済</th><th ' + th + '>未</th><th ' + th + '>終了</th>'
+  // ks191: 学年ごと／学校ごと の切りかえ（学校ごとは、上で選んだ学年でしぼる）
+  const segB = (k, label) => '<button onclick="wcSet(\'' + holderId + '\',\'by\',\'' + k + '\')" style="padding:5px 12px;font-size:12px;font-weight:800;border:1px solid ' + (wc.by === k ? '#2D5FA6' : 'var(--border)') + ';background:' + (wc.by === k ? '#2D5FA6' : '#fff') + ';color:' + (wc.by === k ? '#fff' : 'var(--text)') + ';border-radius:8px;cursor:pointer;font-family:inherit">' + label + '</button>';
+  const seg = '<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px">' + segB('grade', '学年ごと') + segB('school', '学校ごと') + (wc.by === 'school' ? '<span style="font-size:11px;color:var(--muted)">' + (wc.grade === 'all' ? '全学年' : escapeHtml(wc.grade)) + '（下の「学年」でしぼれます）</span>' : '') + '</div>';
+  let tbl = seg + '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr><th ' + th + '></th><th ' + th + '>人数</th><th ' + th + '>面談済</th><th ' + th + '>未</th><th ' + th + '>終了</th>'
     + WC_FLAGS.map(f => '<th ' + th + '>' + f[1] + '</th>').join('') + '</tr>';
-  grades.forEach(g => { tbl += line(g, cnt(rows.filter(r => r.grade === g))); });
-  tbl += line('計', cnt(rows)) + '</table></div>';
+  if (wc.by === 'school') {
+    const base = rows.filter(r => wc.grade === 'all' || r.grade === wc.grade);
+    const ORDER = ['松山東', '松山南', '松山北', '松山中央', '松山西', '愛大附属', '済美', 'SSS'];
+    const scs = [...new Set(base.map(r => r.school))].sort((a, b) => { const ia = ORDER.indexOf(a), ib = ORDER.indexOf(b); return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b, 'ja'); });
+    scs.forEach(x => { tbl += line(x, cnt(base.filter(r => r.school === x))); });
+    tbl += line('計', cnt(base)) + '</table></div>';
+  } else {
+    grades.forEach(g => { tbl += line(g, cnt(rows.filter(r => r.grade === g))); });
+    tbl += line('計', cnt(rows)) + '</table></div>';
+  }
   // しぼりこみ
   const schools = [...new Set(rows.filter(r => wc.grade === 'all' || r.grade === wc.grade).map(r => r.school))];
   if (wc.school !== 'all' && schools.indexOf(wc.school) < 0) wc.school = 'all';
@@ -19258,7 +19273,7 @@ function wcPaint(holderId) {
 }
 async function wcRender(holderId) { wcPaint(holderId); await wcLoad(false); wcPaint(holderId); }
 async function wcReload(holderId) { wc.rows = wc.rows; await wcLoad(true); wcPaint(holderId); }
-function wcSet(holderId, key, val) { wc[key] = val; if (key === 'only' || key === 'school' || key === 'grade') wc.open[holderId] = true; wcPaint(holderId); }
+function wcSet(holderId, key, val) { wc[key] = val; if (key === 'only' || key === 'school' || (key === 'grade' && wc.by !== 'school')) wc.open[holderId] = true; wcPaint(holderId); }
 function wcToggle(holderId) { wc.open[holderId] = !wc.open[holderId]; wcPaint(holderId); }
 
 // ks188: ❄️ 冬期面談の進み具合バー（ホームの上）。済 ÷（人数 − 受験終了）。押すと くわしいカード（スタッフ＝面談タブ／代表＝講習状況）
@@ -73310,6 +73325,7 @@ async function enterExecMode() {
   if (overlay) { overlay.style.display = 'block'; overlay.classList.add('ex2'); }
   document.body.classList.add('ex2-on');
   if (leftCol) leftCol.style.display = 'none';
+  try { applyDivisionToggleUI(); } catch (e) {}   // ks191
   try { window.scrollTo(0, 0); } catch (e) {}
 
   // 20261108ks50: ページ（f i t のいま／英語／講師ごと／講習状況／生徒分析／売上）＋下のタブ＋☰メニュー
@@ -73775,6 +73791,7 @@ function exitExecMode() {
   if (overlay) { overlay.style.display = 'none'; overlay.classList.remove('ex2'); }
   document.body.classList.remove('ex2-on');
   if (leftCol) leftCol.style.display = '';
+  try { applyDivisionToggleUI(); } catch (e) {}   // ks191
   try { loadExecDashboard(); } catch (e) {}
   setTimeout(function () { try { staffGuideMaybe(); } catch (e) {} }, 600);   // 20261109ks70
 }
