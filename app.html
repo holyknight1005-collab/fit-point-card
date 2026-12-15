@@ -7391,7 +7391,7 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261215ks192';   // ks192: 冬期 受講チェックと 🌸合格者リスト をつなぐ（集計に合格の人数・一覧に合格校・3年は「🌸 合格を登録」で登録画面を生徒入りで開く・しぼりこみ「合格あり／3年 合格まだ」）
+const APP_VERSION = '20261215ks192';   // ks192: 冬期 受講チェックと 🌸合格者リスト をつなぐ・Google シート「合格入力」タブから合格を取りこむ（集計に合格の人数・一覧に合格校・3年は「🌸 合格を登録」で登録画面を生徒入りで開く・しぼりこみ「合格あり／3年 合格まだ」）
 // (ks191)   // ks191: ①冬期 受講チェックが「読み込み中…」で止まることがあるのを直す ②代表モード中に上の 高校部／中学部 を押すとスタッフ画面に戻る ③冬期 受講チェックの集計を 学年ごと／学校ごと で切りかえ
 // (ks190)   // ks190: 冬期 受講チェックのカードに大きな「📝 Google シートを開いて入力する」ボタン（入力はシートだけ・アプリは見るだけ）
 // (ks189)   // ks189: 経営サマリー ①「高校部 学年別 内訳」を押すと学校×学年の人数 ②「今月の新規入塾」「今月の退塾」を押すとだれかの一覧
@@ -19282,6 +19282,7 @@ function wcPaint(holderId) {
 function wcKey(n) { return String(n || '').replace(/[\s　]+/g, ''); }
 async function wcLoadPass() {
   try {
+    if (typeof gkSheetImport === 'function') { const imp = await gkSheetImport(false); if (imp && (imp.added || imp.shin) && typeof alRows !== 'undefined') alRows = null; }   // ks193: シートの「合格入力」を先に取りこむ
     const y = (typeof gkThisYear === 'function') ? gkThisYear() : (new Date().getFullYear() + 1);
     const rows = await sbGetAll('alumni_results', 'exam_year=eq.' + y + '&select=id,student_name,university,faculty,kind') || [];
     const m = {};
@@ -81119,6 +81120,7 @@ async function openPassList() {
         '<div id="gk-years" style="display:flex;gap:6px;flex-wrap:wrap"></div>' +
         '<input id="gk-q" type="search" placeholder="名前・大学・高校でしぼる" oninput="gkRender()" style="flex:1;min-width:160px;padding:7px 10px;border:1.5px solid var(--border);border-radius:9px;font-size:14px;font-family:inherit">' +
       '</div>' +
+      '<div id="gk-sheetmsg" style="padding:8px 16px;border-bottom:1px solid var(--border);background:#F3FAF5"></div>' +
       '<div id="gk-sum" style="padding:8px 16px 0;font-size:13px;color:var(--text)"></div>' +
       '<div id="gk-body" style="flex:1;overflow:auto;padding:8px 16px 40px;box-sizing:border-box"></div>' +
       '<div id="gk-form" style="display:none;position:absolute;inset:0;background:rgba(0,0,0,.35);align-items:flex-start;justify-content:center;overflow:auto;padding:20px 12px;box-sizing:border-box"></div>';
@@ -81129,9 +81131,97 @@ async function openPassList() {
   await gkLoad();
   gkLoadUnivs().then(function () { gkRender(); });
 }
+// ===== ks193: 🌸 合格を Google シート「合格入力」タブから取りこむ =====
+// ・シート（冬期講習 受講チェック）の「合格入力」タブ：名前／大学／学部／学科／入試区分／★進学／メモ（名前・大学・学部・入試区分はプルダウンの候補つき）
+// ・合格者リストや ❄️ 冬期のカードを開くと読み、まだアプリにない行（今年・同じ生徒・大学・学部・学科）だけ合格者リストに足す
+// ・★進学 にチェックがある行は 進学 にする（その子のほかの行は 合格 に）。直す・消すはアプリで（シートの行を消さないと また入る）
+// ・アプリからシートには書かない（シートはサービスアカウントに閲覧だけ）
+const GK_SHEET_TAB = '合格入力';
+let gkSheet = { busy: null, at: 0, last: null };
+function gkSheetUrl() { return 'https://docs.google.com/spreadsheets/d/' + WC_SHEET_ID + '/edit#gid=501'; }
+function gkN(v) { return String(v == null ? '' : v).normalize('NFKC').replace(/[\s　]+/g, ''); }
+function gkSheetImport(force) {
+  if (gkSheet.busy) return gkSheet.busy;
+  if (!force && gkSheet.last && Date.now() - gkSheet.at < 60000) return Promise.resolve(gkSheet.last);
+  gkSheet.busy = (async () => {
+    let res = { added: 0, shin: 0, bad: [], err: '', n: 0 };
+    try { res = await gkSheetImportRun(); } catch (e) { res.err = String((e && e.message) || e); }
+    gkSheet.last = res; gkSheet.at = Date.now(); gkSheet.busy = null;
+    return res;
+  })();
+  return gkSheet.busy;
+}
+async function gkSheetImportRun() {
+  const res = { added: 0, shin: 0, bad: [], err: '', n: 0 };
+  const j = await ttsCall('read', { sheet_id: WC_SHEET_ID, tab: GK_SHEET_TAB });
+  if (!j || !j.ok) { res.err = ttsErrText(j); return res; }
+  const v = j.values || [];
+  const h = v.findIndex(r => r && String(r[0] || '').trim() === '名前' && String(r[1] || '').trim() === '大学');
+  if (h < 0) { res.err = '「合格入力」タブの見出し（名前・大学…）が見つかりません'; return res; }
+  await gkLoadStudents();
+  const lines = [];
+  for (let i = h + 1; i < v.length; i++) {
+    const r = v[i] || [];
+    const nm = String(r[0] || '').trim(), un = String(r[1] || '').trim().normalize('NFKC');
+    if (!nm && !un) continue;
+    if (!nm || !un) { res.bad.push((i + 1) + '行目：名前と大学の両方を入れてください'); continue; }
+    let s = gkStudents.find(x => x.label === nm);
+    if (!s) {
+      const base = gkN(nm.split(/[（(]/)[0]);
+      const hits = gkStudents.filter(x => gkN(x.name) === base);
+      if (hits.length === 1) s = hits[0];
+      else { res.bad.push((i + 1) + '行目：' + nm + (hits.length ? ' は同じ名前が' + hits.length + '人います（候補から選んでください）' : ' は候補（高3・高卒部の在籍）にいません')); continue; }
+    }
+    lines.push({ s: s, un: un, fac: String(r[2] || '').trim(), dep: String(r[3] || '').trim(), method: String(r[4] || '').trim(), shin: wcYes(r[5]), note: String(r[6] || '').trim() });
+  }
+  res.n = lines.length;
+  if (!lines.length) return res;
+  const y = gkThisYear();
+  const sel = 'exam_year=eq.' + y + '&select=id,student_id,student_name,university,faculty,department,kind';
+  const key = (name, un, fac, dep) => [gkN(name), gkN(un), gkN(fac), gkN(dep)].join('|');
+  let have = await sbGetAll('alumni_results', sel) || [];
+  const hk = {}; have.forEach(x => { hk[key(x.student_name, x.university, x.faculty, x.department)] = x; });
+  const add = [];
+  lines.forEach(L => {
+    const k = key(L.s.name, L.un, L.fac, L.dep);
+    if (hk[k]) return;
+    hk[k] = { pending: true };
+    add.push({ exam_year: y, university: L.un, raw_university: L.un, faculty: L.fac || null, department: L.dep || null, method: L.method || null,
+      kind: '合格', note: L.note || null, student_id: L.s.id, student_name: L.s.name, high_school: L.s.hs, track: L.s.track });
+  });
+  if (add.length) { await sbPost('alumni_results', add); res.added = add.length; have = await sbGetAll('alumni_results', sel) || []; }
+  // ★進学：シートでチェックした行を 進学 に（1人1つ。ほかの行は 合格 に）
+  const shinBy = {};
+  lines.forEach(L => { if (L.shin) shinBy[L.s.id] = L; });
+  for (const sid in shinBy) {
+    const L = shinBy[sid];
+    const mine = have.filter(x => String(x.student_id) === String(sid));
+    const t = mine.find(x => key(x.student_name, x.university, x.faculty, x.department) === key(L.s.name, L.un, L.fac, L.dep));
+    if (!t || t.kind === '進学') continue;
+    await sbPatch('alumni_results', 'id=eq.' + t.id, { kind: '進学' });
+    for (const o of mine) if (o.id !== t.id && o.kind === '進学') await sbPatch('alumni_results', 'id=eq.' + o.id, { kind: '合格' });
+    res.shin++;
+  }
+  return res;
+}
+function gkSheetMsgHtml(res) {
+  const btn = '<a href="' + gkSheetUrl() + '" target="_blank" rel="noopener" style="flex:none;text-decoration:none;background:#1E8E3E;color:#fff;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:800">📗 Google シートで入力</a>';
+  let t = '<span style="color:var(--muted)">シートの「合格入力」タブに書くと、ここを開いたときに取りこみます</span>';
+  if (res) {
+    if (res.err) t = '<span style="color:#943126">シートを読めませんでした：' + escapeHtml(res.err) + '</span>';
+    else if (res.added || res.shin) t = '<b style="color:#1E8E3E">シートから ' + (res.added ? res.added + '件 取りこみました' : '') + (res.added && res.shin ? '・' : '') + (res.shin ? '★進学 ' + res.shin + '件' : '') + '</b>';
+    if (res.bad && res.bad.length) t += '<div style="color:#9A6B00;margin-top:3px">⚠ 取りこめなかった行：' + res.bad.map(escapeHtml).join('／') + '</div>';
+  }
+  return '<div style="display:flex;gap:8px;align-items:center"><div style="flex:1;min-width:0;font-size:12px;line-height:1.5">' + t + '</div>' + btn + '</div>';
+}
 async function gkLoad() {
   var body = document.getElementById('gk-body');
   body.innerHTML = '<div style="font-size:13px;color:var(--muted);padding:20px;text-align:center">読み込み中…</div>';
+  var sm = document.getElementById('gk-sheetmsg');
+  if (sm) sm.innerHTML = gkSheetMsgHtml(null).replace('シートの「合格入力」タブに書くと、ここを開いたときに取りこみます', 'Google シートの「合格入力」を確かめています…');
+  var imp = await gkSheetImport(false);   // ks193: シートの「合格入力」から取りこむ
+  if (sm) sm.innerHTML = gkSheetMsgHtml(imp);
+  if (imp && (imp.added || imp.shin)) { alRows = null; try { if (typeof wcAfterPass === 'function') wcAfterPass(); } catch (e) {} }
   try {
     gkRows = await sbGetAll('alumni_results', 'select=id,exam_year,track,high_school,student_name,student_id,university,faculty,department,method,kind,note,created_at&exam_year=gte.' + (gkThisYear() - 1) + '&order=id.desc') || [];
   } catch (e) {
