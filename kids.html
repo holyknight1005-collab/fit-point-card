@@ -328,7 +328,8 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「保護者・生徒情報管理」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261216kd39';   // kd39：📅 シフト sf2（上場さんが★で調整して公開・公開で教室の担当コーチと配置スタッフ数に入る・決まったシフト・水泳の定員をこえる承認は止める）。SQL sf2。
+const KD_VERSION = '20261216kd40';   // kd40：📅 シフト sf3（LINE のお知らせ：受付開始・しめきり前・公開・前日18時／21時。前日の「確認しました」リンク kids.html?sfc=…・上場さんの送信記録と再送）。SQL sf3・サーバー関数 sf-line sl1・pg_cron。
+// kd39：📅 シフト sf2（上場さんが★で調整して公開・公開で教室の担当コーチと配置スタッフ数に入る・決まったシフト・水泳の定員をこえる承認は止める）。SQL sf2。
 // kd38：📅 シフト（sf1：スタッフの希望を集める・みんなの希望・上場さんの受付と対象の設定）。SQL sf1。
 // kd37：PE だけのスタッフ（fit kids アプリだけ使えるアカウント・ID は pe001〜）。上場さん・admin が ⚙ PE スタッフで発行・パスワード再発行・利用停止。本人は最初にパスワードを変える。塾の表は DB 側で読めない。SQL po1・fit-login fl26・pe-line pl6
 // kd36 の版：'20261215kd36'   // kd36：ページの名前を「fit kids アプリ」に（タイトル・LINE などのリンクの見出し og:title・説明文 og:description。kd35 は別の枝 kd-line-label にあるので飛ばした）。SQL なし
@@ -569,6 +570,7 @@ async function boot() {
     app().innerHTML = '<div class="card center"><div class="big">📡</div>通信がうまくつながりませんでした。<div style="margin-top:12px"><button class="btn" onclick="location.reload()">もう一度</button></div></div>';
     return;
   }
+  if (await sfCheckLink()) return;   // kd40：シフトの前日 LINE の「確認しました」リンク
   const lb = await lineBack();
   await route();
   if (lb) lineResult(lb); else guideMaybe();
@@ -1200,7 +1202,7 @@ function sfAdj() {
   html += '</tbody></table></div><div class="muted" style="margin-top:6px">小さい字＝本人の希望（○△×）。目安＝クラスの「ふだんの配置スタッフ数」。' + (short ? '<b style="color:var(--red)">目安より少ない回が ' + short + '回あります。</b>' : '') + '</div>' +
     '<div class="msg bad" id="sf-amsg" style="display:none"></div></div>';
   html += '<div class="card"><h2 style="margin-top:0">公開</h2>' + (st === 'published' ? '<div class="msg good" style="display:block;margin-top:0">' + esc(sfDt(D.month.published_at)) + ' に公開しました。★を直したときは「公開し直す」を押すと、みんなの画面と教室の担当に入ります。</div>' : '<div class="muted">公開すると、スタッフ全員が「📋 決まったシフト」で見られるようになり、教室の各回の 担当コーチ と 配置スタッフ数（水泳の定員＝小3以下は人数×3）に入ります。</div>') +
-    '<div class="muted" style="margin-top:6px">公開のお知らせを LINE で送る仕組みは、次の段階（sf3）で入れます。</div>' +
+    '<div class="muted" style="margin-top:6px">公開すると、10分以内にシフト対象の人へ LINE が届きます（その人の担当の回つき）。</div>' +
     '<button class="btn" id="sf-pub" style="margin-top:10px"' + (D.month ? '' : ' disabled') + '>' + (st === 'published' ? '公開し直す' : '📣 ' + esc(sfLabel(SF.month)) + 'のシフトを公開する') + '</button>' + (D.month ? '' : '<div class="muted">先に「⚙ 受付と対象の設定」でこの月をつくってください。</div>') + '<div class="msg" id="sf-pmsg" style="display:none"></div></div>';
   body.innerHTML = html;
   if (keep) { $('#sf-gw').scrollLeft = keep[0]; window.scrollTo(0, keep[1]); }
@@ -1237,6 +1239,45 @@ function sfFixed() {
     D.sessions.map(s => '<tr' + (sfIsOn(s.id, D.me) ? ' class="sf-me"' : '') + '><td>' + esc(sfDay(s.held_date)) + '</td><td>' + kcRoomChip({ name: s.room_name, color: s.room_color }) + ' ' + esc(sfTime(s)) + '</td><td style="text-align:left;white-space:normal">' + names(s.id) + '</td></tr>').join('') + '</tbody></table></div></div>';
   body.innerHTML = html;
 }
+// ----- kd40：LINE のお知らせ（sf3）。上場さん：つながり・あすの確認・送った記録・もう一度送る -----
+const SF_KIND = { open: '受付の開始', remind: 'しめきり前', publish: '公開', pre: '前日', pre2: '前日（もう一度）' };
+async function sfLineCard() {
+  const box = $('#sf-line'); if (!box) return;
+  let st;
+  try { st = await rpc('sf_line_status'); } catch (e) { box.innerHTML = '<div class="muted">LINE の記録を読めませんでした（SQL sf3 がまだかもしれません）。</div>'; return; }
+  const no = (st.staff || []).filter(s => !s.linked);
+  let html = '<div class="muted">お知らせは自動で送ります：受付の開始／しめきりの前の日 18:00（まだ提出していない人）／公開したとき／担当の前の日 18:00（21:00 にまだ確認していない人へもう1回）。</div>' +
+    (no.length ? '<div class="msg bad" style="display:block">LINE をつないでいない人：' + no.map(s => esc(s.name)).join('・') + '。<br>本人がこの画面の下の「🔔 LINE のお知らせ」からつなぐと届きます。</div>' : '<div class="msg good" style="display:block">シフト対象の人は、全員 LINE をつないでいます。</div>');
+  if ((st.tomorrow || []).length) html += '<div style="margin-top:10px"><b>あすの担当の確認</b>：' + st.tomorrow.map(t => esc(t.name) + (t.checked_at ? ' ✅' : ' <span style="color:var(--red)">まだ</span>')).join('・') + '</div>';
+  const log = st.log || [];
+  html += '<details style="margin-top:10px"' + (log.some(l => !l.ok) ? ' open' : '') + '><summary>送った記録（新しい順・' + log.length + '件）</summary>' +
+    (log.length ? log.map(l => '<div class="kid' + (l.ok ? '' : ' off') + '" style="font-size:13px"><span>' + esc(sfDt(l.at)) + '</span><b>' + esc(l.name) + '</b><span class="chip blue">' + esc(SF_KIND[l.kind] || l.kind) + '</span><span class="sp"></span>' +
+      (l.ok ? '<span style="color:var(--green)">届けました</span>' : '<span style="color:var(--red)">' + (l.detail === 'no_line' ? 'LINE 未連携' : '送れませんでした') + '</span><button class="btn ghost sm" data-sfre="' + esc(l.id) + '">もう一度送る</button>') + '</div>').join('') : '<div class="muted">まだありません。</div>') + '</details>' +
+    '<div class="msg" id="sf-lmsg" style="display:none"></div>';
+  box.innerHTML = html;
+  box.querySelectorAll('[data-sfre]').forEach(b => b.onclick = async () => {
+    busy(b, true);
+    try { await rpc('sf_line_retry', { p_id: Number(b.dataset.sfre) }); await sfLineCard(); showMsg('sf-lmsg', '10分以内に、もう一度送ります（送る時間の中のときだけ）', 'good'); }
+    catch (e) { busy(b, false); showMsg('sf-lmsg', sfErr(e)); }
+  });
+}
+// 前日の LINE の「確認しました」リンク（kids.html?sfc=…）。ログインなしで開ける
+async function sfCheckLink() {
+  const q = new URLSearchParams(location.search), tk = q.get('sfc');
+  if (!tk) return false;
+  try { history.replaceState(null, '', location.pathname); } catch (e) {}
+  app().innerHTML = '<div class="card center muted">確認しています…</div>';
+  try {
+    const r = await rpc('sf_check', { p_token: tk });
+    app().innerHTML = '<div class="card center"><div class="big">✅</div><b>' + esc(r.name || '') + ' さん、確認しました</b><div class="muted" style="margin-top:6px">' + esc(r.date || '') + ' の担当です。よろしくお願いします。</div>' +
+      '<div style="margin-top:12px;text-align:left">' + (r.sessions || []).map(s => '<div class="kid">' + esc(s) + '</div>').join('') + '</div>' +
+      '<button class="btn wide" style="margin-top:14px" id="sfc-go">アプリを開く</button></div>';
+  } catch (e) {
+    app().innerHTML = '<div class="card center"><div class="big">🙇</div><b>' + esc(String(e.message || e)) + '</b><button class="btn wide" style="margin-top:14px" id="sfc-go">アプリを開く</button></div>';
+  }
+  $('#sfc-go').onclick = () => route();
+  return true;
+}
 // 上場さん：受付の設定・シフト対象の人
 async function sfSet() {
   const D = SF.data, m = D.month, body = $('#sf-body');
@@ -1247,7 +1288,8 @@ async function sfSet() {
     (m && m.status !== 'published' ? '<label class="lbl" for="sf-st">状態</label><select class="in" id="sf-st"><option value="collect"' + (m.status === 'collect' ? ' selected' : '') + '>受付（期間の中だけスタッフが入れられる）</option><option value="adjust"' + (m.status === 'adjust' ? ' selected' : '') + '>調整中（スタッフは入れられない）</option></select>' : '') +
     '<label class="lbl" for="sf-note">メモ（スタッフに見せない）</label><input class="in" id="sf-note" maxlength="200" value="' + esc((m && m.note) || '') + '">' +
     '<div class="msg bad" id="sf-mmsg" style="display:none"></div><button class="btn" id="sf-msave" style="margin-top:12px">' + (m ? '受付の設定を保存' : '＋ この月の受付をつくる') + '</button>' +
-    '<div class="muted" style="margin-top:6px">ふつうは前の月の 15日 9:00 〜 20日 23:59。受付の開始で、シフト対象の人に LINE を送る仕組みは次の段階（sf3）で入れます。</div></div>';
+    '<div class="muted" style="margin-top:6px">ふつうは前の月の 15日 9:00 〜 20日 23:59。受付の開始の時刻に、シフト対象の人へ LINE が届きます。</div></div>';
+  html += '<div class="card"><h2 style="margin-top:0">📨 LINE のお知らせ</h2><div id="sf-line" class="muted">読み込み中…</div></div>';   // kd40
   html += '<div class="card"><h2 style="margin-top:0">シフト対象の人</h2><div class="muted">印をつけた人が、希望を出し、シフトに入ります。担当できる教室をえらぶと、その教室の回だけが出ます（えらばない＝全部）。新しい人は、先に「⚙ PE スタッフ」で PE スタッフに入れてください。</div><div id="sf-stf" class="muted" style="margin-top:8px">読み込み中…</div></div>';
   body.innerHTML = html;
   $('#sf-msave').onclick = async () => {
@@ -1256,6 +1298,7 @@ async function sfSet() {
     try { await rpc('sf_month_set', { p_month: SF.month, p_open: new Date(ov + ':00+09:00').toISOString(), p_close: new Date(cv + ':59+09:00').toISOString(), p_status: $('#sf-st') ? $('#sf-st').value : null, p_note: ($('#sf-note').value || '').trim() || null }); await paneSf(); showMsg('sf-mmsg', '保存しました', 'good'); }
     catch (e) { busy(b, false); showMsg('sf-mmsg', sfErr(e)); }
   };
+  sfLineCard();
   let list = [], rooms = [];
   try { [list, rooms] = await Promise.all([rpc('sf_staff_list'), rpc('sf_rooms')]); } catch (e) { $('#sf-stf').textContent = sfErr(e); return; }
   $('#sf-stf').className = ''; $('#sf-stf').innerHTML = (list || []).map(s => '<div class="kid' + (s.active ? '' : ' off') + '" data-sfs="' + esc(s.id) + '"><label style="display:flex;gap:6px;align-items:center;font-weight:900"><input type="checkbox" data-sfa' + (s.active ? ' checked' : '') + '>' + esc(s.name) + '</label>' + (s.pe_only ? '<span class="chip blue">PE だけ</span>' : '') + '<span class="sp"></span>' +
