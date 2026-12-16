@@ -328,7 +328,8 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「保護者・生徒情報管理」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261216kd41';   // kd41：📅 シフト sf4（公開後の変更：スタッフの「変更をお願いする」・上場さんが代わりの候補からえらぶ／★を外す／お断り・その回の担当と人数をすぐ直す・LINE）。SQL sf4。
+const KD_VERSION = '20261216kd42';   // kd42：📅 シフト sf5（上場さんの出力：希望・確定・教室別・スタッフ別・回数集計・変更履歴の CSV と、確定シフトの印刷）。SQL なし。
+// // kd41：📅 シフト sf4（公開後の変更：スタッフの「変更をお願いする」・上場さんが代わりの候補からえらぶ／★を外す／お断り・その回の担当と人数をすぐ直す・LINE）。SQL sf4。
 // kd40：📅 シフト sf3（LINE のお知らせ：受付開始・しめきり前・公開・前日18時／21時。前日の「確認しました」リンク kids.html?sfc=…・上場さんの送信記録と再送）。SQL sf3・サーバー関数 sf-line sl1・pg_cron。
 // kd39：📅 シフト sf2（上場さんが★で調整して公開・公開で教室の担当コーチと配置スタッフ数に入る・決まったシフト・水泳の定員をこえる承認は止める）。SQL sf2。
 // kd38：📅 シフト（sf1：スタッフの希望を集める・みんなの希望・上場さんの受付と対象の設定）。SQL sf1。
@@ -1204,8 +1205,10 @@ function sfAdj() {
     '<div class="msg bad" id="sf-amsg" style="display:none"></div></div>';
   html += '<div class="card"><h2 style="margin-top:0">公開</h2>' + (st === 'published' ? '<div class="msg good" style="display:block;margin-top:0">' + esc(sfDt(D.month.published_at)) + ' に公開しました。★を直したときは「公開し直す」を押すと、みんなの画面と教室の担当に入ります。</div>' : '<div class="muted">公開すると、スタッフ全員が「📋 決まったシフト」で見られるようになり、教室の各回の 担当コーチ と 配置スタッフ数（水泳の定員＝小3以下は人数×3）に入ります。</div>') +
     '<div class="muted" style="margin-top:6px">公開すると、10分以内にシフト対象の人へ LINE が届きます（その人の担当の回つき）。</div>' +
-    '<button class="btn" id="sf-pub" style="margin-top:10px"' + (D.month ? '' : ' disabled') + '>' + (st === 'published' ? '公開し直す' : '📣 ' + esc(sfLabel(SF.month)) + 'のシフトを公開する') + '</button>' + (D.month ? '' : '<div class="muted">先に「⚙ 受付と対象の設定」でこの月をつくってください。</div>') + '<div class="msg" id="sf-pmsg" style="display:none"></div></div>';
+    '<button class="btn" id="sf-pub" style="margin-top:10px"' + (D.month ? '' : ' disabled') + '>' + (st === 'published' ? '公開し直す' : '📣 ' + esc(sfLabel(SF.month)) + 'のシフトを公開する') + '</button>' + (D.month ? '' : '<div class="muted">先に「⚙ 受付と対象の設定」でこの月をつくってください。</div>') + '<div class="msg" id="sf-pmsg" style="display:none"></div></div>' + sfExportCard();   // kd42
   body.innerHTML = html;
+  body.querySelectorAll('[data-sfx]').forEach(b => b.onclick = () => sfExport(b.dataset.sfx));
+  $('#sf-print').onclick = sfPrint;
   if (keep) { $('#sf-gw').scrollLeft = keep[0]; window.scrollTo(0, keep[1]); }
   if (st === 'published') sfChangesAdmin();   // kd41
   body.querySelectorAll('[data-sfc]').forEach(td => td.onclick = async () => {
@@ -1356,6 +1359,50 @@ async function sfChangesAdmin() {
     if ((!a || a.mark === 'x') && !(await confirmBox('この人は、この回に「' + (a ? '× 入れない' : 'まだ答えていない') + '」です。本人に確認して、入れることになりましたか？'))) { sel.value = ''; return; }
     await decide(c.id, 'replace', to, null); sel.value = '';
   });
+}
+// ----- kd42：出力（sf5）。CSV（Excel で開ける）と印刷（PDF に保存できる） -----
+function sfCsvDl(name, rows) {
+  const csv = '﻿' + rows.map(l => l.map(kcCsvCell).join(',')).join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = 'fitkids_シフト_' + SF.month + '_' + name + '.csv'; document.body.appendChild(a); a.click(); a.remove();
+}
+function sfNames(sid) { return (SF.data.staff || []).filter(p => sfIsOn(sid, p.id)).map(p => p.name).join('・'); }
+function sfMin(s) { return Number(s.minutes || 0); }
+async function sfExport(kind) {
+  const D = SF.data, staff = D.staff || [], ses = D.sessions || [];
+  const head = s => [s.held_date, KD_WD[new Date(s.held_date + 'T00:00:00').getDay()], s.room_name, sfTime(s)];
+  if (kind === 'wish') return sfCsvDl('希望', [['日付', '曜日', '教室', '時間'].concat(staff.map(p => p.name)).concat(['○の人数'])].concat(
+    ses.map(s => head(s).concat(staff.map(p => { const a = sfAns(s.id, p.id); return a ? SF_MARK[a.mark] + (a.note ? '（' + a.note + '）' : '') : ''; })).concat([staff.filter(p => (sfAns(s.id, p.id) || {}).mark === 'o').length]))));
+  if (kind === 'fixed') return sfCsvDl('確定', [['日付', '曜日', '教室', '時間', '担当', '人数', '目安']].concat(ses.map(s => head(s).concat([sfNames(s.id), (D.assign || []).filter(g => g.session_id === s.id).length, s.target || 0]))));
+  if (kind === 'room') { const rows = [['教室', '日付', '曜日', '時間', '担当']]; [...new Set(ses.map(s => s.room_name))].forEach(r => ses.filter(s => s.room_name === r).forEach(s => rows.push([r].concat(head(s).filter((x, i) => i !== 2)).concat([sfNames(s.id)])))); return sfCsvDl('教室別', rows); }
+  if (kind === 'staff') { const rows = [['スタッフ', '日付', '曜日', '教室', '時間']]; staff.forEach(p => ses.filter(s => sfIsOn(s.id, p.id)).forEach(s => rows.push([p.name].concat(head(s))))); return sfCsvDl('スタッフ別', rows); }
+  if (kind === 'count') {
+    const rooms = [...new Set(ses.map(s => s.room_name))];
+    return sfCsvDl('回数集計', [['スタッフ', '回数', '日数', '時間（分）'].concat(rooms)].concat(staff.map(p => { const my = ses.filter(s => sfIsOn(s.id, p.id)); return [p.name, my.length, new Set(my.map(s => s.held_date)).size, my.reduce((t, s) => t + sfMin(s), 0)].concat(rooms.map(r => my.filter(s => s.room_name === r).length)); })));
+  }
+  if (kind === 'change') {
+    let list = []; try { list = await rpc('sf_changes_list', { p_all: true }) || []; } catch (e) { return alertBox(sfErr(e)); }
+    const ids = new Set(ses.map(s => s.id));
+    return sfCsvDl('変更履歴', [['お願いした日時', 'スタッフ', '回', '種類', 'わけ', '結果', '代わりの人', '決めた日時', 'ひとこと']].concat(list.filter(c => ids.has(c.session_id)).map(c => [sfDt(c.created_at), c.name, c.line, SF_CKIND[c.kind], c.reason, SF_CST[c.status], c.replacement_name || '', c.decided_at ? sfDt(c.decided_at) : '', c.answer || ''])));
+  }
+}
+// 印刷：教室ごとの確定シフト表＋スタッフごとの回数（ブラウザの印刷で PDF に保存できる）
+function sfPrint() {
+  const D = SF.data, staff = D.staff || [], ses = D.sessions || [], rooms = [...new Set(ses.map(s => s.room_name))];
+  const st = sfState(D.month);
+  const html = '<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>fit kids シフト ' + esc(sfLabel(SF.month)) + '</title><style>body{font-family:"Hiragino Sans","Noto Sans JP",sans-serif;font-size:12px;margin:16px}h1{font-size:18px;margin:0 0 4px}h2{font-size:14px;margin:14px 0 4px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #999;padding:3px 6px;text-align:left}th{background:#eee}.n{text-align:right}@page{size:A4;margin:12mm}</style></head><body>' +
+    '<h1>fit kids スタッフシフト　' + esc(sfLabel(SF.month)) + '</h1><div>' + (st === 'published' ? '公開 ' + esc(sfDt(D.month.published_at)) : '（まだ公開していません：下書き）') + '　印刷 ' + esc(sfDt(new Date().toISOString())) + '</div>' +
+    rooms.map(r => '<h2>' + esc(r) + '</h2><table><tr><th style="width:90px">日</th><th style="width:110px">時間</th><th>担当</th></tr>' + ses.filter(s => s.room_name === r).map(s => '<tr><td>' + esc(sfDay(s.held_date)) + '</td><td>' + esc(sfTime(s)) + '</td><td>' + esc(sfNames(s.id) || '未定') + '</td></tr>').join('') + '</table>').join('') +
+    '<h2>スタッフごとの回数</h2><table><tr><th>スタッフ</th><th class="n">回数</th><th class="n">日数</th>' + rooms.map(r => '<th class="n">' + esc(r) + '</th>').join('') + '</tr>' +
+    staff.map(p => { const my = ses.filter(s => sfIsOn(s.id, p.id)); return '<tr><td>' + esc(p.name) + '</td><td class="n">' + my.length + '</td><td class="n">' + new Set(my.map(s => s.held_date)).size + '</td>' + rooms.map(r => '<td class="n">' + my.filter(s => s.room_name === r).length + '</td>').join('') + '</tr>'; }).join('') + '</table>' +
+    '<script>window.onload=function(){window.print()}<\/script></body></html>';
+  const w = window.open('', '_blank'); if (!w) return alertBox('印刷の画面を開けませんでした（ポップアップを許可してください）');
+  w.document.open(); w.document.write(html); w.document.close();
+}
+function sfExportCard() {
+  return '<div class="card"><h2 style="margin-top:0">📥 出力</h2><div class="muted">CSV は Excel で開けます。印刷の画面から「PDF に保存」もできます。</div><div class="row" style="margin-top:8px;flex-wrap:wrap">' +
+    [['wish', '希望の一覧'], ['fixed', '確定シフト'], ['room', '教室別'], ['staff', 'スタッフ別'], ['count', '回数集計'], ['change', '変更履歴']].map(x => '<button class="btn ghost sm" data-sfx="' + x[0] + '">' + x[1] + ' CSV</button>').join('') +
+    '<button class="btn sm" id="sf-print">🖨 確定シフトを印刷</button></div></div>';
 }
 // 上場さん：受付の設定・シフト対象の人
 async function sfSet() {
