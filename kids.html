@@ -127,6 +127,14 @@ h3{font-size:15px;margin:0 0 6px;font-weight:900}
 .sf-grid th,.sf-grid td{border:1px solid var(--line);padding:4px 6px;text-align:center}
 .sf-grid th{background:var(--sky);font-size:12px;position:sticky;top:0}
 .sf-grid td:nth-child(2){text-align:left}
+.sf-adj .sf-c{cursor:pointer;min-width:38px;font-size:16px;color:#F59F00;font-weight:900}
+.sf-adj .sf-c.on{background:#FFF3BF}
+.sf-adj .sf-c.no{background:#F8F9FA}
+.sf-star{color:#E67700;font-size:17px}
+.sf-sm{display:block;font-size:11px;line-height:1}
+.sf-grid .sf-short{color:var(--red);font-weight:900;background:#FDECEC}.sf-grid .sf-ok{color:var(--green);font-weight:900}
+.sf-tot td{background:var(--sky);font-weight:900;font-size:12px}
+.sf-grid tr.sf-me td{background:#FFF8E1}
 .sf-grid .m-o{color:var(--green);font-weight:900}.sf-grid .m-t{color:#E67700;font-weight:900;background:#FFF8E1}.sf-grid .m-x{color:#868E96}
 </style>
 </head>
@@ -320,7 +328,8 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「保護者・生徒情報管理」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261216kd38';   // kd38：📅 シフト（sf1：スタッフの希望を集める・みんなの希望・上場さんの受付と対象の設定）。SQL sf1。
+const KD_VERSION = '20261216kd39';   // kd39：📅 シフト sf2（上場さんが★で調整して公開・公開で教室の担当コーチと配置スタッフ数に入る・決まったシフト・水泳の定員をこえる承認は止める）。SQL sf2。
+// kd38：📅 シフト（sf1：スタッフの希望を集める・みんなの希望・上場さんの受付と対象の設定）。SQL sf1。
 // kd37：PE だけのスタッフ（fit kids アプリだけ使えるアカウント・ID は pe001〜）。上場さん・admin が ⚙ PE スタッフで発行・パスワード再発行・利用停止。本人は最初にパスワードを変える。塾の表は DB 側で読めない。SQL po1・fit-login fl26・pe-line pl6
 // kd36 の版：'20261215kd36'   // kd36：ページの名前を「fit kids アプリ」に（タイトル・LINE などのリンクの見出し og:title・説明文 og:description。kd35 は別の枝 kd-line-label にあるので飛ばした）。SQL なし
 // kd34：保護者の画面をデザイン修正案（12/12）どおりに：教室の日程（第1回〜・受講申請済み・受講申請・変更期限・今後の出席予定・欠席・振替について）・欠席連絡・LINE連携の案内／設定／完了。SQL なし
@@ -1067,18 +1076,22 @@ async function paneSf() {
   catch (e) { pane.innerHTML = '<div class="card"><div class="msg bad" style="display:block;margin-top:0">シフトを読めませんでした。</div><div class="muted" style="word-break:break-all;margin-top:6px">' + esc(sfErr(e)) + '</div></div>'; return; }
   // はじめて開いたとき：受付中の月があればその月へ
   if (!SF.picked) { SF.picked = true; const open = (SF.data.months || []).find(m => sfState(m) === 'open' || sfState(m) === 'before'); if (open && open.month !== SF.month) { SF.month = open.month; return paneSf(); } }
-  if (!SF.data.manager && SF.view === 'set') SF.view = 'mine';
+  if (!SF.data.manager && (SF.view === 'set' || SF.view === 'adj')) SF.view = 'mine';
+  if (SF.view === 'all' && sfState(SF.data.month) === 'published') SF.view = 'fixed';   // kd39
+  if (SF.view === 'fixed' && sfState(SF.data.month) !== 'published') SF.view = 'all';
   if (!SF.who || !SF.data.manager) SF.who = SF.data.me;
   SF.draft = {};
   const D = SF.data, m = D.month, st = sfState(m);
   const stTxt = { none: 'まだ希望の受付を作っていません', before: '受付は ' + (m ? sfDt(m.open_at) : '') + ' から', open: '受付中（しめきり ' + (m ? sfDt(m.close_at) : '') + '）', closed: 'しめきりました（調整を待っています）', adjust: '調整中', published: '公開しました' }[st];
   let html = '<div class="card"><div class="row" style="align-items:center"><button class="btn ghost sm" id="sf-prev">‹ ' + esc(sfLabel(sfAdd(SF.month, -1)).replace(/^\d+年/, '')) + '</button><div style="flex:1;text-align:center"><h2 style="margin:0">📅 ' + esc(sfLabel(SF.month)) + 'のシフト</h2><div class="muted">' + esc(stTxt) + '</div></div><button class="btn ghost sm" id="sf-next">' + esc(sfLabel(sfAdd(SF.month, 1)).replace(/^\d+年/, '')) + ' ›</button></div></div>' +
-    '<div class="tabs">' + [['mine', '✍ 希望を出す'], ['all', '👀 みんなの希望']].concat(D.manager ? [['set', '⚙ 受付と対象の設定']] : []).map(t => '<button class="tab' + (SF.view === t[0] ? ' on' : '') + '" data-sfv="' + t[0] + '">' + t[1] + '</button>').join('') + '</div><div id="sf-body"></div>';
+    '<div class="tabs">' + [['mine', '✍ 希望を出す'], st === 'published' ? ['fixed', '📋 決まったシフト'] : ['all', '👀 みんなの希望']].concat(D.manager ? [['adj', '★ 調整と公開'], ['set', '⚙ 受付と対象の設定']] : []).map(t => '<button class="tab' + (SF.view === t[0] ? ' on' : '') + '" data-sfv="' + t[0] + '">' + t[1] + '</button>').join('') + '</div><div id="sf-body"></div>';
   pane.innerHTML = html;
   $('#sf-prev').onclick = () => { SF.month = sfAdd(SF.month, -1); paneSf(); };
   $('#sf-next').onclick = () => { SF.month = sfAdd(SF.month, 1); paneSf(); };
   pane.querySelectorAll('[data-sfv]').forEach(b => b.onclick = () => { SF.view = b.dataset.sfv; paneSf(); });
   if (SF.view === 'set') return sfSet();
+  if (SF.view === 'adj') return sfAdj();   // kd39
+  if (SF.view === 'fixed') return sfFixed();
   if (SF.view === 'all') return sfAll();
   sfMine();
 }
@@ -1140,6 +1153,7 @@ function sfMineWire() {
       await paneSf(); const top = $('#sf-body .msg'); if (top) { top.className = 'msg good'; top.style.display = 'block'; top.textContent = submit ? '✓ 提出しました。ありがとうございます。しめきりまでは直せます。' : '下書きを保存しました（まだ提出していません）。'; top.scrollIntoView({ block: 'center' }); }
     } catch (e) { busy(btn, false); showMsg('sf-msg', sfErr(e)); if (/not_all/.test(e.message)) { await sfSaveQuiet(items); } }
   };
+  if (!$('#sf-draft')) return;   // kd39：受付期間の外は入れられない（ボタンなし）
   $('#sf-draft').onclick = () => save(false, $('#sf-draft'));
   $('#sf-submit').onclick = () => save(true, $('#sf-submit'));
 }
@@ -1158,6 +1172,69 @@ function sfAll() {
     html += '<tr><td>' + esc(sfDay(s.held_date)) + '</td><td>' + kcRoomChip({ name: s.room_name, color: s.room_color }) + ' ' + esc(String(s.start_time).slice(0, 5)) + '</td><td><b>' + ok + '</b></td>' + marks + '</tr>';
   });
   html += '</tbody></table></div><div class="muted" style="margin-top:6px">○＝入れる　△＝条件つき' + (D.manager ? '（* にふれると、わけが見えます）' : '') + '　×＝入れない　·＝担当しない教室</div></div>';
+  body.innerHTML = html;
+}
+// ----- kd39：★ 調整と公開（上場さん）・決まったシフト（公開後はみんな） -----
+function sfIsOn(sid, who) { return (SF.data.assign || []).some(g => g.session_id === sid && g.staff === who); }
+function sfCanRoom(p, s) { const r = p.rooms || []; return !r.length || r.indexOf(s.room_id) >= 0; }
+function sfStaffShort(s) { return String(s.name || '').split(/[ 　]/)[0]; }
+// 人ごとの★の回数・日数
+function sfStaffTotals(who) { const ss = SF.data.sessions.filter(s => sfIsOn(s.id, who)); return { n: ss.length, days: new Set(ss.map(s => s.held_date)).size }; }
+function sfAdj() {
+  const D = SF.data, body = $('#sf-body'), staff = D.staff || [], st = sfState(D.month);
+  if (!D.sessions.length) { body.innerHTML = '<div class="card center muted">この月の教室の日程が、まだありません。</div>'; return; }
+  const keep = $('#sf-gw') ? [$('#sf-gw').scrollLeft, window.scrollY] : null;
+  const short = D.sessions.filter(s => (D.assign || []).filter(g => g.session_id === s.id).length < (s.target || 0)).length;
+  let html = '<div class="card">' + (st === 'open' || st === 'before' ? '<div class="msg bad" style="display:block;margin-top:0">まだ希望の受付中です。★はつけられますが、ふつうはしめきりのあとに調整します。</div>' : '') +
+    '<div class="muted">マスを押すと★がつきます（もう一度押すとはずれます）。× や未回答の人には、本人に確認してからつけてください。★は公開するまで、本人にも見えません。</div>' +
+    '<div class="sf-grid-w" id="sf-gw"><table class="sf-grid sf-adj"><thead><tr><th>日</th><th>教室・時間</th><th>★/目安</th>' + staff.map(p => '<th>' + esc(sfStaffShort(p)) + '</th>').join('') + '</tr></thead><tbody>';
+  D.sessions.forEach(s => {
+    const n = (D.assign || []).filter(g => g.session_id === s.id).length, tg = s.target || 0;
+    html += '<tr><td>' + esc(sfDay(s.held_date)) + '</td><td>' + kcRoomChip({ name: s.room_name, color: s.room_color }) + ' ' + esc(String(s.start_time).slice(0, 5)) + '</td><td class="' + (n < tg ? 'sf-short' : 'sf-ok') + '">' + n + '/' + tg + '</td>' +
+      staff.map(p => {
+        const a = sfAns(s.id, p.id), on = sfIsOn(s.id, p.id), can = sfCanRoom(p, s);
+        return '<td class="sf-c m-' + (a ? a.mark : '') + (on ? ' on' : '') + (can ? '' : ' no') + '" data-sfc="' + esc(s.id) + '|' + esc(p.id) + '"' + (a && a.note ? ' title="' + esc(a.note) + '"' : '') + '>' + (on ? '<span class="sf-star">★</span>' : '') + '<span class="sf-sm">' + (a ? SF_MARK[a.mark] : can ? '' : '·') + '</span></td>';
+      }).join('') + '</tr>';
+  });
+  html += '<tr class="sf-tot"><td colspan="3">★の回数／日数</td>' + staff.map(p => { const t = sfStaffTotals(p.id); return '<td>' + t.n + '<br><span class="muted">' + t.days + '日</span></td>'; }).join('') + '</tr>';
+  html += '</tbody></table></div><div class="muted" style="margin-top:6px">小さい字＝本人の希望（○△×）。目安＝クラスの「ふだんの配置スタッフ数」。' + (short ? '<b style="color:var(--red)">目安より少ない回が ' + short + '回あります。</b>' : '') + '</div>' +
+    '<div class="msg bad" id="sf-amsg" style="display:none"></div></div>';
+  html += '<div class="card"><h2 style="margin-top:0">公開</h2>' + (st === 'published' ? '<div class="msg good" style="display:block;margin-top:0">' + esc(sfDt(D.month.published_at)) + ' に公開しました。★を直したときは「公開し直す」を押すと、みんなの画面と教室の担当に入ります。</div>' : '<div class="muted">公開すると、スタッフ全員が「📋 決まったシフト」で見られるようになり、教室の各回の 担当コーチ と 配置スタッフ数（水泳の定員＝小3以下は人数×3）に入ります。</div>') +
+    '<div class="muted" style="margin-top:6px">公開のお知らせを LINE で送る仕組みは、次の段階（sf3）で入れます。</div>' +
+    '<button class="btn" id="sf-pub" style="margin-top:10px"' + (D.month ? '' : ' disabled') + '>' + (st === 'published' ? '公開し直す' : '📣 ' + esc(sfLabel(SF.month)) + 'のシフトを公開する') + '</button>' + (D.month ? '' : '<div class="muted">先に「⚙ 受付と対象の設定」でこの月をつくってください。</div>') + '<div class="msg" id="sf-pmsg" style="display:none"></div></div>';
+  body.innerHTML = html;
+  if (keep) { $('#sf-gw').scrollLeft = keep[0]; window.scrollTo(0, keep[1]); }
+  body.querySelectorAll('[data-sfc]').forEach(td => td.onclick = async () => {
+    const [sid, who] = td.dataset.sfc.split('|'), on = sfIsOn(sid, who), a = sfAns(sid, who), p = staff.find(x => x.id === who), s = D.sessions.find(x => x.id === sid);
+    let conf = false;
+    if (!on && (!a || a.mark === 'x')) {
+      if (!(await confirmBox('<b>' + esc(p.name) + '</b> さんは、' + esc(sfDay(s.held_date)) + ' ' + esc(s.room_name) + ' に「' + (a ? '× 入れない' : 'まだ答えていない') + '」です。<br>本人に確認して、入れることになりましたか？'))) return;
+      conf = true;
+    }
+    if (!on && !sfCanRoom(p, s) && !(await confirmBox(esc(p.name) + ' さんの担当の教室ではありません。★をつけますか？'))) return;
+    td.style.opacity = '.4';
+    try {
+      await rpc('sf_assign_set', { p_session: sid, p_staff: who, p_on: !on, p_confirmed: conf });
+      if (on) D.assign = D.assign.filter(g => !(g.session_id === sid && g.staff === who)); else D.assign.push({ session_id: sid, staff: who, confirmed: conf });
+      sfAdj();
+    } catch (e) { td.style.opacity = ''; const m = String(e.message).match(/clash:(\d\d:\d\d)/); showMsg('sf-amsg', m ? p.name + ' さんは、同じ日の ' + m[1] + ' の回にも★がついていて、時間が重なります' : sfErr(e)); }
+  });
+  const pb = $('#sf-pub'); if (pb) pb.onclick = async () => {
+    const none = D.sessions.filter(s => !(D.assign || []).some(g => g.session_id === s.id)).length;
+    if (!(await confirmBox(esc(sfLabel(SF.month)) + 'のシフトを' + (st === 'published' ? '公開し直します' : '公開します') + '。' + (none ? '<br><b style="color:var(--red)">だれも★がついていない回が ' + none + '回あります。</b>' : '') + '<br>教室の各回の担当コーチと配置スタッフ数も、★に合わせて変わります。'))) return;
+    busy(pb, true, '公開しています…');
+    try { await rpc('sf_publish', { p_month: SF.month }); await paneSf(); showMsg('sf-pmsg', '公開しました', 'good'); }
+    catch (e) { busy(pb, false); showMsg('sf-pmsg', sfErr(e)); }
+  };
+}
+// 決まったシフト（公開後）：自分の回＋みんなの表
+function sfFixed() {
+  const D = SF.data, body = $('#sf-body'), staff = D.staff || [];
+  const mine = D.sessions.filter(s => sfIsOn(s.id, D.me));
+  const names = sid => staff.filter(p => sfIsOn(sid, p.id)).map(p => esc(sfStaffShort(p))).join('・') || '<span style="color:var(--red)">未定</span>';
+  let html = '<div class="card"><h2 style="margin-top:0">🙋 わたしのシフト（' + mine.length + '回）</h2>' + (mine.length ? mine.map(s => '<div class="kid">' + '<b style="min-width:76px">' + esc(sfDay(s.held_date)) + '</b>' + kcRoomChip({ name: s.room_name, color: s.room_color }) + '<span>' + esc(sfTime(s)) + '</span><span class="sp"></span><span class="muted">' + names(s.id) + '</span></div>').join('') : '<div class="muted">この月は、入る回がありません。</div>') + '</div>';
+  html += '<div class="card"><h2 style="margin-top:0">👥 みんなのシフト</h2><div class="sf-grid-w"><table class="sf-grid"><thead><tr><th>日</th><th>教室・時間</th><th>担当</th></tr></thead><tbody>' +
+    D.sessions.map(s => '<tr' + (sfIsOn(s.id, D.me) ? ' class="sf-me"' : '') + '><td>' + esc(sfDay(s.held_date)) + '</td><td>' + kcRoomChip({ name: s.room_name, color: s.room_color }) + ' ' + esc(sfTime(s)) + '</td><td style="text-align:left;white-space:normal">' + names(s.id) + '</td></tr>').join('') + '</tbody></table></div></div>';
   body.innerHTML = html;
 }
 // 上場さん：受付の設定・シフト対象の人
@@ -2171,7 +2248,7 @@ async function paneClsReq() {
       return '<div class="fam"><div class="row"><b>' + esc(k.name || '') + '</b>' + (k.grade ? '<span class="chip">' + esc(k.grade) + '</span>' : '') + kcRoomChip(kcRoom(c.room_id)) + '<span>' + esc(dateLabel(s.held_date || '') + ' ' + kcTimeRange(s.start_time || '00:00', s.minutes)) + '</span></div>' +
         '<div class="muted">いつもは ' + esc(kcClassLabel(kcClass((KC.enr.find(e => (ch.find(cc => cc.id === x.choice_id) || {}).enrollment_id === e.id) || {}).class_id))) + '　この回：' + inSes.length + '人' + (kcRoom(c.room_id).name === '水泳' ? '（小3以下 ' + low + ' / 上限 ' + cap + '）' : '') + '</div>' +
         (over ? '<div class="msg bad" style="display:block">小3以下が上限をこえています（担当 ' + (s.staff_count || 0) + '人 × 3）。</div>' : '') +
-        (adm ? '<div class="row" style="margin-top:8px"><button class="btn sm" data-kcsd="ok" data-sid="' + esc(x.id) + '">承認する</button><button class="btn ghost sm" data-kcsd="ng" data-sid="' + esc(x.id) + '">承認しない</button></div>' : '') + '</div>';
+        (adm ? '<div class="row" style="margin-top:8px">' + (over ? '<span class="muted">上限をこえるので承認できません（シフトで担当を増やすと承認できます）</span>' : '<button class="btn sm" data-kcsd="ok" data-sid="' + esc(x.id) + '">承認する</button>') + '<button class="btn ghost sm" data-kcsd="ng" data-sid="' + esc(x.id) + '">承認しない</button></div>' : '') + '</div>';
     }).join('');
   }
   KC.rooms.forEach(r => {
@@ -2609,7 +2686,7 @@ async function kcMakeupReqHtml() {
       (s ? '<div>希望の回：' + kcRoomChip(r) + ' <b>' + esc(dateLabel(s.held_date) + ' ' + kcTimeRange(s.start_time, s.minutes)) + '</b>' + (r.name === '水泳' && cp ? '<span class="muted">　小3以下 ' + cp.low + ' / 上限 ' + cp.cap + '</span>' : '') + (st.status === 'offered' ? '<span class="chip" style="background:#FFF4E0;color:#A0610A">提案中（保護者の答え待ち）</span>' : '') + '</div>'
          : '<div>希望：' + esc(c.wish || '') + '<span class="muted">（日はえらんでいません）</span></div>') +
       (over && st.status === 'pending' ? '<div class="msg bad" style="display:block">この子を入れると、小3以下が上限をこえます。代替日程を提案してください。</div>' : '') +
-      (adm ? '<div class="row" style="margin-top:8px">' + (st && st.status === 'pending' ? '<button class="btn sm" data-kcmd="ok" data-sid="' + esc(st.id) + '">承認する</button>' : '') +
+      (adm ? '<div class="row" style="margin-top:8px">' + (st && st.status === 'pending' && !over ? '<button class="btn sm" data-kcmd="ok" data-sid="' + esc(st.id) + '">承認する</button>' : '') +
         '<button class="btn ghost sm" data-kcmo="' + esc(c.id) + '">代替日程を提案</button>' + (st && st.status === 'pending' ? '<button class="btn ghost sm" data-kcmd="ng" data-sid="' + esc(st.id) + '">非承認</button>' : '') + '</div>' : '') + '</div>';
   }).join('');
 }
