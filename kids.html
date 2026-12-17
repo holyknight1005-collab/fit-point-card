@@ -328,7 +328,8 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「保護者・生徒情報管理」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261216kd43';   // kd43：📅 シフトに「📖 シフトの使い方」（6枚・はじめて開いたとき1回）。SQL なし。
+const KD_VERSION = '20261217kd44';   // kd44：🏊 教室の名簿で、同じ子が2人になったときに「🔗 まとめる」・いらない子を「🗑 消す」（SQL km1）。名簿に「⚠ 同じ名前」の札。家庭から教室に入れるとき、名簿の同じ名前の子とまとめる。
+// kd43： kd43：📅 シフトに「📖 シフトの使い方」（6枚・はじめて開いたとき1回）。SQL なし。
 // // kd42：📅 シフト sf5（上場さんの出力：希望・確定・教室別・スタッフ別・回数集計・変更履歴の CSV と、確定シフトの印刷）。SQL なし。
 // kd41：📅 シフト sf4（公開後の変更：スタッフの「変更をお願いする」・上場さんが代わりの候補からえらぶ／★を外す／お断り・その回の担当と人数をすぐ直す・LINE）。SQL sf4。
 // kd40：📅 シフト sf3（LINE のお知らせ：受付開始・しめきり前・公開・前日18時／21時。前日の「確認しました」リンク kids.html?sfc=…・上場さんの送信記録と再送）。SQL sf3・サーバー関数 sf-line sl1・pg_cron。
@@ -1490,6 +1491,20 @@ function famKcAdd(kidId) {
   $('#ov').querySelectorAll('[data-fkr]').forEach(b => b.onclick = async () => {
     const rid = b.dataset.fkr, cls = FAMKC.classes.filter(c => c.room_id === rid);
     b.disabled = true;
+    // kd44：教室の名簿に、保護者とつながっていない同じ名前の子がいれば、新しく入れずにまとめる（2人にしない）
+    try {
+      const en = await api('kc_enrollments?room_id=eq.' + encodeURIComponent(rid) + '&status=neq.left&select=child_id') || [];
+      const ids = [...new Set(en.map(e => e.child_id))];
+      let dup = null;
+      for (let i = 0; i < ids.length && !dup; i += 80) dup = (await api('kids_children?id=in.(' + ids.slice(i, i + 80).join(',') + ')&parent_id=is.null&select=id,name') || []).find(x => kcNameKey(x.name) === kcNameKey(k.name));
+      if (dup) {
+        const yes = $('#fk-msg'); yes.className = 'msg info'; yes.style.display = 'block';
+        yes.innerHTML = '教室の名簿に「' + esc(dup.name) + '」（保護者 未登録）がいます。同じお子さまなら、1人にまとめて入れます。<div class="row" style="margin-top:10px"><button class="btn sm" id="fk-mg">同じ子なのでまとめる</button><button class="btn ghost sm" id="fk-new">別の子なので新しく入れる</button></div>';
+        $('#fk-mg').onclick = async () => { busy($('#fk-mg'), true); try { await rpc('kc_child_merge', { p_from: dup.id, p_into: k.id }); const nm = kcNameFix(dup.name, k.name); if (nm !== k.name) await apiPatch('kids_children', 'id=eq.' + encodeURIComponent(k.id), { name: nm, updated_at: new Date().toISOString() }); closeOv(); await paneFam(); alertBox(k.name + ' を、教室の名簿の「' + dup.name + '」とまとめました。'); } catch (e) { busy($('#fk-mg'), false); showMsg('fk-msg', 'まとめられませんでした：' + e.message.replace(/^fit: /, '')); } };
+        $('#fk-new').onclick = async () => { try { await apiPost('kc_enrollments', { child_id: k.id, room_id: rid, class_id: cls.length === 1 ? cls[0].id : null, created_by: ME.row.id }); closeOv(); await paneFam(); } catch (e) { showMsg('fk-msg', '入れられませんでした：' + e.message); } };
+        return;
+      }
+    } catch (e) { /* 調べられなくても、ふつうに入れる */ }
     try { await apiPost('kc_enrollments', { child_id: k.id, room_id: rid, class_id: cls.length === 1 ? cls[0].id : null, created_by: ME.row.id }); closeOv(); await paneFam(); alertBox(k.name + ' を「' + ((FAMKC.rooms.find(r => r.id === rid) || {}).name || '') + '」にも入れました。クラス・コースは 🏊 教室 の名簿で決めてください。'); }
     catch (e) { b.disabled = false; showMsg('fk-msg', '入れられませんでした：' + e.message); }
   });
@@ -2097,7 +2112,7 @@ async function paneCls() {
     const small = g.items.filter(e => e.status === 'active' && KD_GRADES.indexOf((KC.kids[e.child_id] || {}).grade) <= KD_GRADES.indexOf('小3')).length;
     const bk = KC.bulk && PERM.classAdmin, gids = g.items.map(e => e.id).join(',');
     return '<div class="fam"><div class="fam-h">' + kcRoomChip(g.room) + '<b>' + esc(kcClassLabel(g.cls)) + '</b>' + (bk ? '<button class="btn ghost sm" data-kcga="' + esc(gids) + '">' + (g.items.every(e => KC.sel.has(e.id)) ? '全員はずす' : '全員を選ぶ') + '</button>' : '') + '<span class="muted">' + g.items.length + '人' + (g.room.name === '水泳' && g.cls ? '（小3以下 ' + small + '人・担当 ' + g.cls.staff_count + '人）' : '') + '</span>' + (g.cls && !g.cls.is_active ? '<span class="muted">（使っていないクラス）</span>' : '') + '</div>' +
-      g.items.sort(kidSort).map(e => { const k = KC.kids[e.child_id] || {}, on = bk && KC.sel.has(e.id); return '<div class="kid' + (e.status === 'active' ? '' : ' off') + (on ? ' sel' : '') + '" data-kce="' + esc(e.id) + '" style="cursor:' + (PERM.classAdmin ? 'pointer' : 'default') + '">' + (bk ? '<input type="checkbox" class="kc-ck" tabindex="-1"' + (on ? ' checked' : '') + ' aria-label="選ぶ">' : '') + '<span class="kid-n">' + esc(k.name || '（名前なし）') + '</span>' + (k.grade ? '<span class="chip">' + esc(k.grade) + '</span>' : '') + (k.school ? '<span class="muted">' + esc(k.school) + '</span>' : '') + '<span class="sp"></span>' + (e.pack ? '<span class="chip blue">' + esc(e.pack) + '</span>' : '') + (e.course ? '<span class="chip blue">' + KC_COURSE[e.course] + '</span>' : '<span class="chip" style="background:#FDECEC;color:var(--red)">コース未設定</span>') + (e.status !== 'active' ? '<span class="muted">（' + KC_STATUS[e.status] + '）</span>' : '') + (k.parent_id ? '' : '<span class="muted">保護者 未登録</span>') + '</div>'; }).join('') + '</div>';
+      g.items.sort(kidSort).map(e => { const k = KC.kids[e.child_id] || {}, on = bk && KC.sel.has(e.id); return '<div class="kid' + (e.status === 'active' ? '' : ' off') + (on ? ' sel' : '') + '" data-kce="' + esc(e.id) + '" style="cursor:' + (PERM.classAdmin ? 'pointer' : 'default') + '">' + (bk ? '<input type="checkbox" class="kc-ck" tabindex="-1"' + (on ? ' checked' : '') + ' aria-label="選ぶ">' : '') + '<span class="kid-n">' + esc(k.name || '（名前なし）') + '</span>' + (k.grade ? '<span class="chip">' + esc(k.grade) + '</span>' : '') + (k.school ? '<span class="muted">' + esc(k.school) + '</span>' : '') + '<span class="sp"></span>' + (e.pack ? '<span class="chip blue">' + esc(e.pack) + '</span>' : '') + (e.course ? '<span class="chip blue">' + KC_COURSE[e.course] + '</span>' : '<span class="chip" style="background:#FDECEC;color:var(--red)">コース未設定</span>') + (e.status !== 'active' ? '<span class="muted">（' + KC_STATUS[e.status] + '）</span>' : '') + (k.parent_id ? '' : '<span class="muted">保護者 未登録</span>') + (PERM.classAdmin && kcSameName(k).length ? '<span class="chip" style="background:#FDECEC;color:var(--red)">⚠ 同じ名前</span>' : '') + '</div>'; }).join('') + '</div>';
   }).join('') : '<div class="card center muted">' + (live.length ? 'この条件の子はいません。' : 'まだ名簿がありません。' + (PERM.classAdmin ? '「📥 名簿の CSV インポート」か「＋ 生徒を登録」から入れてください。' : '')) + '</div>';
   if (KC.bulk && PERM.classAdmin && KC.filter !== 'left') html += kcBulkBar();
   pane.innerHTML = html; kcSubWire();
@@ -2983,6 +2998,10 @@ function kcEnrForm(e) {
     '<div class="msg bad" id="ke-msg" style="display:none"></div><button class="btn wide" id="ke-go" style="margin-top:14px">保存する</button>' +
     '<div class="row" style="margin-top:12px"><button class="btn ghost sm" id="ke-kid">✏️ 名前・学年を直す</button>' + (freeRooms.length ? '<select class="in" id="ke-room2" style="width:auto;flex:1"><option value="">＋ ほかの教室にも入れる</option>' + freeRooms.map(rr => '<option value="' + esc(rr.id) + '">' + esc(rr.name) + '</option>').join('') + '</select>' : '') + '</div>');
   $('#ke-kid').onclick = () => kcKidForm(k);
+  // kd44：同じ子をまとめる・この子を消す（SQL km1）
+  $('#ke-go').parentNode.insertAdjacentHTML('beforeend', '<div class="row" style="margin-top:10px"><button class="btn ghost sm" id="ke-merge">🔗 同じ子とまとめる' + (kcSameName(k).length ? '（⚠ 同じ名前が' + (kcSameName(k).length + 1) + '人）' : '') + '</button><button class="btn ghost sm" id="ke-del" style="color:var(--red)">🗑 この子を消す</button></div>');
+  $('#ke-merge').onclick = () => kcMergeForm(k);
+  $('#ke-del').onclick = () => kcDeleteKid(k);
   $('#ke-go').insertAdjacentHTML('afterend', k.parent_id ? '<div class="muted" style="margin-top:8px">👪 保護者のアカウントと、つないであります。</div>' : '<button class="btn ghost sm" id="ke-par" style="margin-top:10px">👪 保護者アカウント連携（月の申請をアプリで）</button>');   // kd25
   const kp = $('#ke-par'); if (kp) kp.onclick = () => kcParentForm(k);
   // kd30：個別（PE）の印をあとからつける・外す（保護者とつながっている子だけ）
@@ -3012,6 +3031,64 @@ function kcEnrForm(e) {
   };
 }
 // 子どもの登録・直す（新しい子は教室もえらぶ）
+// ----- kd44：同じ子が2人になったとき（SQL km1：kc_child_merge・kc_child_delete）-----
+// 例：名簿（CSV）の「藤岡 楓」と、家庭の登録で入れた「藤岡楓」。名前は空白をのぞいてくらべる
+const kcNameKey = n => String(n || '').replace(/[\s　]/g, '');
+function kcSameName(k) { const key = kcNameKey(k && k.name); return key ? Object.values(KC.kids).filter(x => x.id !== k.id && kcNameKey(x.name) === key) : []; }
+// 名前のそろえ方：空白の入った方（名簿の書き方「藤岡 楓」）をえらぶ。どちらにもなければ先の方
+function kcNameFix(a, b) { a = String(a || '').replace(/　/g, ' ').trim(); b = String(b || '').replace(/　/g, ' ').trim(); return / /.test(a) ? a : / /.test(b) ? b : a; }
+function kcKidRooms(id) { return KC.enr.filter(e => e.child_id === id).map(e => { const r = kcRoom(e.room_id) || {}; return esc(r.name || '教室') + (e.course ? ' ' + KC_COURSE[e.course] : '') + (e.status !== 'active' ? '（' + KC_STATUS[e.status] + '）' : ''); }).join('・'); }
+async function kcMergeForm(k) {
+  let all = [];
+  try { all = await api('kids_children?select=id,name,kana,grade,school,parent_id,created_at&order=name') || []; } catch (e) { return alertBox('読み込めませんでした：' + e.message); }
+  all.forEach(x => { if (!KC.kids[x.id]) KC.kids[x.id] = x; });
+  const key = kcNameKey(k.name), others = all.filter(x => x.id !== k.id);
+  const same = others.filter(x => kcNameKey(x.name) === key), rest = others.filter(x => kcNameKey(x.name) !== key);
+  const line = x => '<button class="pick" data-kmg="' + esc(x.id) + '"><b>' + esc(x.name || '') + '</b> ' + (x.grade ? '<span class="chip">' + esc(x.grade) + '</span>' : '') + '<span class="muted">' + esc(x.school || '') + '</span><br><span class="muted">' + (x.parent_id ? '👪 保護者とつながっている' : '保護者 未登録') + (kcKidRooms(x.id) ? '・' + kcKidRooms(x.id) : '・教室なし') + '</span></button>';
+  openOv('<div class="modal-h"><b>🔗 ' + esc(k.name || '') + ' と同じ子をまとめる</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
+    '<div class="muted">同じお子さまが2人になっているとき、1人にまとめます。教室の所属・申請・出席・振替の権利・個別レッスンの申請は、残す方に移ります。</div>' +
+    (same.length ? '<h3 style="margin:14px 0 4px">同じ名前の子</h3>' + same.map(line).join('') : '<div class="muted" style="margin-top:10px">同じ名前の子はいません。下から探してください。</div>') +
+    '<label class="lbl" for="km-q">ほかの子から探す（名前の一部）</label><input class="in" id="km-q" placeholder="例：藤岡"><div id="km-list"></div>');
+  const wire = () => $('#ov').querySelectorAll('[data-kmg]').forEach(b => b.onclick = () => kcMergeConfirm(k, all.find(x => x.id === b.dataset.kmg)));
+  $('#km-q').oninput = () => { const q = kcNameKey($('#km-q').value); $('#km-list').innerHTML = q ? rest.filter(x => kcNameKey(x.name).indexOf(q) >= 0 || kcNameKey(x.kana).indexOf(q) >= 0).slice(0, 20).map(line).join('') || '<div class="muted">見つかりません。</div>' : ''; wire(); };
+  wire();
+}
+function kcMergeConfirm(a, b) {
+  if (!b) return;
+  if (a.parent_id && b.parent_id && a.parent_id !== b.parent_id) return alertBox('2人とも、ちがう保護者のアカウントにつながっているので、まとめられません。');
+  // 残す方：保護者とつながっている方。どちらも同じなら先に登録した方
+  let keep = (b.parent_id && !a.parent_id) || (!!b.parent_id === !!a.parent_id && String(b.created_at || '') < String(a.created_at || '')) ? b : a;
+  const card = (x, i) => '<label class="fam" style="display:block;margin:8px 0;cursor:pointer"><div class="row" style="gap:8px"><input type="radio" name="km-keep" value="' + i + '"' + (x === keep ? ' checked' : '') + ' style="width:20px;height:20px"><b>' + esc(x.name || '') + '</b>' + (x.grade ? '<span class="chip">' + esc(x.grade) + '</span>' : '') + '<span class="muted">' + esc(x.school || '') + '</span></div>' +
+    '<div class="muted">' + (x.kana ? esc(x.kana) + '・' : '') + (x.parent_id ? '👪 保護者とつながっている' : '保護者 未登録') + '・' + (kcKidRooms(x.id) || '教室なし') + '・登録 ' + esc(String(x.created_at || '').slice(0, 10).replace(/-/g, '/')) + '</div></label>';
+  openOv('<div class="modal-h"><b>🔗 まとめる</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
+    '<div class="muted">残す方をえらんでください（ふつうは保護者とつながっている方）。もう1人は消えて、その所属・申請・出席・振替の権利・個別レッスンの申請は残す方に移ります。同じ教室に2人とも入っているときは、所属は1つになります。</div>' +
+    card(a, 0) + card(b, 1) +
+    '<label class="lbl" for="km-name">まとめたあとの名前（姓と名のあいだは空白）</label><input class="in" id="km-name" value="' + esc(kcNameFix(a.name, b.name)) + '">' +
+    '<div class="msg bad" id="km-msg" style="display:none"></div><div class="row" style="margin-top:14px"><button class="btn ghost" onclick="closeOv()">やめる</button><button class="btn" id="km-go">1人にまとめる</button></div>');
+  $('#km-go').onclick = async () => {
+    const keepX = ($('input[name="km-keep"]:checked') || {}).value === '1' ? b : a, dropX = keepX === a ? b : a;
+    const nm = ($('#km-name').value || '').trim().replace(/　/g, ' ').replace(/\s+/g, ' ');
+    if (!nm) return showMsg('km-msg', '名前を入れてください');
+    const btn = $('#km-go'); busy(btn, true, 'まとめています…');
+    try {
+      await rpc('kc_child_merge', { p_from: dropX.id, p_into: keepX.id });
+      if (nm !== keepX.name) { await apiPatch('kids_children', 'id=eq.' + encodeURIComponent(keepX.id), { name: nm, updated_at: new Date().toISOString() }); keepX.name = nm; }
+      closeOv(); await paneCls(); alertBox(keepX.name + ' に1人にまとめました。'); }
+    catch (er) { busy(btn, false); showMsg('km-msg', 'まとめられませんでした：' + er.message.replace(/^fit: /, '') + (/function|kc_child_merge/.test(er.message) ? '（SQL km1 がまだかもしれません）' : '')); }
+  };
+}
+function kcDeleteKid(k) {
+  openOv('<div class="modal-h"><b>🗑 ' + esc(k.name || '') + ' を消す</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
+    '<div class="muted">まちがえて登録した子を消します（' + (kcKidRooms(k.id) || '教室なし') + '）。申請・出席・振替の権利・個別レッスンの申請がある子は消せません。通わなくなった子は「退会」にしてください。もとに戻せません。</div>' +
+    '<div class="msg bad" id="kx-msg" style="display:none"></div><div class="row" style="margin-top:14px"><button class="btn ghost" onclick="closeOv()">やめる</button><button class="btn" id="kx-go" style="background:var(--red)">消す</button></div>');
+  $('#kx-go').onclick = async () => {
+    const btn = $('#kx-go');
+    if (!confirmTwice(btn)) return showMsg('kx-msg', '本当に消すときは、もう一度「消す」を押してください。');
+    busy(btn, true);
+    try { await rpc('kc_child_delete', { p_id: k.id }); closeOv(); await paneCls(); }
+    catch (er) { busy(btn, false); btn.dataset.again = ''; showMsg('kx-msg', '消せませんでした：' + er.message.replace(/^fit: /, '') + (/function|kc_child_delete/.test(er.message) ? '（SQL km1 がまだかもしれません）' : '')); }
+  };
+}
 function kcKidForm(k) {
   const isNew = !k; k = k || {};
   openOv('<div class="modal-h"><b>' + (isNew ? '＋ 生徒を登録' : '✏️ ' + esc(k.name || '')) + '</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
