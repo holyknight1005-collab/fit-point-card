@@ -1500,7 +1500,7 @@ function famKcAdd(kidId) {
       if (dup) {
         const yes = $('#fk-msg'); yes.className = 'msg info'; yes.style.display = 'block';
         yes.innerHTML = '教室の名簿に「' + esc(dup.name) + '」（保護者 未登録）がいます。同じお子さまなら、1人にまとめて入れます。<div class="row" style="margin-top:10px"><button class="btn sm" id="fk-mg">同じ子なのでまとめる</button><button class="btn ghost sm" id="fk-new">別の子なので新しく入れる</button></div>';
-        $('#fk-mg').onclick = async () => { busy($('#fk-mg'), true); try { await rpc('kc_child_merge', { p_from: dup.id, p_into: k.id }); closeOv(); await paneFam(); alertBox(k.name + ' を、教室の名簿の「' + dup.name + '」とまとめました。'); } catch (e) { busy($('#fk-mg'), false); showMsg('fk-msg', 'まとめられませんでした：' + e.message.replace(/^fit: /, '')); } };
+        $('#fk-mg').onclick = async () => { busy($('#fk-mg'), true); try { await rpc('kc_child_merge', { p_from: dup.id, p_into: k.id }); const nm = kcNameFix(dup.name, k.name); if (nm !== k.name) await apiPatch('kids_children', 'id=eq.' + encodeURIComponent(k.id), { name: nm, updated_at: new Date().toISOString() }); closeOv(); await paneFam(); alertBox(k.name + ' を、教室の名簿の「' + dup.name + '」とまとめました。'); } catch (e) { busy($('#fk-mg'), false); showMsg('fk-msg', 'まとめられませんでした：' + e.message.replace(/^fit: /, '')); } };
         $('#fk-new').onclick = async () => { try { await apiPost('kc_enrollments', { child_id: k.id, room_id: rid, class_id: cls.length === 1 ? cls[0].id : null, created_by: ME.row.id }); closeOv(); await paneFam(); } catch (e) { showMsg('fk-msg', '入れられませんでした：' + e.message); } };
         return;
       }
@@ -3035,6 +3035,8 @@ function kcEnrForm(e) {
 // 例：名簿（CSV）の「藤岡 楓」と、家庭の登録で入れた「藤岡楓」。名前は空白をのぞいてくらべる
 const kcNameKey = n => String(n || '').replace(/[\s　]/g, '');
 function kcSameName(k) { const key = kcNameKey(k && k.name); return key ? Object.values(KC.kids).filter(x => x.id !== k.id && kcNameKey(x.name) === key) : []; }
+// 名前のそろえ方：空白の入った方（名簿の書き方「藤岡 楓」）をえらぶ。どちらにもなければ先の方
+function kcNameFix(a, b) { a = String(a || '').replace(/　/g, ' ').trim(); b = String(b || '').replace(/　/g, ' ').trim(); return / /.test(a) ? a : / /.test(b) ? b : a; }
 function kcKidRooms(id) { return KC.enr.filter(e => e.child_id === id).map(e => { const r = kcRoom(e.room_id) || {}; return esc(r.name || '教室') + (e.course ? ' ' + KC_COURSE[e.course] : '') + (e.status !== 'active' ? '（' + KC_STATUS[e.status] + '）' : ''); }).join('・'); }
 async function kcMergeForm(k) {
   let all = [];
@@ -3061,11 +3063,17 @@ function kcMergeConfirm(a, b) {
   openOv('<div class="modal-h"><b>🔗 まとめる</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
     '<div class="muted">残す方をえらんでください（ふつうは保護者とつながっている方）。もう1人は消えて、その所属・申請・出席・振替の権利・個別レッスンの申請は残す方に移ります。同じ教室に2人とも入っているときは、所属は1つになります。</div>' +
     card(a, 0) + card(b, 1) +
+    '<label class="lbl" for="km-name">まとめたあとの名前（姓と名のあいだは空白）</label><input class="in" id="km-name" value="' + esc(kcNameFix(a.name, b.name)) + '">' +
     '<div class="msg bad" id="km-msg" style="display:none"></div><div class="row" style="margin-top:14px"><button class="btn ghost" onclick="closeOv()">やめる</button><button class="btn" id="km-go">1人にまとめる</button></div>');
   $('#km-go').onclick = async () => {
     const keepX = ($('input[name="km-keep"]:checked') || {}).value === '1' ? b : a, dropX = keepX === a ? b : a;
+    const nm = ($('#km-name').value || '').trim().replace(/　/g, ' ').replace(/\s+/g, ' ');
+    if (!nm) return showMsg('km-msg', '名前を入れてください');
     const btn = $('#km-go'); busy(btn, true, 'まとめています…');
-    try { await rpc('kc_child_merge', { p_from: dropX.id, p_into: keepX.id }); closeOv(); await paneCls(); alertBox(keepX.name + ' に1人にまとめました。'); }
+    try {
+      await rpc('kc_child_merge', { p_from: dropX.id, p_into: keepX.id });
+      if (nm !== keepX.name) { await apiPatch('kids_children', 'id=eq.' + encodeURIComponent(keepX.id), { name: nm, updated_at: new Date().toISOString() }); keepX.name = nm; }
+      closeOv(); await paneCls(); alertBox(keepX.name + ' に1人にまとめました。'); }
     catch (er) { busy(btn, false); showMsg('km-msg', 'まとめられませんでした：' + er.message.replace(/^fit: /, '') + (/function|kc_child_merge/.test(er.message) ? '（SQL km1 がまだかもしれません）' : '')); }
   };
 }
