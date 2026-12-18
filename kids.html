@@ -328,7 +328,8 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「保護者・生徒情報管理」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261217kd44';   // kd44：🏊 教室の名簿で、同じ子が2人になったときに「🔗 まとめる」・いらない子を「🗑 消す」（SQL km1）。名簿に「⚠ 同じ名前」の札。家庭から教室に入れるとき、名簿の同じ名前の子とまとめる。
+const KD_VERSION = '20261218kd45';   // kd45：はじめての方の「登録の申請」で、お子さまごとに「受けているレッスン」（□ 個別レッスン／□ 各教室＋クラス）をえらぶ。承認すると、個別の印と教室の名簿（クラスも）に入る。教室の名簿に保護者 未登録の同じ名前の子がいれば、その子を保護者とつなぐ（2人にしない）。SQL su1
+// kd44：🏊 教室の名簿で、同じ子が2人になったときに「🔗 まとめる」・いらない子を「🗑 消す」（SQL km1）。名簿に「⚠ 同じ名前」の札。家庭から教室に入れるとき、名簿の同じ名前の子とまとめる。
 // kd43： kd43：📅 シフトに「📖 シフトの使い方」（6枚・はじめて開いたとき1回）。SQL なし。
 // // kd42：📅 シフト sf5（上場さんの出力：希望・確定・教室別・スタッフ別・回数集計・変更履歴の CSV と、確定シフトの印刷）。SQL なし。
 // kd41：📅 シフト sf4（公開後の変更：スタッフの「変更をお願いする」・上場さんが代わりの候補からえらぶ／★を外す／お断り・その回の担当と人数をすぐ直す・LINE）。SQL sf4。
@@ -626,7 +627,7 @@ function viewLogin(prefill) {
     '<div class="msg bad" id="lg-msg" style="display:none"></div>' +
     '<button class="btn wide" id="lg-go" style="margin-top:14px">ログイン</button>' +
     '<div class="center" style="margin-top:6px"><button class="btn plain" id="lg-forgot">パスワードを忘れたとき</button></div></div>' +
-    '<div class="card center"><b>はじめての方</b><div class="muted" style="margin:4px 0 10px">fit kids の個別レッスンを受けている方は、ここから登録を申請できます。</div><button class="btn ghost" id="lg-signup">登録を申請する</button></div>';
+    '<div class="card center"><b>はじめての方</b><div class="muted" style="margin:4px 0 10px">fit kids（個別レッスン・各教室）に通っている方は、ここから登録を申請できます。</div><button class="btn ghost" id="lg-signup">登録を申請する</button></div>';
   $('#lg-signup').onclick = viewSignup;
   $('#lg-show').onchange = e => { $('#lg-pw').type = e.target.checked ? 'text' : 'password'; };
   $('#lg-go').onclick = doLogin;
@@ -647,28 +648,55 @@ async function doLogin() {
 }
 
 // ---------- はじめての方：登録の申請（スタッフが承認すると、ログイン情報がメールで届く） ----------
-function viewSignup() {
+// kd45：申請の画面で、お子さまごとに「受けているレッスン」をえらぶ（教室とクラスは pe_signup_options。SQL su1 の前は出さない）
+let SU_OPT = null;
+function suRoomLabel(r) { return /(教室|スクール)$/.test(r.name) ? r.name : r.name + '教室'; }
+function suClassLabel(c) { return KD_WD[c.weekday] + '曜 ' + String(c.start_time).slice(0, 5) + '〜' + (c.name ? '（' + c.name + '）' : ''); }
+function suChoiceHtml(i) {
+  if (!SU_OPT) return '';
+  return '<div class="lbl">受けているレッスン（いくつでも）</div>' +
+    '<label class="row" style="margin-top:6px"><input type="checkbox" id="su-pe-' + i + '" style="width:22px;height:22px"><span>個別レッスン</span></label>' +
+    SU_OPT.map(r => '<label class="row" style="margin-top:6px"><input type="checkbox" data-su-room="' + i + '" value="' + esc(r.id) + '" style="width:22px;height:22px"><span>' + esc(suRoomLabel(r)) + '</span></label>' +
+      ((r.classes || []).length ? '<div data-su-cls-wrap="' + i + '-' + esc(r.id) + '" style="display:none;margin:4px 0 0 32px">' +
+        ((r.classes || []).length === 1 ? '<span class="muted">クラス：' + esc(suClassLabel(r.classes[0])) + '</span><input type="hidden" id="su-cls-' + i + '-' + esc(r.id) + '" value="' + esc(r.classes[0].id) + '">'
+          : '<select class="in" id="su-cls-' + i + '-' + esc(r.id) + '"><option value="">クラスをえらぶ</option>' + r.classes.map(c => '<option value="' + esc(c.id) + '">' + esc(suClassLabel(c)) + '</option>').join('') + '</select>') + '</div>' : '')).join('');
+}
+function suWire(root) {
+  root.querySelectorAll('[data-su-room]').forEach(cb => { if (cb.dataset.w) return; cb.dataset.w = 1; cb.onchange = () => { const w = root.querySelector('[data-su-cls-wrap="' + cb.dataset.suRoom + '-' + cb.value + '"]'); if (w) w.style.display = cb.checked ? '' : 'none'; }; });
+}
+function suReadChoice(i) {
+  const pe = !!($('#su-pe-' + i) || {}).checked, rooms = [];
+  document.querySelectorAll('[data-su-room="' + i + '"]').forEach(cb => { if (cb.checked) rooms.push({ room_id: cb.value, class_id: ((document.getElementById('su-cls-' + i + '-' + cb.value) || {}).value) || null }); });
+  return { pe: pe, rooms: rooms };
+}
+async function viewSignup() {
   let n = 1;
+  if (SU_OPT === null) { try { const o = await rpc('pe_signup_options', {}); SU_OPT = Array.isArray(o) && o.length ? o : false; } catch (e) { SU_OPT = false; } }
   app().innerHTML =
     '<div class="card"><h2>登録の申請</h2><div class="muted">fit kids のスタッフが確認したあと、ログイン情報をメールでお送りします。</div>' +
     '<label class="lbl" for="su-name">保護者のお名前</label><input class="in" id="su-name" autocomplete="name">' +
     '<label class="lbl" for="su-mail">メールアドレス</label><input class="in" id="su-mail" type="email" autocomplete="email" autocapitalize="off">' +
     '<label class="lbl" for="su-mail2">メールアドレス（もう一度）</label><input class="in" id="su-mail2" type="email" autocomplete="off" autocapitalize="off">' +
-    '<div id="su-kids">' + kidFields(0) + '</div>' +
+    '<div id="su-kids">' + kidFields(0).replace(/<\/div>$/, suChoiceHtml(0) + '</div>') + '</div>' +
     '<div style="margin-top:8px"><button class="btn ghost sm" id="su-more">＋ きょうだいも入れる</button></div>' +
     '<label class="lbl" for="su-msg-in">スタッフへのひとこと（なくてもよい）</label><textarea class="in" id="su-msg-in" rows="2" maxlength="300"></textarea>' +
     '<div class="msg bad" id="su-msg" style="display:none"></div>' +
     '<button class="btn wide" id="su-go" style="margin-top:14px">申請する</button>' +
     '<div class="center" style="margin-top:6px"><button class="btn plain" id="su-back">ログインにもどる</button></div></div>';
   $('#su-back').onclick = () => viewLogin();
-  $('#su-more').onclick = () => { if (n < 6) { $('#su-kids').insertAdjacentHTML('beforeend', kidFields(n)); n++; } };
+  suWire(app());
+  $('#su-more').onclick = () => { if (n < 6) { $('#su-kids').insertAdjacentHTML('beforeend', kidFields(n).replace(/<\/div>$/, suChoiceHtml(n) + '</div>')); suWire(app()); n++; } };
   $('#su-go').onclick = async () => {
     const name = ($('#su-name').value || '').trim(), mail = ($('#su-mail').value || '').trim().toLowerCase(), mail2 = ($('#su-mail2').value || '').trim().toLowerCase();
-    const kids = []; for (let i = 0; i < n; i++) { const k = readKid(i); if (k.name) kids.push(k); }
+    const kids = []; for (let i = 0; i < n; i++) { const k = readKid(i); if (k.name) kids.push(SU_OPT ? Object.assign(k, suReadChoice(i)) : k); }
     if (!name) return showMsg('su-msg', '保護者のお名前を入れてください');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) return showMsg('su-msg', 'メールアドレスを正しく入れてください');
     if (mail !== mail2) return showMsg('su-msg', 'メールアドレスが2回とも同じになっていません');
     if (!kids.length) return showMsg('su-msg', 'お子さまの名前を入れてください');
+    if (SU_OPT) {   // kd45
+      const none = kids.find(k => !k.pe && !k.rooms.length); if (none) return showMsg('su-msg', none.name + ' さんの「受けているレッスン」をえらんでください');
+      const nc = kids.find(k => k.rooms.some(r => !r.class_id)); if (nc) return showMsg('su-msg', nc.name + ' さんのクラスをえらんでください');
+    }
     const b = $('#su-go'); busy(b, true, '送っています…');
     try {
       await rpc('pe_signup', { p: { parent_name: name, email: mail, children: kids, message: ($('#su-msg-in').value || '').trim() || null } });
@@ -1596,27 +1624,46 @@ let SIGNUPS = [];
 function signupHtml(su) {
   const kids = Array.isArray(su.children) ? su.children : [];
   return '<div class="fam" style="border-color:var(--sun);border-width:2px"><div class="fam-h"><b>' + esc(su.parent_name) + '</b><span class="sp"></span><span class="muted">' + esc(String(su.created_at || '').slice(0, 10).replace(/-/g, '/')) + ' に申請</span></div><div class="mail">' + esc(su.email) + '</div>' +
-    kids.map(k => '<div class="kid"><span class="kid-n">' + esc(k.name) + '</span>' + (k.kana ? '<span class="muted">' + esc(k.kana) + '</span>' : '') + (k.grade ? '<span class="chip">' + esc(k.grade) + '</span>' : '') + (k.school ? '<span class="muted">' + esc(k.school) + '</span>' : '') + '</div>').join('') +
+    kids.map(k => '<div class="kid"><span class="kid-n">' + esc(k.name) + '</span>' + (k.kana ? '<span class="muted">' + esc(k.kana) + '</span>' : '') + (k.grade ? '<span class="chip">' + esc(k.grade) + '</span>' : '') + (k.school ? '<span class="muted">' + esc(k.school) + '</span>' : '') + suKidChips(k) + '</div>').join('') +
     (su.message ? '<div class="msg info" style="display:block">ひとこと：' + esc(su.message) + '</div>' : '') +
     '<div class="row" style="margin-top:10px"><button class="btn sm" data-su-act="ok" data-suid="' + esc(su.id) + '">承認して、ログイン情報を送る</button><button class="btn ghost sm" data-su-act="ng" data-suid="' + esc(su.id) + '">見送る</button></div></div>';
+}
+// kd45：申請でえらんだレッスン（えらぶ欄のない前の申請は「個別」として扱う）
+function suKidChips(k) {
+  if (!('pe' in k)) return '<span class="chip blue">🤸 個別レッスン</span>';
+  return (k.pe ? '<span class="chip blue">🤸 個別レッスン</span>' : '') + (k.rooms || []).map(x => { const r = FAMKC.rooms.find(y => y.id === x.room_id) || {}, c = FAMKC.classes.find(y => y.id === x.class_id); return '<span class="chip" style="background:' + esc(r.color || '#999') + ';color:#fff">🏊 ' + esc(r.name || '教室') + (c ? ' ' + esc(kcClassLabel(c)) : '') + '</span>'; }).join('');
 }
 function signupAct(act, id) {
   const su = SIGNUPS.find(x => x.id === id); if (!su) return;
   const ok = act === 'ok';
   openOv('<div class="modal-h"><b>' + (ok ? 'この申請を承認しますか？' : 'この申請を見送りますか？') + '</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
     '<div><b>' + esc(su.parent_name) + '</b> さま</div><div class="mail">' + esc(su.email) + '</div>' +
-    '<div class="muted" style="margin-top:8px">' + (ok ? '保護者とお子さまを登録して、6桁のパスワードをメールで送ります。fit kids に通っているご家庭か、確かめてから押してください。' : '一覧から消えます。保護者にはお知らせは届きません。') + '</div>' +
+    '<div class="muted" style="margin-top:8px">' + (ok ? '保護者とお子さまを登録して、6桁のパスワードをメールで送ります。' + (suHasChoice(su) ? 'お子さまは、えらんだレッスン（個別の印・教室の名簿とクラス）に入ります。教室の名簿に同じ名前の子（保護者 未登録）がいれば、新しく作らずにその子とつなぎます。' : '') + 'fit kids に通っているご家庭か、確かめてから押してください。' : '一覧から消えます。保護者にはお知らせは届きません。') + '</div>' +
     '<div class="msg bad" id="sa-msg" style="display:none"></div><div class="row" style="margin-top:14px"><button class="btn ghost" onclick="closeOv()">やめる</button><button class="btn" id="sa-go">' + (ok ? '承認する' : '見送る') + '</button></div>');
   $('#sa-go').onclick = async () => {
     const b = $('#sa-go'); busy(b, true);
     try {
       let r = null;
-      if (ok) r = await makeFamily(su.parent_name, su.email, Array.isArray(su.children) ? su.children : [], true);
+      if (ok) r = suHasChoice(su) ? await makeFamilySignup(su) : await makeFamily(su.parent_name, su.email, Array.isArray(su.children) ? su.children : [], true);
       await apiPatch('kids_signups', 'id=eq.' + encodeURIComponent(id), { status: ok ? 'approved' : 'rejected', parent_id: r ? r.parent.id : null, decided_by: ME.row.id, decided_at: new Date().toISOString() });
       closeOv(); await paneFam();
-      if (r) showMade(r, su.parent_name, su.email, true);
+      if (r) { showMade(r, su.parent_name, su.email, true); if (r.placed) suPlacedNote(r.placed); }
     } catch (e) { busy(b, false); showMsg('sa-msg', 'うまくいきませんでした：' + e.message); }
   };
+}
+const suHasChoice = su => (Array.isArray(su.children) ? su.children : []).some(k => k && 'pe' in k);
+// kd45：レッスンをえらんだ申請の承認。保護者はこれまでどおり（なければ作って6桁）、お子さまはサーバーで登録して教室の名簿に入れる（SQL su1）
+async function makeFamilySignup(su) {
+  const parent = await rpc('kids_parent_upsert', { p_mail: su.email, p_name: su.parent_name }), isNew = !!(parent && parent.is_new);
+  if (!parent || !parent.id) throw new Error('保護者を登録できませんでした');
+  const placed = await rpc('pe_signup_kids', { p_signup: su.id, p_parent: parent.id });
+  const issue = isNew ? await pwCall('issue', { parent_id: parent.id, send_mail: true }, true) : null;
+  return { parent: parent, isNew: isNew, issue: issue, placed: Array.isArray(placed) ? placed : [] };
+}
+function suPlacedNote(list) {
+  if (!list.length) return;
+  const box = $('#ov') && $('#ov').querySelector('.btn.wide'); if (!box) return;
+  box.insertAdjacentHTML('beforebegin', '<div class="msg info" style="display:block;text-align:left">' + list.map(x => '<div><b>' + esc(x.name) + '</b>：' + [x.pe ? '個別レッスン' : '', (x.rooms || []).length ? (x.rooms || []).join('・') + ' の名簿' : ''].filter(Boolean).join('・') + (x.linked ? '（名簿にいた子とつなぎました）' : '') + '</div>').join('') + '</div>');
 }
 function openKidForm(parent, kid) {
   openOv('<div class="modal-h"><b>' + (kid ? 'お子さまの登録を直す' : '＋ 兄弟姉妹を追加登録') + '</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
