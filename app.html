@@ -7452,7 +7452,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261219ks218';   // ks218: 生徒のプルダウン（生徒画面プレビュー・面談の予約・チェック項目）を「学校 学年」の見出しでまとめる・面談の予約に退塾した子を出さない
+const APP_VERSION = '20261219ks219';   // ks219: 面談まわりのスタッフのプルダウン（面談の記録・面談の予約・カルテ）を「自分」が一番上・やめた人は出さない
+// (ks218) const APP_VERSION = '20261219ks218';   // ks218: 生徒のプルダウン（生徒画面プレビュー・面談の予約・チェック項目）を「学校 学年」の見出しでまとめる・面談の予約に退塾した子を出さない
 // (ks217) const APP_VERSION = '20261219ks217';   // ks217: 15件以上のプルダウンは、さわると🔍さがせる一覧で開く（見出しつき）。ks215・ks216 は確認MTの PR #95 が使う
 // (ks214) const APP_VERSION = '20261219ks214';   // ks214: 📝 生徒情報シート（面談カルテ・見せる範囲の人だけ）・📷 紙や成績表の読み込み（関数 kp-read → 確かめて保存）・📈 わたしの成績（高卒生・じぶんタブ）・👪 保護者に学習計画（見せる設定のとき）
 // (ks213) const APP_VERSION = '20261219ks213';   // ks213: 文法対策カードの閉じタグが取りこみで消えて、英単語など下のカードが入れ子になっていたのを直した／ ks212: 📋 高卒生の学習計画（面談カルテで作る・ひな形6つ／生徒のホームと勉強タブ・進み具合の報告／スタッフメニュー「学習計画（高卒）」で報告のチェック・担任の割り当て・見せる範囲）。SQL kp1 が先
@@ -33319,6 +33320,21 @@ function fitStudentOptsHtml(list, o) {
   });
   return h;
 }
+// ks219: スタッフのプルダウン（staff_id → 名前）。「自分」を一番上に、やめた人は出さない（いま選ばれている人だけはのこす）
+let fitInactiveStaff = new Set();   // is_active=false の staff_id
+function fitNoteStaffActive(rows) { (rows || []).forEach(x => { if (x && x.staff_id) { if (x.is_active === false) fitInactiveStaff.add(x.staff_id); else fitInactiveStaff.delete(x.staff_id); } }); }
+function fitStaffCodeOptsHtml(map, selected, o) {
+  o = o || {};
+  const sel = selected == null ? '' : String(selected);
+  const me = (typeof currentStaff !== 'undefined' && currentStaff && currentStaff.staff_id) ? String(currentStaff.staff_id) : '';
+  const opt = k => '<option value="' + escapeHtml(k) + '"' + (k === sel ? ' selected' : '') + '>' + escapeHtml(map[k] || k) + (o.showId === false ? '' : '（' + escapeHtml(k) + '）') + (fitInactiveStaff.has(k) ? '・やめた人' : '') + '</option>';
+  const keys = Object.keys(map || {}).filter(k => k && k.toLowerCase() !== 'fit001' && (!fitInactiveStaff.has(k) || k === sel));
+  const rest = keys.filter(k => k !== me).sort((a, b) => String(map[a] || a).localeCompare(String(map[b] || b), 'ja'));
+  let h = o.placeholder != null ? '<option value="">' + escapeHtml(o.placeholder) + '</option>' : '';
+  if (me && keys.indexOf(me) >= 0) h += '<optgroup label="自分">' + opt(me) + '</optgroup><optgroup label="ほかのスタッフ（' + rest.length + '人）">' + rest.map(opt).join('') + '</optgroup>';
+  else h += rest.map(opt).join('');
+  return h;
+}
 function sortStudentsJa(list) {
   return (list || []).slice().sort((a, b) =>
     studentSortKey(a).localeCompare(studentSortKey(b), 'ja')
@@ -41240,9 +41256,10 @@ async function openIvAppt(presetStudentId, presetDate) {
   const stf = document.getElementById('iva-staff');
   if (stf) {
     try {
-      const list = await sbGet('staff', 'select=staff_id,name&order=name') || [];
-      stf.innerHTML = '<option value="">（未定）</option>' + list.map(s =>
-        '<option value="' + escapeHtml(s.staff_id || '') + '">' + escapeHtml(s.name) + '</option>').join('');
+      const list = await sbGet('staff', 'select=staff_id,name,is_active&order=name') || [];
+      fitNoteStaffActive(list);
+      const m = {}; list.forEach(s => { if (s.staff_id) m[s.staff_id] = s.name; });
+      stf.innerHTML = fitStaffCodeOptsHtml(m, '', { placeholder: '（未定）', showId: false });   // ks219
       if (currentStaff && currentStaff.staff_id) stf.value = currentStaff.staff_id;
     } catch (e) {}
   }
@@ -62639,7 +62656,8 @@ async function karteLoadParent(s) {
   let staffMap = window._karteStaffMap || {};
   if (!Object.keys(staffMap).length) {
     try {
-      const staff = await sbGet('staff', 'select=staff_id,name&order=staff_id') || [];
+      const staff = await sbGet('staff', 'select=staff_id,name,is_active&order=staff_id') || [];
+      fitNoteStaffActive(staff);   // ks219
       staffMap = {};
       staff.forEach(x => { if (x.staff_id) staffMap[x.staff_id] = x.name; });
       window._karteStaffMap = staffMap;
@@ -62683,7 +62701,7 @@ async function karteLoadParent(s) {
 
     const myCode = (typeof currentStaff !== 'undefined' && currentStaff) ? (currentStaff.staff_id || '') : '';
     const staffOpts = '<option value="">未設定</option>' +
-      Object.keys(staffMap).map(k => '<option value="' + k + '"' + (k === (sVal || myCode) ? ' selected' : '') + '>' + escapeHtml(staffMap[k]) + '（' + k + '）</option>').join('');
+      fitStaffCodeOptsHtml(staffMap, sVal || myCode);
 
     const view = done
       ? '<div style="font-size:12px;color:var(--text);line-height:1.6">' +
@@ -65148,7 +65166,8 @@ async function karteLoadInterviews(sid) {
     let staffMap = (typeof ivStaffMap !== 'undefined' && ivStaffMap && Object.keys(ivStaffMap).length) ? ivStaffMap : {};
     if (!Object.keys(staffMap).length) {
       try {
-        const staff = await sbGet('staff', 'select=staff_id,name&order=staff_id') || [];
+        const staff = await sbGet('staff', 'select=staff_id,name,is_active&order=staff_id') || [];
+        fitNoteStaffActive(staff);   // ks219
         staff.forEach(s => { if (s.staff_id) staffMap[s.staff_id] = s.name; });
       } catch (e) {}
     }
@@ -65176,7 +65195,7 @@ async function karteLoadInterviews(sid) {
     // 担当セレクトのoption
     const myStaffId = (typeof currentStaff !== 'undefined' && currentStaff) ? (currentStaff.staff_id || '') : '';
     const staffOpts = '<option value="">未設定</option>' +
-      Object.keys(staffMap).map(k => '<option value="' + k + '"' + (k === myStaffId ? ' selected' : '') + '>' + escapeHtml(staffMap[k]) + '（' + k + '）</option>').join('');
+      fitStaffCodeOptsHtml(staffMap, myStaffId);
 
     // --- 入力フォーム ---
     const form =
@@ -65535,7 +65554,7 @@ function karteEditInterview(id) {
   if (!editEl) return;
   const staffMap = window._karteStaffMap || {};
   const staffOpts = '<option value="">未設定</option>' +
-    Object.keys(staffMap).map(k => '<option value="' + k + '"' + (k === r.interviewer ? ' selected' : '') + '>' + escapeHtml(staffMap[k]) + '（' + k + '）</option>').join('');
+    fitStaffCodeOptsHtml(staffMap, r.interviewer);
   editEl.innerHTML =
     '<div style="background:var(--surface2);border-radius:8px;padding:10px;margin-top:6px">' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">' +
@@ -65989,7 +66008,7 @@ async function openInterviewModal(studentId) {
   const sel = document.getElementById('interview-interviewer');
   if (sel) {
     sel.innerHTML = '<option value="">未設定</option>' +
-      Object.keys(ivStaffMap).map(sid => '<option value="' + sid + '">' + escapeHtml(ivStaffMap[sid]) + '（' + sid + '）</option>').join('');
+      fitStaffCodeOptsHtml(ivStaffMap, '');
     sel.value = currentStaff ? (currentStaff.staff_id || '') : '';
   }
   // 過去の面談履歴を表示
