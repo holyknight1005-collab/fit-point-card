@@ -64,10 +64,27 @@ textarea{min-height:110px;resize:vertical}
 .small{font-size:13px;color:var(--sub)}
 #zoom{position:fixed;inset:0;background:rgba(40,25,10,.88);display:none;align-items:center;justify-content:center;z-index:20;padding:16px;cursor:zoom-out}
 #zoom img{max-width:100%;max-height:100%;border-radius:10px;background:#fff}
+#gate{position:fixed;inset:0;z-index:30;background:rgba(255,251,245,.97);display:none;align-items:center;justify-content:center;padding:16px}
+#gate .box{background:#fff;border:2px solid #F5C27A;border-radius:20px;padding:24px;max-width:380px;width:100%;box-shadow:0 10px 30px rgba(120,70,10,.15)}
+#gate h2{font-size:22px}
+#gate input{width:100%;font:inherit;font-size:16px;padding:11px 12px;border:1.5px solid var(--line);border-radius:12px;background:var(--bg);margin-top:4px}
+#gerr{color:#B42318;font-weight:800;font-size:14px;min-height:1.4em;margin-top:8px}
+.seen{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;margin-top:12px}
+.seen div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px 12px;font-size:14px}
+.seen .no{background:#FDECEC;border-color:#F3C1C1}
 footer{text-align:center;font-size:13px;color:var(--sub);padding:28px 16px}
 </style>
 </head>
 <body>
+
+<div id="gate"><form class="box" id="gform" autocomplete="on">
+  <h2>🎓 高卒アプリのご紹介</h2>
+  <p class="small" style="margin:0 0 6px">fitアプリと同じ <b>スタッフID とパスワード</b> で開いてください（だれが見たかを記録します）。</p>
+  <label for="gid">スタッフID</label><input id="gid" autocomplete="username" placeholder="fit000" autocapitalize="off">
+  <label for="gpw">パスワード</label><input id="gpw" type="password" autocomplete="current-password">
+  <div id="gerr"></div>
+  <button class="btn" type="submit" style="width:100%;margin-top:6px">ひらく</button>
+</form></div>
 
 <header class="band">
   <div class="ball"></div>
@@ -259,12 +276,20 @@ footer{text-align:center;font-size:13px;color:var(--sub);padding:28px 16px}
   </div>
 </section>
 
+<section id="seenbox" class="band" style="display:none">
+  <div class="wrap">
+    <h2>👀 見た人チェック（管理者だけに見えます）</h2>
+    <p class="lead" id="seensum"></p>
+    <div class="seen" id="seenlist"></div>
+  </div>
+</section>
+
 <footer>fit アプリ ・ <a href="../app.html">fitアプリをひらく</a> ・ <a href="../fit_guide/">使い方ページ</a></footer>
 
 <div id="zoom"><img alt=""></div>
 
 <script>
-/* fit 共通ログイン（asatest.html と同じ）：fit_session_v1 を読むだけ */
+/* fit 共通ログイン（asatest.html と同じ）：fit_session_v1 を読む・ここでもスタッフでログインできる */
 const FIT_SB_URL = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
 const FIT_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJxZHZtZnNrcG5sc2hxbGp3aHF6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkwOTYzOTksImV4cCI6MjA5NDY3MjM5OX0.I26ODw819ueVfEnfS3SN8ZT_O_oJg6ET6W8GWsRSBfU';
 const FIT_SESSION_KEY = 'fit_session_v1';
@@ -320,7 +345,33 @@ async function fitRefresh(force) {
 }
 
 
-let me = null; // { name }
+async function fitLogin(kind, id, pin) {
+  let r, j = null;
+  try {
+    r = await fitRawFetch(FIT_SB_URL + '/functions/v1/fit-login', {
+      method: 'POST',
+      headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: kind, id: id, pin: pin })
+    });
+    j = await r.json();
+  } catch (e) { return { ok: false, error: 'network' }; }
+  if (!j) return { ok: false, error: 'network' };
+  if (j.ok) {
+    fitSaveSession(Object.assign({}, j.session, { kind: j.kind, account_id: String(j.account.id) }));
+    fitClearLegacy();
+  }
+  return j;
+}
+function fitLoginErrorText(j, fallback) {
+  if (!j) return fallback;
+  if (j.error === 'locked') return 'ログインの失敗が続いたため、15分ほど待ってからお試しください。';
+  if (j.error === 'blocked') return 'このアカウントは現在ご利用いただけません。塾までお問い合わせください。';
+  if (j.error === 'network' || j.error === 'server') return '通信がうまくつながりませんでした。電波の良い場所でもう一度お試しください。';
+  return fallback;
+}
+
+const PAGE_KEY = 'kosotsu_intro';
+let me = null; // { name, role }
 const $ = s => document.querySelector(s);
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 
@@ -336,10 +387,10 @@ async function whoAmI(){
   const rr = await fitRefresh(false);
   if (rr === 'invalid' || rr === 'none') return null;
   try {
-    const r = await api('staff?id=eq.' + encodeURIComponent(fitLoadSession().account_id) + '&select=name');
+    const r = await api('staff?id=eq.' + encodeURIComponent(fitLoadSession().account_id) + '&select=name,role');
     if (!r.ok) return null;
     const rows = await r.json();
-    return rows[0] ? { name: rows[0].name || '' } : null;
+    return rows[0] ? { name: rows[0].name || '', role: rows[0].role || '' } : null;
   } catch(e){ return null; }
 }
 
@@ -389,11 +440,49 @@ $('#copy').addEventListener('click', async () => {
 document.querySelectorAll('figure img').forEach(im => im.addEventListener('click', () => { const z = $('#zoom'); z.querySelector('img').src = im.src; z.style.display = 'flex'; }));
 $('#zoom').addEventListener('click', () => { $('#zoom').style.display = 'none'; });
 
-(async () => {
+// pv1：見たことを記録（表 page_views・関数 page_touch。SQL がまだでも画面は止めない）
+async function touch(){ try { await api('rpc/page_touch', { method: 'POST', body: JSON.stringify({ p_page: PAGE_KEY }) }); } catch(e){} }
+function fmt(t){ if (!t) return ''; const d = new Date(t); return (d.getMonth()+1) + '/' + d.getDate() + ' ' + d.getHours() + ':' + String(d.getMinutes()).padStart(2,'0'); }
+async function loadSeen(){
+  if (!me || me.role !== 'admin') return;
+  $('#seenbox').style.display = '';
+  try {
+    const [rs, rv] = await Promise.all([
+      api('staff?is_active=eq.true&select=id,name,staff_id,role&order=staff_id'),
+      api('page_views?page=eq.' + PAGE_KEY + '&select=staff_id,staff_name,open_count,first_at,last_at')
+    ]);
+    if (!rv.ok) { $('#seensum').textContent = '記録の表（page_views）がまだありません。SQL pv1 を流すと記録が始まります。'; return; }
+    const staff = rs.ok ? await rs.json() : [], views = await rv.json();
+    const m = {}; views.forEach(v => m[v.staff_id] = v);
+    const rows = staff.map(s => ({ s, v: m[s.id] })).sort((a, b) => (a.v ? 1 : 0) - (b.v ? 1 : 0));
+    const n = rows.filter(x => x.v).length;
+    $('#seensum').textContent = '見た人 ' + n + '人 ／ まだ ' + (rows.length - n) + '人（在籍スタッフ ' + rows.length + '人）';
+    $('#seenlist').innerHTML = rows.map(x => x.v
+      ? '<div>✅ ' + esc(x.s.name) + '<br><span class="small">はじめ ' + fmt(x.v.first_at) + '・' + x.v.open_count + '回</span></div>'
+      : '<div class="no">⬜ ' + esc(x.s.name) + '<br><span class="small">まだ</span></div>').join('');
+  } catch(e){ $('#seensum').textContent = '読み込めませんでした。'; }
+}
+
+async function start(){
   me = await whoAmI();
+  if (!me) { $('#gate').style.display = 'flex'; $('#gid').focus(); }
+  else { $('#gate').style.display = 'none'; touch().then(loadSeen); }
   $('#who').innerHTML = me ? '👤 ' + esc(me.name) + ' さんとして送ります' : '🔒 送るには <a href="../app.html">fitアプリ</a> にスタッフでログインしてから、このページを開いてください。ログインなしでも「文をコピー」は使えます。';
   loadVoices();
-})();
+}
+$('#gform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const id = $('#gid').value.trim().toLowerCase(), pw = $('#gpw').value.trim();
+  if (!id || !pw) { $('#gerr').textContent = 'IDとパスワードを入れてください'; return; }
+  $('#gerr').textContent = 'たしかめています…';
+  const j = await fitLogin('staff', id, pw);
+  if (!j.ok) { $('#gerr').textContent = fitLoginErrorText(j, 'IDまたはパスワードが違います'); return; }
+  if (j.kind !== 'staff') { $('#gerr').textContent = 'fit アプリのスタッフのIDで開いてください'; return; }
+  try { localStorage.setItem('fit_staff_id', id); localStorage.setItem('fit_role', 'staff'); } catch(e){}
+  $('#gpw').value = ''; $('#gerr').textContent = '';
+  start();
+});
+start();
 </script>
 </body>
 </html>
