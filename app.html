@@ -2415,6 +2415,7 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
     <button class="back-btn" onclick="forceReloadLatest()">🔄 アプリを最新に更新</button>
   </div>
   <div class="student-content">
+    <div id="kn-student-card" style="display:none"></div>   <!-- ks221: 高卒生の欠席・遅刻・早退の連絡 -->
     <div class="point-hero">
       <div class="point-cols">
         <div class="point-col left">
@@ -7452,7 +7453,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261219ks220';   // ks220: 授業のプルダウン（【教科】授業名）は、🔍さがす一覧で教科ごとの見出しにまとめる
+const APP_VERSION = '20261219ks221';   // ks221: 高卒生の「欠席・遅刻・早退の連絡」（生徒・保護者・スタッフ代理）と、スタッフ「🔔 未登校のお知らせ（高卒）」（9:00 に未登校で連絡なし→保護者へのお知らせ。いまは試しで送らない・SQL kn1）
+// (ks220) const APP_VERSION = '20261219ks220';   // ks220: 授業のプルダウン（【教科】授業名）は、🔍さがす一覧で教科ごとの見出しにまとめる
 // (ks219) const APP_VERSION = '20261219ks219';   // ks219: 面談まわりのスタッフのプルダウン（面談の記録・面談の予約・カルテ）を「自分」が一番上・やめた人は出さない
 // (ks218) const APP_VERSION = '20261219ks218';   // ks218: 生徒のプルダウン（生徒画面プレビュー・面談の予約・チェック項目）を「学校 学年」の見出しでまとめる・面談の予約に退塾した子を出さない
 // (ks217) const APP_VERSION = '20261219ks217';   // ks217: 15件以上のプルダウンは、さわると🔍さがせる一覧で開く（見出しつき）。ks215・ks216 は確認MTの PR #95 が使う
@@ -12350,6 +12352,7 @@ function checkSchoolMenu() {
   checkEitangoAccess();
   // ks210: 朝テスト（高卒生だけ）
   checkAsatestAccess();
+  knStudentCard();   // ks221
 }
 
 // 配信対象テーブル(subject_app_targets)に基づき、この生徒にアプリカードを出すか判定
@@ -14294,6 +14297,271 @@ async function kpParentCard() {
   } catch (e) { /* 表がない・見せない設定 → 出さない */ }
 }
 // ===== /ks213 =====
+
+// ===== ks221：高卒生の「欠席・遅刻・早退の連絡」と「9:00 未登校のお知らせ」（SQL kn1） =====
+// 表 kosotsu_contacts（連絡）・kosotsu_notices（保護者へのお知らせ）・kosotsu_notice_settings（設定）。
+// 9:00 の判定は pg_cron（kn-morning）。いまは試し（mode=trial）：保護者には送らず、送るはずの文をスタッフ画面に出す。
+const KN_KIND = { absent: '欠席', late: '遅刻', early: '早退' };
+const KN_KIND_COLOR = { absent: '#C0412E', late: '#B06A10', early: '#2D5FA6' };
+let knForm = null;      // 連絡フォームの状態
+let knMg = null;        // スタッフ画面の状態
+// メモ：文字列を行ごとに数えると <div> が1つ多く見えるが、組み立てたあとの HTML は開きと閉じが合っている（ks221 で確認）
+function knMD(d) { return kpMD(d); }
+function knKindTag(k) { return '<span style="display:inline-block;font-size:11px;font-weight:800;border-radius:6px;padding:1px 7px;margin-right:6px;color:#fff;background:' + (KN_KIND_COLOR[k] || '#888') + '">' + (KN_KIND[k] || k) + '</span>'; }
+function knTimeLabel(c) {
+  if (!c.at_time) return '';
+  return c.kind === 'late' ? c.at_time + ' ごろ着く' : c.kind === 'early' ? c.at_time + ' ごろ帰る' : '';
+}
+function knTableMissing(e) { return /kosotsu_|kn_|does not exist|schema cache|404/i.test(String(e && e.message || e)); }
+async function knMyKosotsu() {
+  try { return (await fitRpc('kn_my_kosotsu', {})) || []; } catch (e) { return []; }
+}
+
+// ---------- 生徒・保護者：連絡のカード ----------
+function knContactRowsHtml(rows, canCancel) {
+  if (!rows.length) return '<div style="font-size:12px;color:var(--muted)">これからの連絡はありません</div>';
+  return rows.map(c => '<div style="border-top:1px dashed var(--border);padding:6px 0;display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+    '<b style="font-size:13px">' + knMD(c.contact_date) + '</b>' + knKindTag(c.kind) +
+    '<span style="font-size:12px">' + kpEsc(knTimeLabel(c)) + (c.reason ? '　' + kpEsc(c.reason) : '') + '</span>' +
+    (c.canceled_at ? '<span style="font-size:11px;color:var(--muted)">（取り消し）</span>'
+      : (c.seen_at ? '<span style="font-size:11px;color:#2F8F56;font-weight:700">✓ 塾が確認</span>' : '<span style="font-size:11px;color:var(--muted)">送りました</span>') +
+        (canCancel ? ' <button onclick="knCancel(\'' + c.id + '\')" style="margin-left:auto;border:1px solid var(--border);background:#fff;border-radius:7px;padding:3px 8px;font-size:11px;cursor:pointer;font-family:inherit">取り消す</button>' : '')) +
+    '</div>').join('');
+}
+async function knLoadFamilyRows(sid) {
+  return await sbGet('kosotsu_contacts', 'student_id=eq.' + sid + '&contact_date=gte.' + getTodayJST() + '&select=*&order=contact_date.asc,created_at.asc&limit=20') || [];
+}
+// 生徒ホーム（高卒生だけ）
+async function knStudentCard() {
+  const el = document.getElementById('kn-student-card');
+  if (!el) return;
+  el.style.display = 'none';
+  if (!currentStudent || currentStudent.school !== '高卒') return;
+  try {
+    const rows = await knLoadFamilyRows(currentStudent.id);
+    el.innerHTML = '<div style="background:#fff;border:1.5px solid var(--orange);border-radius:var(--radius);padding:13px 15px;margin:0 0 12px">' +
+      '<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><div style="flex:1;font-size:13px;font-weight:800">📮 欠席・遅刻・早退の連絡</div>' +
+      '<button onclick="knOpenForm(\'' + currentStudent.id + '\',\'student\')" style="' + KP_BTN_MAIN + ';padding:9px 14px;min-height:44px">連絡する</button></div>' +
+      knContactRowsHtml(rows, true) + '</div>';
+    el.style.display = 'block';
+  } catch (e) { /* 表がまだない（SQL kn1 の前）→ 出さない */ }
+}
+// 保護者ホーム（子どもが高卒生のときだけ）
+async function knParentCard() {
+  try {
+    const sid = (typeof parentActiveSid !== 'undefined') ? parentActiveSid : '';
+    const body = document.getElementById('parent-body');
+    const old = document.getElementById('kn-parent-card'); if (old) old.remove();
+    if (!sid || !body) return;
+    const ks = await knMyKosotsu();
+    if (ks.indexOf(sid) < 0) return;
+    const rows = await knLoadFamilyRows(sid);
+    const st = (typeof parentActiveStudent === 'function') ? parentActiveStudent() : null;
+    const d = document.createElement('div'); d.id = 'kn-parent-card';
+    d.innerHTML = '<div style="background:#FFFBF3;border:1.5px solid var(--orange);border-radius:var(--radius);padding:13px 15px;margin:0 0 12px">' +
+      '<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><div style="flex:1;font-size:13px;font-weight:800">📮 欠席・遅刻・早退の連絡' + (st ? '<div style="font-size:11px;color:var(--muted);font-weight:500">' + kpEsc(st.name || '') + 'さん</div>' : '') + '</div>' +
+      '<button onclick="knOpenForm(\'' + sid + '\',\'parent\')" style="' + KP_BTN_MAIN + ';padding:9px 14px;min-height:44px">連絡する</button></div>' +
+      '<div style="font-size:11px;color:var(--muted);margin-bottom:4px">始業（9:00）に間に合わないときは、先に連絡してください。連絡がないまま 9:00 をすぎると、塾からお知らせが届きます。</div>' +
+      knContactRowsHtml(rows, true) + '</div>';
+    body.insertBefore(d, body.firstChild);
+  } catch (e) { /* 表がない → 出さない */ }
+}
+async function knRefreshFamily() {
+  if (typeof currentParent !== 'undefined' && currentParent && document.getElementById('parent-body')) { await knParentCard(); return; }
+  await knStudentCard();
+}
+async function knCancel(id) {
+  if (!confirm('この連絡を取り消しますか？')) return;
+  try { await fitRpc('kn_contact_cancel', { p_id: id }); showToast('取り消しました', 'success'); }
+  catch (e) { showToast('取り消せませんでした', 'error'); }
+  await knRefreshFamily();
+}
+
+// ---------- 連絡のフォーム（生徒・保護者・スタッフ共通） ----------
+// who: 'student' | 'parent' | 'staff'
+function knOpenForm(sid, who, students) {
+  knForm = { sid: sid || '', who: who, kind: 'absent', date: getTodayJST(), time: '', reason: '', via: 'parent', students: students || [] };
+  knRenderForm();
+}
+function knRenderForm() {
+  const f = knForm; if (!f) return;
+  const kb = k => '<button onclick="knForm.kind=\'' + k + '\';knRenderForm()" style="flex:1;min-height:48px;border-radius:10px;font-size:15px;font-weight:800;cursor:pointer;font-family:inherit;' +
+    (f.kind === k ? 'border:2px solid ' + KN_KIND_COLOR[k] + ';background:' + KN_KIND_COLOR[k] + ';color:#fff' : 'border:2px solid var(--border);background:#fff;color:var(--text)') + '">' + KN_KIND[k] + '</button>';
+  let h = kpHead('📮 欠席・遅刻・早退の連絡', f.who === 'staff' ? '電話・LINE で来た連絡を、スタッフが代わりに入れます' : '');
+  h += '<div style="padding:14px">';
+  if (f.who === 'staff') {
+    h += '<div style="font-size:12px;font-weight:700;margin-bottom:4px">生徒</div><select id="kn-f-sid" onchange="knForm.sid=this.value" style="' + KP_INP + ';margin-bottom:10px"><option value="">えらんでください</option>' +
+      f.students.map(s => '<option value="' + s.id + '"' + (s.id === f.sid ? ' selected' : '') + '>' + kpEsc(s.name) + '</option>').join('') + '</select>' +
+      '<div style="font-size:12px;font-weight:700;margin-bottom:4px">だれからの連絡</div><div style="display:flex;gap:6px;margin-bottom:10px">' +
+      ['parent', 'student'].map(v => '<button onclick="knForm.via=\'' + v + '\';knRenderForm()" style="flex:1;min-height:40px;border-radius:9px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit;' +
+        (f.via === v ? 'border:2px solid var(--orange);background:#FFF3DC' : 'border:1.5px solid var(--border);background:#fff') + '">' + (v === 'parent' ? '保護者から' : '本人から') + '</button>').join('') + '</div>';
+  }
+  h += '<div style="display:flex;gap:8px;margin-bottom:12px">' + kb('absent') + kb('late') + kb('early') + '</div>';
+  h += '<div style="font-size:12px;font-weight:700;margin-bottom:4px">日にち</div><input type="date" id="kn-f-date" value="' + f.date + '" min="' + (f.who === 'staff' ? '' : getTodayJST()) + '" onchange="knForm.date=this.value" style="' + KP_INP + ';margin-bottom:10px;min-height:44px">';
+  if (f.kind !== 'absent') {
+    h += '<div style="font-size:12px;font-weight:700;margin-bottom:4px">' + (f.kind === 'late' ? '着く時刻（だいたいでOK）' : '帰る時刻') + '</div><input type="time" id="kn-f-time" value="' + kpEsc(f.time) + '" onchange="knForm.time=this.value" style="' + KP_INP + ';margin-bottom:10px;min-height:44px">';
+  }
+  h += '<div style="font-size:12px;font-weight:700;margin-bottom:4px">理由</div><textarea id="kn-f-reason" maxlength="300" rows="2" placeholder="例：発熱のため／電車が遅れています" oninput="knForm.reason=this.value" style="' + KP_INP + ';margin-bottom:14px">' + kpEsc(f.reason) + '</textarea>';
+  h += '<button onclick="knSubmit()" id="kn-f-go" style="' + KP_BTN_MAIN + ';width:100%;min-height:48px">連絡を送る</button></div>';
+  kpOverlay(h);
+}
+async function knSubmit() {
+  const f = knForm; if (!f) return;
+  if (!f.sid) { showToast('生徒をえらんでください', 'error'); return; }
+  if (!f.date) { showToast('日にちを入れてください', 'error'); return; }
+  const t = f.kind === 'absent' ? '' : (f.time || '');
+  const btn = document.getElementById('kn-f-go'); if (btn) btn.disabled = true;
+  try {
+    if (f.who === 'staff') {
+      const nm = currentStaff ? currentStaff.name : '';
+      await sbPost('kosotsu_contacts', { student_id: f.sid, contact_date: f.date, kind: f.kind, at_time: t || null, reason: (f.reason || '').trim() || null,
+        sender: f.via, sender_name: null, entered_by: nm, seen_at: new Date().toISOString(), seen_by: nm });
+    } else {
+      await fitRpc('kn_contact_add', { p_sid: f.sid, p_date: f.date, p_kind: f.kind, p_time: t, p_reason: (f.reason || '').trim() });
+    }
+    kpClose(); showToast('連絡を送りました', 'success');
+    if (f.who === 'staff') await knMgLoad(); else await knRefreshFamily();
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    showToast(knTableMissing(e) ? '連絡の表がまだありません（SQL kn1 が先です）' : '送れませんでした', 'error');
+  }
+}
+
+// ---------- スタッフ：🔔 未登校のお知らせ（高卒） ----------
+async function openKnManage() {
+  knMg = { date: getTodayJST(), tab: 'day' };
+  showLoading('読み込み中...');
+  try {
+    knMg.students = await sbGet('students', 'school=eq.高卒&is_active=not.is.false&roster_only=not.is.true&select=id,name,name_kana&order=name_kana.asc.nullslast,name') || [];
+    await knMgLoad(true);
+  } catch (e) { showToast(knTableMissing(e) ? 'お知らせの表がまだありません（SQL kn1 が先です）' : '読み込めませんでした', 'error'); }
+  hideLoading();
+}
+async function knMgLoad(noLoading) {
+  if (!knMg) return;
+  if (!noLoading) showLoading('読み込み中...');
+  try {
+    const d = knMg.date;
+    const [contacts, notices, ci, st] = await Promise.all([
+      sbGet('kosotsu_contacts', 'contact_date=eq.' + d + '&select=*&order=created_at.asc'),
+      sbGet('kosotsu_notices', 'notice_date=eq.' + d + '&select=*&order=created_at.asc'),
+      sbGet('checkins', 'checkin_date=eq.' + d + '&select=student_id,created_at'),
+      sbGet('kosotsu_notice_settings', 'key=eq.main&select=value')
+    ]);
+    knMg.contacts = contacts || []; knMg.notices = notices || []; knMg.settings = (st && st[0] && st[0].value) || {};
+    knMg.checkin = {};
+    const ids = new Set(knMg.students.map(s => s.id));
+    (ci || []).forEach(r => { if (ids.has(r.student_id) && !knMg.checkin[r.student_id]) knMg.checkin[r.student_id] = r.created_at; });
+    knMgRender();
+  } catch (e) { showToast(knTableMissing(e) ? 'お知らせの表がまだありません（SQL kn1 が先です）' : '読み込めませんでした', 'error'); }
+  if (!noLoading) hideLoading();
+}
+function knStu(id) { const s = (knMg.students || []).find(x => x.id === id); return s ? s.name : '（高卒生ではない生徒）'; }
+function knHM(ts) { if (!ts) return ''; const d = new Date(ts); return new Date(d.getTime() + 9 * 3600000).toISOString().slice(11, 16); }
+function knShiftDate(n) { const d = new Date(knMg.date + 'T00:00:00'); d.setDate(d.getDate() + n); knMg.date = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); knMgLoad(); }
+function knMgRender() {
+  const m = knMg; if (!m) return;
+  const st = m.settings || {};
+  const dl = st.deadline || '09:00';
+  const isAdmin = !!(currentStaff && (currentStaff.role === 'admin' || (typeof isManagerStaff === 'function' && isManagerStaff())));
+  let h = kpHead('🔔 未登校のお知らせ（高卒）', '始業 ' + dl + ' に登校がなく、連絡もない子の保護者にお知らせします');
+  h += '<div style="padding:12px 12px 4px;display:flex;gap:6px">' +
+    ['day', 'settings'].map(t => '<button onclick="knMg.tab=\'' + t + '\';knMgRender()" style="flex:1;min-height:40px;border-radius:9px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit;' +
+      (m.tab === t ? 'border:2px solid var(--orange);background:#FFF3DC' : 'border:1.5px solid var(--border);background:#fff') + '">' + (t === 'day' ? '📅 その日のようす' : '⚙ 設定') + '</button>').join('') + '</div>';
+  h += '<div style="padding:8px 12px 14px">';
+  h += '<div style="background:#FFF8E6;border:1px solid #F3D08A;border-radius:10px;padding:8px 10px;font-size:12px;margin-bottom:10px">🧪 <b>いまは試し中です。</b>保護者には送っていません。送るはずの文をここに出しています。' +
+    (st.enabled ? '' : '<br>9:00 の自動の判定は<b>止まっています</b>（⚙ 設定でオン）。下の「いま判定する」で試せます。') + '</div>';
+  if (m.tab === 'settings') { h += knSettingsHtml(st, isAdmin) + '</div>'; kpOverlay(h); return; }
+
+  // 日付
+  h += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px"><button onclick="knShiftDate(-1)" style="' + KP_BTN + '">◀</button>' +
+    '<div style="flex:1;text-align:center;font-weight:900;font-size:15px">' + knMD(m.date) + (m.date === getTodayJST() ? '　今日' : '') + '</div>' +
+    '<button onclick="knShiftDate(1)" style="' + KP_BTN + '">▶</button></div>';
+
+  // 数
+  const live = m.contacts.filter(c => !c.canceled_at);
+  const nNot = m.notices.filter(n => n.kind === 'not_arrived').length;
+  const nArr = Object.keys(m.checkin).length;
+  const box = (n, l, c) => '<div style="flex:1;background:#fff;border:1px solid #F0E6D6;border-radius:12px;padding:8px;text-align:center"><div style="font-size:20px;font-weight:900;color:' + c + '">' + n + '</div><div style="font-size:11px;color:var(--muted)">' + l + '</div></div>';
+  h += '<div style="display:flex;gap:6px;margin-bottom:10px">' + box(nArr + '/' + m.students.length, '登校', '#2F8F56') + box(live.length, '連絡あり', '#B06A10') + box(nNot, dl + ' 未登校で連絡なし', '#C0412E') + '</div>';
+
+  // 連絡
+  h += '<div style="' + KP_CARD + '"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><div style="flex:1;font-weight:800;font-size:13px">📮 連絡（' + live.length + '件）</div>' +
+    '<button onclick="knStaffAdd()" style="' + KP_BTN + '">＋ 代わりに入れる</button></div>';
+  if (!m.contacts.length) h += '<div style="font-size:12px;color:var(--muted)">この日の連絡はありません</div>';
+  m.contacts.forEach(c => {
+    const arr = m.checkin[c.student_id];
+    h += '<div style="border-top:1px dashed var(--border);padding:6px 0;font-size:13px;' + (c.canceled_at ? 'opacity:.5' : '') + '">' +
+      '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><b>' + kpEsc(knStu(c.student_id)) + '</b>' + knKindTag(c.kind) +
+      '<span style="font-size:12px">' + kpEsc(knTimeLabel(c)) + '</span>' +
+      (c.kind === 'late' ? (arr ? kpTag(knHM(arr) + ' 登校', 'ok') : kpTag('未到着', 'due')) : '') +
+      (c.canceled_at ? kpTag('取り消し', '') : '') + '</div>' +
+      '<div style="font-size:12px;color:var(--muted);margin-top:2px">' + (c.sender === 'parent' ? '保護者から' : c.sender === 'student' ? '本人から' : 'スタッフ') +
+      (c.reason ? '：' + kpEsc(c.reason) : '') + (c.entered_by ? '（' + kpEsc(c.entered_by) + 'が入力）' : '') + '　' + knHM(c.created_at) + '</div>' +
+      (!c.canceled_at && !c.seen_at ? '<button onclick="knSeen(\'' + c.id + '\')" style="' + KP_BTN + ';margin-top:4px">✓ 見ました</button>' : '') +
+      '</div>';
+  });
+  h += '</div>';
+
+  // お知らせ（送るはずの文）
+  h += '<div style="' + KP_CARD + '"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><div style="flex:1;font-weight:800;font-size:13px">🔔 保護者へのお知らせ（' + m.notices.length + '件）</div>' +
+    (m.date === getTodayJST() ? '<button onclick="knCheckNow()" style="' + KP_BTN + '">いま判定する</button>' : '') + '</div>';
+  if (!m.notices.length) h += '<div style="font-size:12px;color:var(--muted)">' + (m.date === getTodayJST() ? dl + ' をすぎると、ここに出ます' : 'この日のお知らせはありません') + '</div>';
+  m.notices.forEach(n => {
+    const late = n.kind === 'late_arrived';
+    h += '<div style="border-top:1px dashed var(--border);padding:6px 0">' +
+      '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><b style="font-size:13px">' + kpEsc(knStu(n.student_id)) + '</b>' +
+      kpTag(late ? '⏰ 遅れて登校' : '❗ ' + dl + ' に未登校', late ? 'ok' : 'due') +
+      kpTag(n.status === 'trial' ? '試し（送っていない）' : n.status === 'sent' ? '送った' + (n.channel ? '（' + n.channel + '）' : '') : n.status === 'failed' ? '送れなかった' : n.status === 'pending' ? '送る前' : '送らない', n.status === 'sent' ? 'ok' : '') +
+      '<span style="font-size:11px;color:var(--muted)">' + knHM(n.created_at) + '</span></div>' +
+      '<div style="font-size:12px;background:var(--surface2);border-radius:8px;padding:6px 8px;margin-top:4px;line-height:1.6">' + kpEsc(n.body) + '</div></div>';
+  });
+  h += '</div></div>';
+  kpOverlay(h);
+}
+async function knSeen(id) {
+  try { await sbPatch('kosotsu_contacts', 'id=eq.' + id, { seen_at: new Date().toISOString(), seen_by: currentStaff ? currentStaff.name : '' }); }
+  catch (e) { showToast('記録できませんでした', 'error'); }
+  await knMgLoad();
+}
+function knStaffAdd() { knOpenForm('', 'staff', knMg.students); knForm.date = knMg.date; knRenderForm(); }
+async function knCheckNow() {
+  if (!confirm('いま、未登校で連絡のない子を判定します（試しなので保護者には送りません）。よいですか？')) return;
+  try { const n = await fitRpc('kn_check_now', {}); showToast('判定しました（新しく ' + (n || 0) + '人）', 'success'); }
+  catch (e) { showToast(knTableMissing(e) ? 'SQL kn1 がまだです' : '判定できませんでした', 'error'); }
+  await knMgLoad();
+}
+function knSettingsHtml(st, isAdmin) {
+  const dis = isAdmin ? '' : ' disabled';
+  const off = st.off_weekdays || [5];
+  const tests = st.test_sids || [];
+  let h = '<div style="' + KP_CARD + '">';
+  if (!isAdmin) h += '<div style="font-size:12px;color:var(--muted);margin-bottom:8px">設定を変えられるのは教室長だけです</div>';
+  h += '<label style="display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;margin-bottom:10px"><input type="checkbox" id="kn-s-en"' + (st.enabled ? ' checked' : '') + dis + ' style="width:20px;height:20px"> 毎朝の自動の判定を動かす</label>';
+  h += '<div style="font-size:12px;font-weight:700;margin-bottom:4px">始業（この時刻までに登校がなければお知らせ）</div><input type="time" id="kn-s-dl" value="' + kpEsc(st.deadline || '09:00') + '"' + dis + ' style="' + KP_INP + ';margin-bottom:10px;max-width:160px">';
+  h += '<div style="font-size:12px;font-weight:700;margin-bottom:4px">判定しない曜日</div><div style="display:flex;gap:4px;margin-bottom:10px;flex-wrap:wrap">' +
+    '日月火水木金土'.split('').map((w, i) => '<label style="font-size:13px;border:1.5px solid var(--border);border-radius:8px;padding:4px 8px"><input type="checkbox" class="kn-s-wd" value="' + i + '"' + (off.indexOf(i) >= 0 ? ' checked' : '') + dis + '> ' + w + '</label>').join('') + '</div>';
+  h += '<div style="font-size:12px;font-weight:700;margin-bottom:4px">判定しない日（模試・休みの日。1行に1日 YYYY-MM-DD）</div><textarea id="kn-s-off" rows="3"' + dis + ' style="' + KP_INP + ';margin-bottom:10px">' + kpEsc((st.off_dates || []).join('\n')) + '</textarea>';
+  h += '<div style="font-size:12px;font-weight:700;margin-bottom:4px">試しの相手（えらばなければ高卒生全員）</div><div style="max-height:180px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px;margin-bottom:10px;display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:2px">' +
+    (knMg.students || []).map(s => '<label style="font-size:12px"><input type="checkbox" class="kn-s-t" value="' + s.id + '"' + (tests.indexOf(s.id) >= 0 ? ' checked' : '') + dis + '> ' + kpEsc(s.name) + '</label>').join('') + '</div>';
+  h += '<div style="font-size:12px;color:var(--muted);line-height:1.6;margin-bottom:10px">保護者に送る（LINE、LINE がない人はメール）は、送るしくみができてからオンにします。それまでは「試し」で、送るはずの文がこの画面に出るだけです。</div>';
+  if (isAdmin) h += '<button onclick="knSaveSettings()" style="' + KP_BTN_MAIN + ';width:100%">保存する</button>';
+  return h + '</div>';
+}
+async function knSaveSettings() {
+  const st = Object.assign({}, knMg.settings || {});
+  st.enabled = !!(document.getElementById('kn-s-en') || {}).checked;
+  st.deadline = ((document.getElementById('kn-s-dl') || {}).value || '09:00').slice(0, 5);
+  st.off_weekdays = Array.from(document.querySelectorAll('.kn-s-wd')).filter(x => x.checked).map(x => +x.value);
+  st.off_dates = ((document.getElementById('kn-s-off') || {}).value || '').split(/\s+/).map(x => x.trim()).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x));
+  st.test_sids = Array.from(document.querySelectorAll('.kn-s-t')).filter(x => x.checked).map(x => x.value);
+  st.mode = 'trial';
+  try {
+    await sbPatch('kosotsu_notice_settings', 'key=eq.main', { value: st, updated_at: new Date().toISOString(), updated_by: currentStaff ? currentStaff.staff_id : null });
+    showToast('保存しました', 'success'); knMg.settings = st; knMgRender();
+  } catch (e) { showToast('保存できませんでした', 'error'); }
+}
+// ===== /ks221 =====
 
 
 function initStudentScreen() {
@@ -26022,6 +26290,7 @@ var FEATURE_CATALOG = [
   { key:'requests',      icon:'📋', label:'依頼の記録',   action:function(){ openFitRequests(); } },   // 20261122ks104
   { key:'biztrip',       icon:'✈️', label:'出張申請',     action:function(){ openBizTrips(); } },   // 20261205ks158
   { key:'kplan',         icon:'📋', label:'学習計画（高卒）', action:function(){ openKplanManage(); }, visible:function(){ return true; } },   // ks212: 報告のチェック・担任の割り当て・見せる範囲（スタッフ全員。変えられるのは責任者）
+  { key:'knotice',       icon:'🔔', label:'未登校のお知らせ（高卒）', action:function(){ openKnManage(); }, visible:function(){ return true; } },   // ks221: 9:00 未登校・連絡なし → 保護者へのお知らせ（いまは試し）・欠席遅刻早退の連絡
   { key:'mtlog',         icon:'📋', label:'確認MT',       action:function(){ openMtLog(); },
     visible:function(){ return (typeof mtCanSee === 'function') && mtCanSee(); } },   // 20261212ks175: 日次ミーティング（見せない人には出さない）
   { key:'raijuku',       icon:'🚪', label:'来塾・あと追い', action:function(){ openRaijuku(); } },   // 20261122ks110
@@ -68023,6 +68292,7 @@ async function initParentScreen() {
     renderParentTabs();
     await loadParentDashboard();
     kpParentCard();   // ks213: 学習計画（見せる設定のときだけ）
+    knParentCard();   // ks221: 高卒生の欠席・遅刻・早退の連絡
   } catch (e) {
     if (body) body.innerHTML = '<div class="card-box" style="font-size:12px;color:var(--red);text-align:center">読み込めませんでした（' + escapeHtml(e.message || '') + '）</div>';
   }
@@ -68050,6 +68320,7 @@ async function switchParentChild(sid) {
   renderParentTabs();
   await loadParentDashboard();
   kpParentCard();   // ks213
+  knParentCard();   // ks221
 }
 
 function parentActiveStudent() {
