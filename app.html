@@ -1189,7 +1189,7 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
     <input class="form-input-sm" type="text" id="enroll-search" placeholder="🔍 名前で検索" oninput="renderEnrollList()" style="margin-bottom:8px">
     <div id="enroll-school-filter" class="filter-bar" style="margin-bottom:8px"></div>
     <div id="enroll-grade-filter" class="filter-bar" style="margin-bottom:8px"></div>
-    <div style="font-size:11px;color:var(--muted);margin-bottom:8px">タップで受講登録/解除。✓が現在の受講生です。</div>
+    <div id="enroll-hint" style="font-size:11px;color:var(--muted);margin-bottom:8px;line-height:1.5">タップで受講登録/解除。✓が現在の受講生です。</div>
     <div id="enroll-list" style="display:flex;flex-direction:column;gap:5px;max-height:46vh;overflow-y:auto"></div>
   </div>
 </div>
@@ -7468,7 +7468,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261221ks236';   // ks236: 生徒の詳細「＋ 受講授業を追加」に ⛄ 冬期講習 のトグル（今年度の冬期講習の講座だけ出す・開始の回なしで登録・請求書にもそのまま入る）。通常のほうには冬期講習を出さない
+const APP_VERSION = '20261221ks237';   // ks237: 講習の授業の「👥 受講生」で講師がタップして登録すると ⏳ 申込書まだ（日付なし）。事務（受講一括を使える人）なら申込書あり。✓申込書あり／⏳申込書まだ を表示・学年1つの講座はその学年から。申込書ありの子を外すときはたしかめる。ほかの人がさきに登録していたら読み直す。🧾 請求書に「⏳ 申込書まだ（講師が登録）」のしぼりこみ
+// (ks236) const APP_VERSION = '20261221ks236';   // ks236: 生徒の詳細「＋ 受講授業を追加」に ⛄ 冬期講習 のトグル（今年度の冬期講習の講座だけ出す・開始の回なしで登録・請求書にもそのまま入る）。通常のほうには冬期講習を出さない
 // (ks235) const APP_VERSION = '20261221ks235';   // ks235（作ったときは ks233）: 高卒部の機能は別ページ kosotsu.html に分ける（ログイン・データは共通）。スタッフメニュー「📈 模試の成績（高卒）」→ kosotsu.html#moshi（成績表を AI で読む・確かめて保存・全員の一覧・まとめ・詳細・成績報告書）／生徒のじぶんタブ「📈 わたしの成績（模試）」→ kosotsu.html#mine。SQL ms1・関数 ms-read が先
 // (ks234) const APP_VERSION = '20261221ks234';   // ks234（模試成績の PR #113 が ks233 を使うので番号を1つ上げた）: 🧾 請求書（冬期講習2026）をパンフレットに合わせた。講座はその学年のものだけ（中学部の講座は出さない）。料金は高1・2＝1講座10,000／2講座18,000／3講座25,000／4講座から+5,000、受験生＝4回14,000〜12回36,000（こえると2回ごと+3,000）。キャンペーンは「冬のダブル受講（1講座分無料・自動計算）」と「その他（金額を入れる）」
 // (ks232) const APP_VERSION = '20261221ks232';   // ks232: 申込書から登録で、名前を打たなくても その学年の子が学校ごとに並び、押すだけで選べる（✓ は登録ずみ）。変換中（ひらがなのまま）でも候補が出るように
@@ -34325,6 +34326,8 @@ function toggleCmArchive() {
 let enrollModalClassId = null;
 let enrollCurrentSet = new Set();   // 現在この授業を受講している student_id
 let enrollIdMap = {};               // student_id -> enrollment_id（解除用）
+let enrollProvSet = new Set();      // ks237: 講習で ⏳ 申込書まだ（講師が登録）の student_id
+let enrollModalSeason = false;      // ks237: 講習（冬期・夏期・春期など）の授業か
 let enrollSchoolFilter = '全員';
 let enrollGradeFilter = '全学年';
 
@@ -34335,6 +34338,9 @@ async function openEnrollStudents(classId) {
   document.getElementById('enroll-search').value = '';
   enrollSchoolFilter = (cm && cm.category === 'kosotsu') ? '高卒' : '全員';   // 20261021ks8: 高卒生の授業は浪人生から並べる
   enrollGradeFilter = '全学年';
+  // ks237: 講習の授業は、講師が登録すると ⏳ 申込書まだ。事務が 🧾 請求書で申込書ありにする（同じ受講の行なので二重にならない）
+  enrollModalSeason = !!(cm && ['winter', 'summer', 'spring', 'other'].includes(cm.category));
+  if (enrollModalSeason && cm.grade_level && String(cm.grade_level).split(',').filter(Boolean).length === 1) enrollGradeFilter = String(cm.grade_level).replace(/[^0-9]/g, '') + '年';
   document.getElementById('enroll-modal').style.display = 'flex';
   document.getElementById('enroll-list').innerHTML = '<div style="font-size:12px;color:var(--muted);text-align:center;padding:10px">読み込み中...</div>';
   // 生徒一覧
@@ -34342,11 +34348,18 @@ async function openEnrollStudents(classId) {
     try { staffStudents = await sbGet('students', 'select=*&order=school,grade,name') || []; } catch(e) {}
   }
   // 現在の受講生
-  enrollCurrentSet = new Set(); enrollIdMap = {};
+  enrollCurrentSet = new Set(); enrollIdMap = {}; enrollProvSet = new Set();
   try {
-    const rows = await sbGetActiveEnrollments('class_master_id=eq.' + classId + '&select=id,student_id');
-    rows.forEach(r => { enrollCurrentSet.add(r.student_id); enrollIdMap[r.student_id] = r.id; });
+    let rows;
+    try { rows = await sbGetActiveEnrollments('class_master_id=eq.' + classId + '&select=id,student_id,is_provisional'); }
+    catch (e0) { rows = await sbGetActiveEnrollments('class_master_id=eq.' + classId + '&select=id,student_id'); }
+    rows.forEach(r => { enrollCurrentSet.add(r.student_id); enrollIdMap[r.student_id] = r.id; if (r.is_provisional) enrollProvSet.add(r.student_id); });
   } catch(e) {}
+  const hint = document.getElementById('enroll-hint');
+  if (hint) hint.innerHTML = enrollModalSeason
+    ? (canUseBasicEdit() ? '講習の授業です。タップで登録すると<b>申込書あり</b>になり、🧾 請求書（事務）に入ります。⏳＝講師が登録して申込書がまだの子。'
+                         : '講習の授業です。タップで登録すると <b>⏳ 申込書まだ</b> で入ります。申込書が届いたら事務が 🧾 請求書で確定するので、二重に入れる必要はありません。✓＝申込書あり（事務で確定ずみ）')
+    : 'タップで受講登録/解除。✓が現在の受講生です。';
   renderEnrollSchoolFilter();
   renderEnrollGradeFilter();
   renderEnrollList();
@@ -36972,6 +36985,7 @@ function ivRender() {
   const q = (ivs.q || '').trim();
   let list0 = inGrade;
   if (ivs.filter === 'unpaid') list0 = inGrade.filter(r => !(ivs.adj[r.stu.id] || {}).paid_on);
+  else if (ivs.filter === 'prov') list0 = inGrade.filter(r => r.items.some(it => it.prov));   // ks237: 講師が登録して申込書まだの子
   else if (ivs.filter) list0 = inGrade.filter(r => { const dd = ivStudentData(r); return !dd.skip && ivStatus(dd).st === ivs.filter; });
   const list = q ? list0.filter(r => (r.stu.name || '').indexOf(q) >= 0 || (r.stu.name_kana || '').indexOf(q) >= 0 || (r.stu.school || '').indexOf(q) >= 0) : list0;
   const datas = inGrade.map(ivStudentData);
@@ -36988,7 +37002,7 @@ function ivRender() {
     (ivs.filter === k ? 'border:1.5px solid ' + col + ';background:' + col + ';color:#fff' : 'border:1px solid ' + col + ';background:#fff;color:' + col) + '">' + label + ' ' + n + '</button>';
   h += '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px">' +
     fb('', 'ぜんぶ', out.length, '#555') + fb('none', '未チェック', cnt.none, '#8A8A8A') + fb('c1', '1回目済み', cnt.c1, '#2F6FB0') +
-    fb('c2', 'ダブルチェック済み', cnt.c2, '#2F8F56') + fb('changed', '⚠ 変わった', cnt.changed, '#B84A4A') + fb('unpaid', '未入金', unpaid, '#8F5F12') + '</div>';
+    fb('c2', 'ダブルチェック済み', cnt.c2, '#2F8F56') + fb('changed', '⚠ 変わった', cnt.changed, '#B84A4A') + fb('unpaid', '未入金', unpaid, '#8F5F12') + fb('prov', '⏳ 申込書まだ（講師が登録）', inGrade.filter(r => r.items.some(it => it.prov)).length, '#A6741A') + '</div>';
   h += '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">' +
     (inGrade.length ? '<input type="text" class="form-input" placeholder="名前・学校でさがす" value="' + escapeHtml(ivs.q) + '" oninput="if(!event.isComposing){ivs.q=this.value;ivRender();}" oncompositionend="ivs.q=this.value;ivRender();" id="iv-q" style="flex:1;min-width:140px;font-size:13px;padding:7px 8px">' : '') +
     (out.length ? '<button onclick="ivDownload(false)" style="' + btn + 'border:none;background:#1A7340;color:#fff">📥 請求書エクセル（ダブルチェック済み ' + cnt.c2 + '名）</button>' : '') +
@@ -37801,7 +37815,7 @@ function renderEnrollList() {
       'style="display:flex;align-items:center;justify-content:space-between;padding:8px 11px;border:1.5px solid ' + (on ? 'var(--orange)' : 'var(--border)') + ';' +
       'background:' + (on ? 'var(--orange-l)' : 'var(--surface)') + ';border-radius:8px;cursor:pointer;font-family:\'Noto Sans JP\',sans-serif;text-align:left">' +
       '<span style="font-size:13px;color:var(--text)">' + escapeHtml(s.name) + '<span style="font-size:10px;color:var(--muted);margin-left:6px">' + escapeHtml(sub) + '</span></span>' +
-      '<span style="font-size:14px;font-weight:700;color:' + (on ? 'var(--orange-d)' : 'var(--muted)') + '">' + (on ? '✓ 受講中' : '＋') + '</span></button>';
+      '<span style="font-size:14px;font-weight:700;color:' + (on ? 'var(--orange-d)' : 'var(--muted)') + '">' + (on ? (enrollModalSeason ? (enrollProvSet.has(s.id) ? '⏳ 申込書まだ' : '✓ 申込書あり') : '✓ 受講中') : '＋') + '</span></button>';
   }).join('');
 }
 
@@ -37811,16 +37825,27 @@ async function toggleEnroll(studentId) {
   const on = enrollCurrentSet.has(studentId);
   try {
     if (on) {
+      // ks237: 事務が申込書ありで確定した講習の受講は、外す前にたしかめる（請求書からも外れるため）
+      if (enrollModalSeason && !enrollProvSet.has(studentId) && !confirm('この子は申込書ありで登録ずみです（請求書に入っています）。外しますか？')) return;
       // 解除（論理化：ended_on=今日。物理削除しない）
       await endEnrollment(enrollModalClassId, studentId);
-      enrollCurrentSet.delete(studentId);
+      enrollCurrentSet.delete(studentId); enrollProvSet.delete(studentId);
+    } else if (enrollModalSeason) {
+      // ks237: 講習は日付なし。講師が入れたら ⏳ 申込書まだ／事務（受講一括を使える人）なら申込書あり
+      const prov = !canUseBasicEdit();
+      await startEnrollment(enrollModalClassId, studentId, null, { noStartDate: true, provisional: prov });
+      enrollCurrentSet.add(studentId); if (prov) enrollProvSet.add(studentId); else enrollProvSet.delete(studentId);
     } else {
       // 登録（継続中に復活 or 新規 INSERT）
       await startEnrollment(enrollModalClassId, studentId);
       enrollCurrentSet.add(studentId);
     }
     renderEnrollList();
-  } catch(e) { showToast('エラー: ' + e.message, 'error'); }
+  } catch(e) {
+    // ks237: ほかの人（事務・講師）がさきに登録していたら、エラーにせず一覧を読み直す
+    if (/duplicate|unique/i.test(String(e && e.message))) { showToast('もう登録されています（ほかの人が登録ずみ）', 'info'); openEnrollStudents(enrollModalClassId); return; }
+    showToast('エラー: ' + e.message, 'error');
+  }
 }
 
 async function createClassMaster() {
