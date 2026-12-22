@@ -30,7 +30,8 @@ body{margin:0;font-family:"Noto Sans JP",-apple-system,"Hiragino Kaku Gothic Pro
 <div id="gate" class="gate" style="display:none"></div>
 
 <script>
-const KOSOTSU_VERSION = '20261222ko5';   // ko5: 🔑 ログインを配る（高卒生・保護者をまとめて発行・カード印刷）・生徒ホームの登校カードと「🏠 帰る」・登校と帰りの一覧（SQL なし）
+const KOSOTSU_VERSION = '20261222ko6';   // ko6: 📊 朝テストの記録（生徒：自分の記録・種類ごとの推移・1回ずつ／スタッフ：全員の一覧→1人の記録・コピー）・🪑 自習室の席はやめた（SQL なし）
+// (ko5) const KOSOTSU_VERSION = '20261222ko5';   // ko5: 🔑 ログインを配る（高卒生・保護者をまとめて発行・カード印刷）・生徒ホームの登校カードと「🏠 帰る」・登校と帰りの一覧（SQL なし）
 // (ko4) const KOSOTSU_VERSION = '20261222ko4';   // ko4: ☀ 朝テストとつなぐ（ホーム・時間割に今日の配信と点）・🎯 共テ自己採点（表 kosotsu_selfscores＝SQL ko4）・📋 浪人生出席の文（未登校のお知らせの画面）
 // (ko3) const KOSOTSU_VERSION = '20261222ko3';   // ko3: 🗓 時間割（今日の流れ・2週間・月／(卒)授業＋毎日の流れ・休館・金曜休み）・📣 お知らせ（スタッフが出す・生徒は ✓ 確認しました・まだの人。表 kosotsu_news・kosotsu_news_reads＝SQL kw1）
 // (ko2) const KOSOTSU_VERSION = '20261221ko2';   // ko2: 🎓 高卒部ホーム（スタッフ：登校・欠席連絡／朝テスト／学習計画のチェック／模試の成績／面談カルテ、生徒：朝テスト／学習計画／わたしの成績／連絡）・app.html から 学習計画（ks212）・生徒情報シート（ks213）・欠席連絡と未登校（ks221）を持ってきた
@@ -3104,6 +3105,141 @@ async function klPrint() {
   w.document.close();
 }
 // ===== /ko5 =====
+// ===== ko6: 📊 朝テストの記録（生徒：自分の記録と推移／スタッフ：全員の一覧 → 1人の記録） =====
+// asa_deliveries（is_trial=false）と asa_results から作る。受けていない回も「受けていない」として残す（受ける時間が終わった回だけ）。
+let krS = null;
+function krKey(d) { return d.subject === 'calc' ? 'calc' : d.set_id ? 'set:' + d.set_id : 'eitango'; }
+function krKindName(k) { return k === 'calc' ? '計算テスト' : k === 'eitango' ? 'fit単語テスト' : (kaS.sets[k.slice(4)] || '問題セット'); }
+function krPct(r) { return r && r.total ? Math.round(r.score / r.total * 100) : null; }
+function krRange(p) {
+  const t = getTodayJST(), y = +t.slice(0, 4), m = +t.slice(5, 7);
+  const ym = (yy, mm) => { while (mm < 1) { mm += 12; yy--; } return yy + '-' + String(mm).padStart(2, '0'); };
+  if (p === 'month') return [ym(y, m) + '-01', t];
+  if (p === 'prev') { const s = ym(y, m - 1); const e = new Date(Date.UTC(+s.slice(0, 4), +s.slice(5, 7), 0)).toISOString().slice(0, 10); return [s + '-01', e]; }
+  if (p === '3m') return [ym(y, m - 2) + '-01', t];
+  return [(m >= 4 ? y : y - 1) + '-04-01', t];
+}
+function krEnded(d) { const t = getTodayJST(); if (d.test_date < t) return true; if (d.test_date > t) return false; return kcJstMin(new Date()) >= (+String(d.end_time || '10:00').slice(0, 2)) * 60 + (+String(d.end_time || '10:00').slice(3, 5)); }
+async function openKrRecord(sid, period) {
+  if (!currentStaff && !currentStudent) return;
+  krS = { sid: currentStudent ? currentStudent.id : (sid || ''), period: period || (krS && krS.period) || 'month', ds: [], rs: [], stu: krS && krS.stu || [] };
+  showLoading('読み込み中...');
+  try { await krLoad(); } catch (e) { hideLoading(); showToast('読み込めませんでした', 'error'); return; }
+  hideLoading();
+  krRender();
+}
+async function krLoad() {
+  const [from, to] = krRange(krS.period);
+  krS.from = from; krS.to = to;
+  krS.ds = (await sbGet('asa_deliveries', 'test_date=gte.' + from + '&test_date=lte.' + to + '&is_trial=eq.false&select=id,test_date,start_time,end_time,subject,range_lo,range_hi,set_id,mode,num_q,q_type,calc_answer&order=test_date.asc,start_time.asc') || []);
+  const sids = [...new Set(krS.ds.map(d => d.set_id).filter(x => x && !kaS.sets[x]))];
+  if (sids.length) { try { (await sbGet('asa_sets', 'id=in.(' + sids.join(',') + ')&select=id,name') || []).forEach(s => { kaS.sets[s.id] = s.name; }); } catch (e) {} }
+  if (currentStaff && !krS.stu.length) krS.stu = await sbGet('students', 'school=eq.高卒&is_active=not.is.false&roster_only=not.is.true&select=id,name,name_kana&order=name_kana.asc.nullslast,name') || [];
+  krS.rs = [];
+  const ids = krS.ds.map(d => d.id);
+  for (let i = 0; i < ids.length; i += 80) {
+    const q = 'delivery_id=in.(' + ids.slice(i, i + 80).join(',') + ')' + (currentStudent ? '&student_id=eq.' + currentStudent.id : '&student_id=not.is.null') + '&select=delivery_id,student_id,score,total,passed,finished_at';
+    let part; try { part = await sbGet('asa_results', q + ',paper_check'); } catch (e) { part = await sbGet('asa_results', q); }
+    krS.rs.push(...(part || []));
+  }
+}
+// 1人分のまとめ
+function krSum(sid) {
+  const done = krS.ds.filter(krEnded);
+  const mine = {}; krS.rs.forEach(r => { if (r.student_id === sid && r.finished_at) mine[r.delivery_id] = r; });
+  const got = done.filter(d => mine[d.id]);
+  const pcts = got.map(d => krPct(mine[d.id])).filter(x => x != null);
+  const kinds = {};
+  done.forEach(d => { const k = krKey(d); kinds[k] = kinds[k] || { n: 0, got: 0, pcts: [], pts: [] }; kinds[k].n++; const r = mine[d.id]; if (r) { kinds[k].got++; const p = krPct(r); if (p != null) { kinds[k].pcts.push(p); kinds[k].pts.push({ d: d.test_date, p: p, ng: r.passed === false }); } } });
+  return { done: done, mine: mine, got: got.length, n: done.length, avg: pcts.length ? Math.round(pcts.reduce((a, b) => a + b, 0) / pcts.length) : null, ng: got.filter(d => mine[d.id].passed === false).length, kinds: kinds };
+}
+function krChart(pts) {
+  if (!pts.length) return '<div style="font-size:11px;color:var(--muted)">まだ点がありません</div>';
+  const W = 300, H = 80, n = pts.length, x = i => n === 1 ? W / 2 : 8 + i * (W - 16) / (n - 1), y = p => 6 + (100 - p) * (H - 12) / 100;
+  let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:86px;display:block">';
+  [100, 50].forEach(v => { s += '<line x1="0" x2="' + W + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="#EFE7DA" stroke-dasharray="3 3"/><text x="2" y="' + (y(v) - 2) + '" font-size="8" fill="#A89A86">' + v + '%</text>'; });
+  s += '<polyline fill="none" stroke="#E8892B" stroke-width="2" points="' + pts.map((p, i) => x(i) + ',' + y(p.p)).join(' ') + '"/>';
+  pts.forEach((p, i) => { s += '<circle cx="' + x(i) + '" cy="' + y(p.p) + '" r="3.2" fill="' + (p.ng ? '#C0412E' : '#E8892B') + '"><title>' + kpMD(p.d) + ' ' + p.p + '%</title></circle>'; });
+  return s + '</svg><div style="display:flex;justify-content:space-between;font-size:10px;color:var(--muted)"><span>' + kpMD(pts[0].d) + '</span><span>' + kpMD(pts[n - 1].d) + '</span></div>';
+}
+function krPeriodBtns() {
+  return '<div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap">' + [['month', '今月'], ['prev', '先月'], ['3m', '3か月'], ['year', '4月から']].map(t =>
+    '<button onclick="openKrRecord(krS.sid,\'' + t[0] + '\')" style="flex:1;min-height:40px;border-radius:9px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit;' +
+    (krS.period === t[0] ? 'border:2px solid var(--orange);background:#FFF3DC' : 'border:1.5px solid var(--border);background:#fff') + '">' + t[1] + '</button>').join('') + '</div>';
+}
+function krBox(v, l, c) { return '<div style="flex:1;min-width:90px;background:#fff;border:1px solid #F0E6D6;border-radius:12px;padding:8px;text-align:center"><div style="font-size:22px;font-weight:900;color:' + (c || 'var(--text)') + '">' + v + '</div><div style="font-size:11px;color:var(--muted)">' + l + '</div></div>'; }
+function krRender() {
+  if (!krS) return;
+  if (currentStaff && !krS.sid) return krRenderAll();
+  const sid = krS.sid, sum = krSum(sid);
+  const name = currentStudent ? currentStudent.name : ((krS.stu.find(s => s.id === sid) || {}).name || '');
+  let h = kpHead('📊 朝テストの記録' + (currentStaff ? '：' + kpEsc(name) : ''), kpMD(krS.from) + ' 〜 ' + kpMD(krS.to) + '・受ける時間が終わった回だけ数えます');
+  h += '<div style="padding:12px">';
+  if (currentStaff) h += '<button onclick="krS.sid=\'\';krRender()" style="' + KP_BTN + ';margin-bottom:10px">◀ 全員の一覧</button>';
+  h += krPeriodBtns();
+  h += '<div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap">' + krBox(sum.got + '<span style="font-size:13px;color:var(--muted)">/' + sum.n + '</span>', '受けた回数', '#2F8F56') +
+    krBox(sum.avg == null ? '—' : sum.avg + '<span style="font-size:13px">%</span>', '平均（正答率）', '#B06A10') + krBox(sum.ng, '再テストの点', sum.ng ? '#C0412E' : '') + krBox(sum.n - sum.got, '受けていない', sum.n - sum.got ? '#C0412E' : '') + '</div>';
+  const ks = Object.keys(sum.kinds);
+  if (!ks.length) h += '<div style="' + KP_CARD + ';font-size:13px;color:var(--muted)">この期間の朝テストはまだありません。</div>';
+  h += '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px">';
+  ks.forEach(k => {
+    const x = sum.kinds[k], avg = x.pcts.length ? Math.round(x.pcts.reduce((a, b) => a + b, 0) / x.pcts.length) : null;
+    h += '<div style="' + KP_CARD + ';margin:0"><div style="display:flex;align-items:baseline;gap:6px;margin-bottom:4px"><b style="flex:1;font-size:14px">' + kpEsc(krKindName(k)) + '</b>' +
+      '<span style="font-size:12px;color:var(--muted)">' + x.got + '/' + x.n + '回</span><span style="font-size:15px;font-weight:900;color:#B06A10">' + (avg == null ? '—' : avg + '%') + '</span></div>' +
+      krChart(x.pts) + (x.pcts.length ? '<div style="font-size:11px;color:var(--muted);margin-top:2px">最高 ' + Math.max(...x.pcts) + '%・最低 ' + Math.min(...x.pcts) + '%・赤い点は再テストの点</div>' : '') + '</div>';
+  });
+  h += '</div>';
+  // 1回ずつ
+  const list = sum.done.slice().reverse();
+  if (list.length) {
+    h += '<div style="' + KP_CARD + ';margin-top:10px"><div style="font-weight:800;font-size:13px;margin-bottom:4px">1回ずつの記録（新しい順）</div>';
+    list.forEach(d => {
+      const r = sum.mine[d.id], p = krPct(r);
+      h += '<div style="display:flex;align-items:center;gap:8px;border-top:1px dashed var(--border);padding:6px 0;font-size:13px;flex-wrap:wrap">' +
+        '<b style="width:96px;white-space:nowrap">' + kpMD(d.test_date) + '</b><span style="flex:1;min-width:140px">' + kpEsc(kaTitle(d)) + (d.mode === 'paper' ? ' <span style="font-size:11px;color:#5B4BB5">✏ 紙</span>' : '') + '</span>' +
+        (r ? '<b>' + r.score + '/' + r.total + '</b><span style="font-size:12px;color:var(--muted);width:40px;text-align:right">' + p + '%</span>' + (r.passed === false ? kpTag('再テスト', 'due') : r.passed ? kpTag('合格', 'ok') : '') +
+          (r.paper_check === 'ok' ? kpTag('裏紙 ✓', 'ok') : r.paper_check === 'ng' ? kpTag('裏紙 ⚠', 'due') : '') : kpTag('受けていない', 'due')) + '</div>';
+    });
+    h += '</div>';
+  }
+  if (currentStudent) h += '<a href="asatest.html" style="' + KP_BTN_MAIN + ';display:block;text-align:center;text-decoration:none;margin-top:6px">☀ 朝テスト・練習をひらく</a>';
+  h += '</div>';
+  kpOverlay(h);
+}
+function krRenderAll() {
+  const done = krS.ds.filter(krEnded);
+  const ks = [...new Set(done.map(krKey))];
+  const rows = krS.stu.map(s => ({ s: s, sum: krSum(s.id) }));
+  const nAll = done.length;
+  let h = kpHead('📊 朝テストの記録（全員）', kpMD(krS.from) + ' 〜 ' + kpMD(krS.to) + '・名前を押すと1人の記録と推移');
+  h += '<div style="padding:12px">' + krPeriodBtns();
+  const tot = rows.reduce((a, x) => a + x.sum.got, 0), pcts = rows.map(x => x.sum.avg).filter(v => v != null);
+  h += '<div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap">' + krBox(nAll, 'この期間の朝テスト（回）') +
+    krBox(nAll && rows.length ? Math.round(tot / (nAll * rows.length) * 100) + '<span style="font-size:13px">%</span>' : '—', '受けた割合', '#2F8F56') +
+    krBox(pcts.length ? Math.round(pcts.reduce((a, b) => a + b, 0) / pcts.length) + '<span style="font-size:13px">%</span>' : '—', '平均（正答率）', '#B06A10') + '</div>';
+  h += '<div style="' + KP_CARD + ';padding:0;overflow:auto"><table style="border-collapse:collapse;width:100%;font-size:12px;white-space:nowrap">' +
+    '<tr style="background:#FFF6E8"><th style="text-align:left;padding:7px 8px;position:sticky;left:0;background:#FFF6E8">名前（' + rows.length + '人）</th><th style="padding:7px 6px">受けた</th><th style="padding:7px 6px">平均</th><th style="padding:7px 6px">再テスト</th>' +
+    ks.map(k => '<th style="padding:7px 6px">' + kpEsc(krKindName(k)) + '</th>').join('') + '<th style="padding:7px 6px;text-align:left">最近10回</th></tr>';
+  rows.forEach(x => {
+    const sm = x.sum, miss = sm.n - sm.got;
+    const recent = sm.done.slice(-10).map(d => { const r = sm.mine[d.id]; const p = krPct(r); return '<span title="' + kpMD(d.test_date) + ' ' + kpEsc(kaTitle(d)) + (r ? ' ' + r.score + '/' + r.total : ' 受けていない') + '" style="display:inline-block;width:9px;height:' + (r ? Math.max(3, Math.round(p / 100 * 18)) : 18) + 'px;margin-right:2px;vertical-align:bottom;border-radius:2px;background:' + (!r ? '#F3D6D0' : r.passed === false ? '#C0412E' : '#E8892B') + '"></span>'; }).join('');
+    h += '<tr style="border-top:1px solid #F3EDE3;cursor:pointer" onclick="krS.sid=\'' + x.s.id + '\';krRender()"><td style="padding:6px 8px;font-weight:700;position:sticky;left:0;background:#fff;color:var(--orange-d)">' + kpEsc(x.s.name) + '</td>' +
+      '<td style="text-align:center;' + (miss ? 'color:#C0412E;font-weight:700' : '') + '">' + sm.got + '/' + sm.n + '</td><td style="text-align:center;font-weight:800">' + (sm.avg == null ? '—' : sm.avg + '%') + '</td><td style="text-align:center;' + (sm.ng ? 'color:#C0412E;font-weight:700' : 'color:var(--muted)') + '">' + sm.ng + '</td>' +
+      ks.map(k => { const kk = sm.kinds[k]; const a = kk && kk.pcts.length ? Math.round(kk.pcts.reduce((p, q) => p + q, 0) / kk.pcts.length) : null; return '<td style="text-align:center">' + (a == null ? '<span style="color:var(--muted)">—</span>' : a + '%') + '</td>'; }).join('') +
+      '<td style="padding:4px 6px">' + recent + '</td></tr>';
+  });
+  h += '</table></div>';
+  h += '<div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap"><button onclick="krCopy()" style="' + KP_BTN + ';min-height:40px">📋 表をコピー（エクセルに貼れる）</button><a href="asatest.html" style="' + KP_BTN + ';min-height:40px;display:flex;align-items:center;text-decoration:none">☀ 配信・得点表（朝テスト）</a></div>';
+  h += '<div style="font-size:11px;color:var(--muted);margin-top:8px;line-height:1.6">・平均はその回の正答率（点÷満点）の平均。紙の日の点も入ります。<br>・最近10回：高さが正答率、赤は再テストの点、うすい赤は受けていない回。</div></div>';
+  kpOverlay(h);
+}
+function krCopy() {
+  const done = krS.ds.filter(krEnded);
+  const head = ['名前'].concat(done.map(d => kpMD(d.test_date) + ' ' + kaTitle(d)), ['受けた', '平均%']);
+  const lines = [head.join('\t')].concat(krS.stu.map(s => { const sm = krSum(s.id); return [s.name].concat(done.map(d => { const r = sm.mine[d.id]; return r ? r.score + '/' + r.total : '-'; }), [sm.got + '/' + sm.n, sm.avg == null ? '' : sm.avg]).join('\t'); }));
+  try { navigator.clipboard.writeText(lines.join('\n')).then(() => showToast('コピーしました（エクセルに貼れます）', 'success'), () => showToast('コピーできませんでした', 'error')); } catch (e) { showToast('コピーできませんでした', 'error'); }
+}
+// ===== /ko6 =====
 function koCss() {
   if (document.getElementById('ko-css')) return;
   const st = document.createElement('style'); st.id = 'ko-css';
@@ -3142,6 +3278,7 @@ function koHome(noHash) {
     h += '<div class="sec">毎日のこと</div><div class="grid">' +
       koTile('🔔', '登校・欠席連絡', '欠席・遅刻・早退の連絡と、9:00 未登校のお知らせ', 'openKnManage()', { main: true, n: koS.kn }) +
       koTile('☀', '朝テスト', koS.asa || 'fit単語テスト・計算・漢字書き取りの配信と得点表', '', { href: 'asatest.html' }) +
+      koTile('📊', '朝テストの記録', '全員の受けた回数・平均・推移。名前を押すと1人の記録', 'openKrRecord()') +
       koTile('📋', '学習計画のチェック', '生徒の進み具合の報告をチェック・担任の割り当て・見せる範囲', 'openKplanManage()', { n: koS.kp }) +
       koTile('📣', 'お知らせ', '高卒生だけのお知らせを出す・確認した人とまだの人', 'openKwNews()') +
       koTile('🗓', '時間割', '高卒の授業の今日の流れ・2週間・月', 'openKtTimetable()') +
@@ -3149,13 +3286,13 @@ function koHome(noHash) {
       koTile('📈', '模試の成績', '成績表を読み込む・全員の一覧・まとめ・詳細・成績報告書', 'openMoshiManage()', { main: true, n: koS.mo }) +
       koTile('🎯', '共テ自己採点', '全員の自己採点の表・代わりに入れる・エクセルに貼る', 'openKjSelf()') +
       koTile('🗂', '面談カルテ', '学習計画を作る・生徒情報シート（fitアプリの面談カルテ）', '', { href: 'app.html' }) +
-      '</div><div class="sec">準備・これから</div><div class="grid">' +
+      '</div><div class="sec">準備</div><div class="grid">' +
       koTile('🔑', 'ログインを配る', '高卒生と保護者のパスワードをまとめて発行・カードを印刷', 'openKlLogin()') +
-      koTile('🪑', '自習室の席', '毎月の席替え', '', { soon: true }) +
       '</div><div class="note">高卒部の機能は、これからこのページに入れていきます。ログインとデータは fitアプリと同じです。面談カルテと保護者の画面は、今は fitアプリのままです。</div>';
   } else if (currentStudent) {
     h += '<div class="grid">' + kcCardHtml() +
       koTile('☀', '朝テスト', koS.asa || '9:00〜10:00 の朝テストと、ふだんの練習', '', { href: 'asatest.html', main: true }) +
+      koTile('📊', '朝テストの記録', '今までの点と、種類ごとの伸び', 'openKrRecord()') +
       koTile('📋', 'わたしの学習計画', '面談で決めたこと・進み具合を報告', 'kpOpenStudent()') +
       koTile('📈', 'わたしの成績', '模試の点・偏差値・判定。詳細で成績表の中身ぜんぶ', 'moOpenMine()') +
       koTile('🎯', '共テ自己採点', '共通テストのあと、点だけ入れる', 'openKjSelf()') +
@@ -3196,10 +3333,12 @@ function koRoute() {
     if (want === 'news') { hide(); openKwNews(); return; }
     if (want === 'self') { hide(); openKjSelf(); return; }
     if (want === 'login') { koHome(true); openKlLogin(); return; }
+    if (want === 'asa') { koHome(true); openKrRecord(); return; }
   } else if (currentStudent) {
     if (want === 'mine') { hide(); moOpenMine(); return; }
     if (want === 'plan') { koHome(true); kpOpenStudent(); return; }
     if (want === 'contact') { koHome(true); knOpenForm(currentStudent.id, 'student'); return; }
+    if (want === 'asa') { koHome(true); openKrRecord(); return; }
     if (want === 'tt') { hide(); openKtTimetable(); return; }
     if (want === 'news') { hide(); openKwNews(); return; }
     if (want === 'self') { hide(); openKjSelf(); return; }
