@@ -263,6 +263,7 @@ u.kk{text-decoration-thickness:2px;text-underline-offset:4px;font-weight:900;col
       <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" style="flex:1;min-width:180px" onclick="addDelivery(false)">この内容で配信</button><button class="btn g" style="flex:1;min-width:180px" onclick="addDelivery(true)">配信して、次の日へ同じ形で</button></div>
       <div class="mute" style="margin-top:8px">金曜は休みなので登録できません。生徒が受けられるのは配信する時間のあいだに1回だけです（スタッフの「試しに受ける」はいつでも）。</div>
     </div>
+    <div id="wp-box" style="margin-top:14px"></div>
     <div class="row" style="margin:14px 2px 7px"><span class="sec" style="margin:0">登録済みの配信</span><div class="seg" id="d-filter"><button data-v="up" class="on">今日から</button><button data-v="past">過去14日</button></div></div>
     <div id="paper-entry"></div>
     <div id="deliv-list"></div>
@@ -1526,6 +1527,7 @@ async function addDelivery(andNext){
   }catch(e){ toast(errText(e)); }
 }
 async function loadDelivList(){
+  wpRender();   // asa7
   const box=$('deliv-list'); const today=todayJST();
   box.innerHTML='<div class="mute">読み込み中...</div>';
   try{
@@ -1538,9 +1540,9 @@ async function loadDelivList(){
     todayDelivs=ds;   // 試しに受けるで使う
     box.innerHTML=ds.map(d=>{ const k=cnt[d.id]||{s:0};
       return '<div class="card"><div class="list-item"><div><b>'+fmtDate(d.test_date)+' '+hm(d.start_time)+'〜'+hm(d.end_time)+'</b> '+(d.mode==='paper'?'<span class="tag ind">✏ 紙（手書き）</span>':'<span class="tag">📱 アプリ</span>')+(d.is_trial?'<span class="tag ind">スタッフだけ</span>':'')+
-        '<div>'+esc(dTitle(d))+' ・ '+esc(dMeta(d))+(d.target_ids?' ・ 対象 '+d.target_ids.length+'人':'')+'</div>'+(d.subject==='calc'?'<a href="#" class="mute" style="color:var(--p);font-weight:700" onclick="calcShowItems(\''+d.id+'\');return false">問題と答えを見る</a>':'')+
+        '<div>'+esc(dTitle(d))+' ・ '+esc(dMeta(d))+(d.target_ids?' ・ 対象 '+d.target_ids.length+'人':'')+(d.plan_id?' ・ <span class="tag">📆 曜日の表</span>':'')+'</div>'+(d.subject==='calc'?'<a href="#" class="mute" style="color:var(--p);font-weight:700" onclick="calcShowItems(\''+d.id+'\');return false">問題と答えを見る</a>':'')+
         '<div class="mute">'+(d.mode==='paper'?'点を入れた生徒 ':'受けた生徒 ')+k.s+'人'+(k.mine?' ・ あなたの試し：'+(k.mine==='done'?'済み':'途中'):'')+'</div></div>'+
-        '<div style="display:flex;flex-direction:column;gap:6px">'+(d.mode==='paper'?'<button class="btn sm" onclick="openPaperScores(\''+d.id+'\')">✏ 点を入れる</button>':'<button class="btn sm" onclick="startTest(\''+d.id+'\')">試しに受ける</button>')+(d.subject==='calc'||d.subject==='set'?'':'<button class="btn sm g" onclick="printForDeliv(\''+d.id+'\')">🖨 用紙</button>')+'<button class="btn sm g" onclick="delDelivery(\''+d.id+'\','+k.s+')">消す</button></div></div></div>';
+        '<div style="display:flex;flex-direction:column;gap:6px">'+(d.mode==='paper'?'<button class="btn sm" onclick="openPaperScores(\''+d.id+'\')">✏ 点を入れる</button>':'<button class="btn sm" onclick="startTest(\''+d.id+'\')">試しに受ける</button>')+(d.subject==='calc'||d.subject==='set'?'':'<button class="btn sm g" onclick="printForDeliv(\''+d.id+'\')">🖨 用紙</button>')+(!d.retest_of&&!d.is_trial&&!d.plan_id?'<button class="btn sm g" onclick="wpAddFrom(\''+d.id+'\')" title="この配信と同じテストを、毎週この曜日に出す">📆 毎週'+DOW[dowOf(d.test_date)]+'曜に</button>':'')+'<button class="btn sm g" onclick="delDelivery(\''+d.id+'\','+k.s+')">消す</button></div></div></div>';
     }).join('');
   }catch(e){ box.innerHTML='<div class="card mute">'+esc(errText(e))+'</div>'; }
 }
@@ -1714,6 +1716,88 @@ async function loadScores(){
     const tr=rs.filter(r=>r.staff_id&&r.finished_at);
     $('sc-trial').innerHTML=tr.length?tr.map(r=>{ const d=ds.find(x=>x.id===r.delivery_id); return '<div>'+esc(r.staff_id)+'：'+fmtDate(d.test_date)+' '+esc(dTitle(d,true))+' <b>'+r.score+'/'+r.total+'</b></div>'; }).join(''):'<span class="mute">ありません</span>';
   }catch(e){ box.innerHTML='<div class="mute" style="padding:12px">'+esc(errText(e))+'</div>'; }
+}
+
+/* ==== asa7：📆 曜日の表（毎週この曜日にこのテスト）。「まだ作っていない配信を作る」で、今日から7日分をまとめて作る ==== */
+let WP=[], WP_OK=true, WP_MISS=[];
+const WP_ORDER=[1,2,3,4,5,6,0];
+async function wpLoad(){ try{ WP=await sbGet('asa_week_plan','select=*&order=weekday.asc,sort_order.asc,created_at.asc'); WP_OK=true; }catch(e){ WP=[]; WP_OK=false; } }
+function wpAsDeliv(p){ const t=p.template||{}; return Object.assign({},t, t.subject==='calc' ? {calc_levels:t.calc_level?{}:null, calc_pace_level:p.calc_pace} : {range_lo:p.next_lo, range_hi:p.next_lo+p.step-1}); }
+async function wpClosedDays(from,to){
+  const out=new Set();
+  try{ (await sbGet('events','blocks_class=eq.true&event_date=lte.'+to+'&select=event_date,end_date,all_day')).forEach(e=>{ if(e.all_day===false) return; for(let d=e.event_date; d<=(e.end_date||e.event_date); d=addDays(d,1)){ if(d>=from&&d<=to) out.add(d); } }); }catch(e){}
+  return out;
+}
+async function wpFindMissing(){
+  const today=todayJST(), to=addDays(today,6); WP_MISS=[];
+  const act=WP.filter(p=>p.is_active); if(!act.length) return;
+  let have=[]; try{ have=await sbGet('asa_deliveries','plan_id=not.is.null&test_date=gte.'+today+'&test_date=lte.'+to+'&select=plan_id,test_date'); }catch(e){ return; }
+  const closed=await wpClosedDays(today,to);
+  for(let d=today; d<=to; d=addDays(d,1)){
+    if(dowOf(d)===5 || closed.has(d)) continue;
+    act.filter(p=>p.weekday===dowOf(d) && !(p.last_date && p.last_date>=d) && !have.some(h=>h.plan_id===p.id&&h.test_date===d)).forEach(p=>WP_MISS.push({p,d}));
+  }
+}
+async function wpRender(){
+  const box=$('wp-box'); if(!box) return;
+  await wpLoad();
+  if(!WP_OK){ box.innerHTML='<div class="card mute">📆 曜日の表は、SQL asa7 を流すと使えます。</div>'; return; }
+  await wpFindMissing();
+  let h='<div class="card"><div class="row"><div><div class="eyebrow">📆 曜日の表（毎週この曜日にこのテスト）</div><div class="mute" style="font-size:12px">下の配信の「📆 毎週◯曜に」で足します。単語・問題セットは範囲が自動で進み、計算のレベル別は Lv1〜6 を1週間ごとに1つ上げます。金曜と休館日は作りません。</div></div></div>';
+  if(WP_MISS.length) h+='<div class="fb" style="margin:8px 0;background:#FFF6E5;border:1.5px solid var(--p)"><b>まだ作っていない配信が '+WP_MISS.length+'件</b>（今日から7日）：'+esc(WP_MISS.map(x=>fmtDate(x.d)+' '+dTitle(wpAsDeliv(x.p),true)).join('、'))+'<div style="margin-top:6px"><button class="btn sm" onclick="wpMake()">▶ まとめて作る</button></div></div>';
+  if(!WP.length) h+='<div class="mute" style="margin-top:8px">まだありません</div>';
+  else{
+    h+='<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-top:8px">';
+    WP_ORDER.forEach(w=>{ const ps=WP.filter(p=>p.weekday===w);
+      h+='<div style="border:1px solid #F0E6D6;border-radius:10px;padding:8px;background:'+(w===5?'#F6F4F0':'#fff')+'"><b>'+DOW[w]+'曜</b>'+(w===5?' <span class="mute">休み</span>':'')+
+        ps.map(p=>{ const t=p.template||{}, isC=t.subject==='calc';
+          return '<div style="border-top:1px dashed #F0E6D6;margin-top:6px;padding-top:6px;font-size:12px;'+(p.is_active?'':'opacity:.5')+'"><b>'+esc(dTitle(wpAsDeliv(p),true))+'</b><div class="mute">'+String(t.start_time||'').slice(0,5)+'〜'+String(t.end_time||'').slice(0,5)+' ・ '+(t.num_q||'')+'問'+(t.mode==='paper'?' ・ ✏紙':'')+'</div>'+
+            (isC ? (t.calc_level?'<div>今 Lv'+(p.calc_pace>=CALC_RANDOM_LV?'7〜（1人ずつ）':(p.calc_pace||1))+'</div>':'') : '<div>次 <input type="number" min="1" value="'+p.next_lo+'" style="width:64px" onchange="wpSetNext(\''+p.id+'\',this.value)">〜'+(p.step||'')+'ずつ</div>')+
+            '<div style="margin-top:4px;display:flex;gap:4px"><button class="btn sm g" style="padding:2px 8px" onclick="wpToggle(\''+p.id+'\')">'+(p.is_active?'止める':'出す')+'</button><button class="btn sm g" style="padding:2px 8px" onclick="wpDel(\''+p.id+'\')">消す</button></div></div>'; }).join('')+'</div>'; });
+    h+='</div>';
+  }
+  box.innerHTML=h+'</div>';
+}
+async function wpAddFrom(id){
+  const d=(todayDelivs||[]).find(x=>x.id===id); if(!d) return;
+  const t={}; ['start_time','end_time','subject','book_id','set_id','num_q','q_type','n_choices','time_limit_sec','pass_score','target','mode','calc_spec','calc_answer'].forEach(k=>{ if(d[k]!==undefined) t[k]=d[k]; });
+  const isC=d.subject==='calc'; if(isC) t.calc_level=!!d.calc_levels;
+  const row={weekday:dowOf(d.test_date), template:t, next_lo:isC?null:d.range_hi+1, step:isC?null:d.range_hi-d.range_lo+1, calc_pace:isC&&d.calc_levels?(d.calc_pace_level||1):null, last_date:d.test_date, created_by:me.staff_id};
+  try{ await sbPost('asa_week_plan',row); toast('毎週'+DOW[row.weekday]+'曜に入れました'); wpRender(); }
+  catch(e){ toast(/asa_week_plan|PGRST205|42P01/.test(String(e.message||e))?'曜日の表はまだ使えません（SQL asa7 が先です）':errText(e)); }
+}
+async function wpSetNext(id,v){ v=+v; if(!(v>=1)) return; try{ await sbPatch('asa_week_plan','id=eq.'+id,{next_lo:v,updated_at:new Date().toISOString()}); toast('次の範囲を '+v+' からにしました'); wpRender(); }catch(e){ toast(errText(e)); } }
+async function wpToggle(id){ const p=WP.find(x=>x.id===id); if(!p) return; try{ await sbPatch('asa_week_plan','id=eq.'+id,{is_active:!p.is_active,updated_at:new Date().toISOString()}); wpRender(); }catch(e){ toast(errText(e)); } }
+async function wpDel(id){ if(!confirm('曜日の表からこのテストを消しますか？（作った配信は消えません）')) return; try{ await sbDelete('asa_week_plan','id=eq.'+id); wpRender(); }catch(e){ toast(errText(e)); } }
+async function wpMake(){
+  if(!WP_MISS.length) return;
+  showLoading('配信を作っています...'); let n=0;
+  try{
+    await loadBooks();
+    for(const {p,d} of WP_MISS.slice().sort((a,b)=>a.d<b.d?-1:1)){
+      const t=p.template||{}; const body=Object.assign({},t); delete body.calc_level;
+      Object.assign(body,{test_date:d, plan_id:p.id, is_trial:false, created_by:me.staff_id});
+      const upd={last_date:d, updated_at:new Date().toISOString()};
+      if(t.subject==='calc'){
+        let items;
+        if(t.calc_level){
+          let pace=p.calc_pace||1; if(pace<CALC_RANDOM_LV && p.last_date && addDays(p.last_date,7)<=d) pace++;
+          const levels={}, secs={}; for(let lv=1; lv<=CALC_MAX_LV; lv++){ const it=calcLvItems(lv); if(!it) throw new Error('Lv'+lv+' の問題を作れませんでした'); levels[lv]=it; secs[lv]=calcLvSec(lv); }
+          items=levels[pace]; Object.assign(body,{calc_levels:levels, calc_pace_level:pace, calc_level_secs:secs, calc_spec:CALC_LEVELS[pace].map(r=>({op:r.op,d1:r.d1,d2:r.d2,n:r.n})), time_limit_sec:calcLvSec(pace)});
+          upd.calc_pace=pace; p.calc_pace=pace;
+        }else{ items=calcGenerate(t.calc_spec||[]); if(!items) throw new Error('計算の問題を作れませんでした'); }
+        Object.assign(body,{calc_items:items, num_q:items.length, range_lo:1, range_hi:items.length});
+      }else{
+        const src=t.set_id||t.book_id, mx=await freeMax(src); let lo=p.next_lo||1; if(mx && lo>mx) lo=1;
+        const hi=mx?Math.min(lo+(p.step||50)-1,mx):lo+(p.step||50)-1;
+        Object.assign(body,{range_lo:lo, range_hi:hi, num_q:Math.min(t.num_q||50, hi-lo+1)});
+        upd.next_lo=hi+1; p.next_lo=hi+1;
+      }
+      await sbPost('asa_deliveries',body); await sbPatch('asa_week_plan','id=eq.'+p.id,upd); p.last_date=d; n++;
+    }
+    toast(n+'件の配信を作りました');
+  }catch(e){ toast((n?n+'件作ったところで止まりました：':'')+errText(e)); }
+  hideLoading(); loadDelivList();
 }
 
 /* 練習の課題（スタッフ） */
