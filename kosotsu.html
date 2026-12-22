@@ -30,7 +30,8 @@ body{margin:0;font-family:"Noto Sans JP",-apple-system,"Hiragino Kaku Gothic Pro
 <div id="gate" class="gate" style="display:none"></div>
 
 <script>
-const KOSOTSU_VERSION = '20261222ko7';   // ko7: 計算テストのレベル（asa5）に合わせて、朝テストの記録に「🔢 計算テストの伸び」（レベル・正確さ・速さ・2週間くらべ）とスタッフ一覧の「計算 Lv」
+const KOSOTSU_VERSION = '20261222ko8';   // ko8: 👪 保護者も高卒部のページを見られる（子の今日の登校・連絡・お知らせ・時間割・朝テストの記録）・お知らせに「保護者にも出す」と保護者の確認（SQL ko8）
+// (ko7) const KOSOTSU_VERSION = '20261222ko7';   // ko7: 計算テストのレベル（asa5）に合わせて、朝テストの記録に「🔢 計算テストの伸び」（レベル・正確さ・速さ・2週間くらべ）とスタッフ一覧の「計算 Lv」
 // (ko6) const KOSOTSU_VERSION = '20261222ko6';   // ko6: 📊 朝テストの記録（生徒：自分の記録・種類ごとの推移・1回ずつ／スタッフ：全員の一覧→1人の記録・コピー）・🪑 自習室の席はやめた（SQL なし）
 // (ko5) const KOSOTSU_VERSION = '20261222ko5';   // ko5: 🔑 ログインを配る（高卒生・保護者をまとめて発行・カード印刷）・生徒ホームの登校カードと「🏠 帰る」・登校と帰りの一覧（SQL なし）
 // (ko4) const KOSOTSU_VERSION = '20261222ko4';   // ko4: ☀ 朝テストとつなぐ（ホーム・時間割に今日の配信と点）・🎯 共テ自己採点（表 kosotsu_selfscores＝SQL ko4）・📋 浪人生出席の文（未登校のお知らせの画面）
@@ -353,6 +354,9 @@ async function excludeDemoRows(rows, key) {
 // フィルタ無しで再取得して JS 側で ended_on を見て絞る（二段フォールバック）。
 
 let currentStaff = null, currentStudent = null;
+// ko8: 保護者（currentParent）は、えらんだ子（koKid）のページを見る。見るだけの画面は koMe() を使う
+let currentParent = null, koKids = [], koKid = null;
+function koMe() { return currentStudent || koKid || null; }
 function getTodayJST() { const jst = new Date(Date.now() + 9 * 60 * 60 * 1000); return jst.toISOString().split('T')[0]; }
 function escapeHtml(s) { return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 function showLoading(t) { document.getElementById('loading-text').textContent = t || '読み込み中...'; document.getElementById('loading').classList.remove('hidden'); }
@@ -1308,6 +1312,7 @@ async function knParentCard() {
 }
 async function knRefreshFamily() {
   if (typeof currentParent !== 'undefined' && currentParent && document.getElementById('parent-body')) { await knParentCard(); return; }
+  if (typeof currentParent !== 'undefined' && currentParent) { await koParCounts(); return; }   // ko8: 高卒部のページの保護者ホーム
   await knStudentCard();
 }
 async function knCancel(id) {
@@ -2461,8 +2466,8 @@ function ktRender() {
   ktCss();
   const tb = (k, t, cls) => '<button class="' + (ktS.tab === k || (k === 'two' && ktS.tab === 'day' && ktWide()) ? 'on ' : '') + (cls || '') + '" onclick="ktTab(\'' + k + '\')">' + t + '</button>';
   let h = moHead('🗓 時間割（高卒）', '') + '<div class="mo-bd">';
-  if (currentStudent && ktS.mineIds.size) h += '<div class="tabs s"><button class="' + (ktS.mine ? 'on' : '') + '" onclick="ktMine(true)">わたしの授業</button><button class="' + (!ktS.mine ? 'on' : '') + '" onclick="ktMine(false)">高卒の授業ぜんぶ</button></div>';
-  else if (currentStudent) h += '<div class="sm mut" style="margin-bottom:8px">受講している授業の登録がまだなので、高卒の授業をぜんぶ出しています。</div>';
+  if (koMe() && ktS.mineIds.size) h += '<div class="tabs s"><button class="' + (ktS.mine ? 'on' : '') + '" onclick="ktMine(true)">' + (currentParent ? 'お子さまの授業' : 'わたしの授業') + '</button><button class="' + (!ktS.mine ? 'on' : '') + '" onclick="ktMine(false)">高卒の授業ぜんぶ</button></div>';
+  else if (koMe()) h += '<div class="sm mut" style="margin-bottom:8px">受講している授業の登録がまだなので、高卒の授業をぜんぶ出しています。</div>';
   h += '<div class="tabs kt-tabs">' + tb('day', '今日の流れ', 'tday') + tb('two', '2週間') + tb('month', '月') + '</div>';
   h += '<div class="kt-lay" data-tab="' + ktS.tab + '"><div class="pn pn-two">' + ktTwoHtml() + '</div><div class="pn pn-month">' + (ktS.tab === 'month' ? ktMonthHtml() : '') + '</div><div class="pn pn-day"><div class="card">' + ktDayHtml() + '</div><div id="kt-news"></div></div></div>';
   h += '<div class="sm mut" style="margin-top:12px;line-height:1.6">毎日の流れ（9:00 登校・9:30 朝テスト・自習・' + ktShow(KT_CLOSE) + ' 閉館）はどの日も同じです。授業はアプリに登録された高卒の授業、休館は fit のカレンダーから出しています。</div></div>';
@@ -2491,8 +2496,8 @@ async function openKtTimetableData() {
   ktS = { tab: 'day', day: t, start: t, month: t.slice(0, 7), classes: {}, sess: {}, ev: {}, months: new Set(), mineIds: new Set(), mine: false, tnames: {} };
   const cms = (await sbGet('class_master', 'name=like.*' + encodeURIComponent('卒') + '*&select=id,name,teacher_staff_id,color,default_room,is_active') || []).filter(c => ktIsSotsu(c.name) && c.is_active !== false);
   cms.forEach(c => { ktS.classes[c.id] = c; });
-  if (currentStudent) {
-    try { (await sbGet('class_enrollments', 'student_id=eq.' + currentStudent.id + '&ended_on=is.null&select=class_master_id') || []).forEach(e => { if (ktS.classes[e.class_master_id]) ktS.mineIds.add(e.class_master_id); }); } catch (e) {}
+  if (koMe()) {
+    try { (await sbGet('class_enrollments', 'student_id=eq.' + koMe().id + '&ended_on=is.null&select=class_master_id') || []).forEach(e => { if (ktS.classes[e.class_master_id]) ktS.mineIds.add(e.class_master_id); }); } catch (e) {}
     ktS.mine = ktS.mineIds.size > 0;
   }
   try { const tids = [...new Set(cms.map(c => c.teacher_staff_id).filter(Boolean))]; if (tids.length) (await sbGet('staff', 'id=in.(' + tids.join(',') + ')&select=id,name') || []).forEach(s => { ktS.tnames[s.id] = s.name; }); } catch (e) {}
@@ -2508,33 +2513,50 @@ async function kwLoad() {
   const news = await sbGet('kosotsu_news', 'deleted_at=is.null&select=*&order=created_at.desc&limit=200') || [];
   let reads = [];
   if (currentStudent) reads = await sbGet('kosotsu_news_reads', 'student_id=eq.' + currentStudent.id + '&select=news_id,student_id,read_at') || [];
+  else if (currentParent) { try { reads = (await sbGet('kosotsu_news_preads', 'parent_id=eq.' + currentParent.id + '&select=news_id,parent_id,read_at') || []).map(r => ({ news_id: r.news_id, student_id: r.parent_id, read_at: r.read_at })); } catch (e) {} }
   else for (let i = 0; i < news.length; i += 80) (await sbGetAll('kosotsu_news_reads', 'news_id=in.(' + news.slice(i, i + 80).map(n => n.id).join(',') + ')&select=news_id,student_id,read_at', 1000) || []).forEach(r => reads.push(r));
   const rd = {}; reads.forEach(r => { (rd[r.news_id] = rd[r.news_id] || {})[r.student_id] = r.read_at; });
-  return { news, rd, err: null };
+  // ko8: スタッフは保護者の「確認しました」も
+  const prd = {};
+  if (currentStaff) { const pn = news.filter(n => n.to_parents); for (let i = 0; i < pn.length; i += 80) { try { (await sbGetAll('kosotsu_news_preads', 'news_id=in.(' + pn.slice(i, i + 80).map(n => n.id).join(',') + ')&select=news_id,parent_id,read_at', 1000) || []).forEach(r => { (prd[r.news_id] = prd[r.news_id] || {})[r.parent_id] = r.read_at; }); } catch (e) {} } }
+  return { news, rd, prd, err: null };
 }
-function kwMineList() { return currentStudent ? kwS.news.filter(n => n.target === 'all' || (n.target_ids || []).includes(currentStudent.id)) : kwS.news; }
-function kwUnreadN() { return currentStudent && kwS && !kwS.err ? kwMineList().filter(n => !(kwS.rd[n.id] || {})[currentStudent.id]).length : 0; }
+function kwMe() { return currentStudent ? currentStudent.id : currentParent ? currentParent.id : null; }
+function kwMineList() { return currentParent ? kwS.news : currentStudent ? kwS.news.filter(n => n.target === 'all' || (n.target_ids || []).includes(currentStudent.id)) : kwS.news; }
+function kwUnreadN() { return kwMe() && kwS && !kwS.err ? kwMineList().filter(n => !(kwS.rd[n.id] || {})[kwMe()]).length : 0; }
 async function kwStudents() {
   if (kwS.stu) return kwS.stu;
   kwS.stu = await sbGet('students', 'school=eq.高卒&is_active=not.is.false&roster_only=not.is.true&select=id,name,name_kana&order=name_kana.asc.nullslast,name') || [];
+  // ko8: 高卒生の保護者（parent_students）。「保護者にも」のお知らせの確認数に使う
+  kwS.par = [];
+  try {
+    const links = [], ids = kwS.stu.map(x => x.id);
+    for (let i = 0; i < ids.length; i += 80) (await sbGet('parent_students', 'student_id=in.(' + ids.slice(i, i + 80).join(',') + ')&select=parent_id,student_id') || []).forEach(l => links.push(l));
+    const pids = [...new Set(links.map(l => l.parent_id))], nm = {};
+    for (let i = 0; i < pids.length; i += 80) (await sbGet('parent_accounts', 'id=in.(' + pids.slice(i, i + 80).join(',') + ')&select=id,name') || []).forEach(p => { nm[p.id] = p.name; });
+    kwS.par = pids.map(id => ({ id: id, name: nm[id] || '保護者', sids: links.filter(l => l.parent_id === id).map(l => l.student_id) }));
+  } catch (e) { kwS.par = []; }
   return kwS.stu;
 }
+function kwParTargets(n) { return (kwS.par || []).filter(p => n.target === 'all' || p.sids.some(x => (n.target_ids || []).includes(x))); }
 async function openKwNews(openForm) {
   showLoading('お知らせを読み込み中...');
-  try { kwS = await kwLoad(); if (currentStaff) await kwStudents(); } catch (e) { kwS = { news: [], rd: {}, err: e }; }
+  try { kwS = await kwLoad(); if (currentStaff) await kwStudents(); } catch (e) { kwS = { news: [], rd: {}, prd: {}, err: e }; }
   hideLoading();
   if (location.hash !== '#news') history.replaceState(null, '', '#news');
   if (openForm && currentStaff && !kwS.err) kwEdit(''); else kwRender();
 }
 function kwCard(n) {
-  const me = currentStudent ? currentStudent.id : null, readAt = me ? (kwS.rd[n.id] || {})[me] : null;
+  const me = kwMe(), readAt = me ? (kwS.rd[n.id] || {})[me] : null;
   let h = '<div class="kw-c' + (n.important ? ' imp' : '') + (me && !readAt ? ' new' : '') + '"><div class="tt">' + (n.important ? '<span class="kw-imp">重要</span>' : '') + (me && !readAt ? '<span class="kw-new">未読</span>' : '') + kpEsc(n.title) + '</div>' +
-    '<div class="mt">' + kwWhen(n.created_at) + (n.created_by_name ? '・' + kpEsc(n.created_by_name) : '') + (currentStaff ? '・宛先 ' + (n.target === 'all' ? '高卒生 全員' : (n.target_ids || []).length + '人') : '') + (n.updated_at ? '（' + kwWhen(n.updated_at) + ' に直しました）' : '') + '</div>' +
+    '<div class="mt">' + kwWhen(n.created_at) + (n.created_by_name ? '・' + kpEsc(n.created_by_name) : '') + (currentStaff ? '・宛先 ' + (n.target === 'all' ? '高卒生 全員' : (n.target_ids || []).length + '人') + (n.to_parents ? '・👪 保護者にも' : '') : '') + (n.updated_at ? '（' + kwWhen(n.updated_at) + ' に直しました）' : '') + '</div>' +
     (n.body ? '<div class="bdy">' + kwLink(n.body) + '</div>' : '');
   if (me) h += '<div class="row" style="margin:10px 0 0">' + (readAt ? '<span class="ok">✓ 確認しました</span><span class="sm mut">' + kwWhen(readAt) + '</span>' : '<button class="btn" onclick="kwRead(\'' + n.id + '\')">✓ 確認しました</button>') + '</div>';
   if (currentStaff) {
     const tg = n.target === 'all' ? (kwS.stu || []) : (kwS.stu || []).filter(s => (n.target_ids || []).includes(s.id)), rd = kwS.rd[n.id] || {}, ok = tg.filter(s => rd[s.id]).length;
-    h += '<div class="row" style="margin:10px 0 0"><b class="sm">確認 ' + ok + ' / ' + tg.length + ' 人</b><div class="kw-bar"><i style="width:' + (tg.length ? Math.round(ok / tg.length * 100) : 0) + '%"></i></div><button class="btn o s" onclick="kwWho(\'' + n.id + '\')">まだの人</button><button class="btn o s" onclick="kwEdit(\'' + n.id + '\')">✏️ 直す</button><button class="btn o s" onclick="kwDel(\'' + n.id + '\')">消す</button></div><div id="kw-who-' + n.id + '"></div>';
+    h += '<div class="row" style="margin:10px 0 0"><b class="sm">確認 ' + ok + ' / ' + tg.length + ' 人</b><div class="kw-bar"><i style="width:' + (tg.length ? Math.round(ok / tg.length * 100) : 0) + '%"></i></div><button class="btn o s" onclick="kwWho(\'' + n.id + '\')">まだの人</button><button class="btn o s" onclick="kwEdit(\'' + n.id + '\')">✏️ 直す</button><button class="btn o s" onclick="kwDel(\'' + n.id + '\')">消す</button></div>';
+    if (n.to_parents) { const pt = kwParTargets(n), prd = (kwS.prd || {})[n.id] || {}, pok = pt.filter(p => prd[p.id]).length; h += '<div class="sm" style="margin-top:6px"><b>👪 保護者の確認 ' + pok + ' / ' + pt.length + ' 人</b>' + (pt.length ? '' : '<span class="mut">（高卒生の保護者のログインはまだありません。「🔑 ログインを配る」で作れます）</span>') + '</div>'; }
+    h += '<div id="kw-who-' + n.id + '"></div>';
   }
   return h + '</div>';
 }
@@ -2544,16 +2566,16 @@ function kwRender() {
   if (kwS.err) {
     h += '<div class="card">' + (kwMissing(kwS.err) ? (currentStaff ? 'お知らせの表がまだありません。SQL kw1（高卒お知らせ）を流すと使えます。' : 'まだお知らせはありません。') : '読み込めませんでした。電波の良い場所でもう一度開いてください。') + '</div>';
   } else {
-    if (currentStaff) h += '<div class="row"><button class="btn" onclick="kwEdit(\'\')">＋ 新しいお知らせ</button><span class="sm mut">高卒生のアプリ（高卒部のページ）に出ます。生徒は「✓ 確認しました」を押して既読になります。</span></div>';
+    if (currentStaff) h += '<div class="row"><button class="btn" onclick="kwEdit(\'\')">＋ 新しいお知らせ</button><span class="sm mut">高卒生のアプリ（高卒部のページ）に出ます。「👪 保護者にも出す」にすると保護者の画面にも。読んだら「✓ 確認しました」で既読になります。</span></div>';
     const list = kwMineList();
-    if (currentStudent) { const u = kwUnreadN(); h += '<div class="sm mut" style="margin-bottom:8px">' + (u ? '未読が ' + u + ' 件あります。読んだら「✓ 確認しました」を押してください。' : 'ぜんぶ確認ずみです。') + '</div>'; }
+    if (kwMe()) { const u = kwUnreadN(); h += '<div class="sm mut" style="margin-bottom:8px">' + (u ? '未読が ' + u + ' 件あります。読んだら「✓ 確認しました」を押してください。' : 'ぜんぶ確認ずみです。') + '</div>'; }
     h += list.length ? list.map(kwCard).join('') : '<div class="card mut">まだお知らせはありません。</div>';
   }
   moShow(h + '</div>', true);
 }
 async function kwRead(id) {
-  try { await sbPost('kosotsu_news_reads', { news_id: id, student_id: currentStudent.id }); } catch (e) { if (!/duplicate|23505/.test(String(e.message || e))) { showToast('送れませんでした。もう一度押してください'); return; } }
-  (kwS.rd[id] = kwS.rd[id] || {})[currentStudent.id] = new Date().toISOString();
+  try { if (currentParent) await sbPost('kosotsu_news_preads', { news_id: id, parent_id: currentParent.id }); else await sbPost('kosotsu_news_reads', { news_id: id, student_id: currentStudent.id }); } catch (e) { if (!/duplicate|23505/.test(String(e.message || e))) { showToast('送れませんでした。もう一度押してください'); return; } }
+  (kwS.rd[id] = kwS.rd[id] || {})[kwMe()] = new Date().toISOString();
   showToast('確認しました');
   kwRender();
 }
@@ -2564,10 +2586,12 @@ function kwWho(id) {
   const tg = n.target === 'all' ? kwS.stu : kwS.stu.filter(s => (n.target_ids || []).includes(s.id));
   const yet = tg.filter(s => !rd[s.id]), ok = tg.filter(s => rd[s.id]);
   el.innerHTML = '<div class="sm" style="margin-top:8px"><b>まだの人（' + yet.length + '）</b></div><div class="kw-who">' + (yet.map(s => '<span>' + kpEsc(s.name) + '</span>').join('') || '<span class="ok">いません</span>') + '</div>' +
-    (ok.length ? '<div class="sm" style="margin-top:8px"><b>確認した人（' + ok.length + '）</b></div><div class="kw-who">' + ok.map(s => '<span class="ok">' + kpEsc(s.name) + ' ' + kwWhen(rd[s.id]).replace(/^.*\) /, '') + '</span>').join('') + '</div>' : '');
+    (ok.length ? '<div class="sm" style="margin-top:8px"><b>確認した人（' + ok.length + '）</b></div><div class="kw-who">' + ok.map(s => '<span class="ok">' + kpEsc(s.name) + ' ' + kwWhen(rd[s.id]).replace(/^.*\) /, '') + '</span>').join('') + '</div>' : '') +
+    (n.to_parents ? (() => { const pt = kwParTargets(n), prd = (kwS.prd || {})[id] || {}, pn = p => kpEsc(p.name) + '（' + p.sids.map(x => ((kwS.stu || []).find(s => s.id === x) || {}).name || '').filter(Boolean).map(kpEsc).join('・') + '）'; return '<div class="sm" style="margin-top:8px"><b>👪 保護者 まだ（' + pt.filter(p => !prd[p.id]).length + '）・確認した（' + pt.filter(p => prd[p.id]).length + '）</b></div><div class="kw-who">' + (pt.map(p => '<span' + (prd[p.id] ? ' class="ok"' : '') + '>' + pn(p) + '</span>').join('') || '<span>いません</span>') + '</div>'; })() : '');
 }
 function kwEdit(id) {
-  const n = id ? kwS.news.find(x => x.id === id) : { title: '', body: '', important: false, target: 'all', target_ids: [] };
+  const n = id ? kwS.news.find(x => x.id === id) : { title: '', body: '', important: false, target: 'all', target_ids: [], to_parents: false };
+  kwS.editPar = !!n.to_parents;
   kwS.editId = id || '';
   const pick = (kwS.stu || []).map(s => '<label><input type="checkbox" class="kw-ck" value="' + s.id + '"' + ((n.target_ids || []).includes(s.id) ? ' checked' : '') + '>' + kpEsc(s.name) + '</label>').join('');
   let h = moHead(id ? '📣 お知らせを直す' : '📣 新しいお知らせ', 'kwRender()') + '<div class="mo-bd kw-f" style="max-width:820px;margin:0 auto"><div class="card">' +
@@ -2576,7 +2600,8 @@ function kwEdit(id) {
     '<label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-weight:700"><input type="checkbox" id="kw-imp"' + (n.important ? ' checked' : '') + ' style="width:20px;height:20px"> 重要（赤い印をつける）</label>' +
     '<label class="l">宛先</label><div class="tabs s"><button id="kw-t-all" class="' + (n.target === 'all' ? 'on' : '') + '" onclick="kwTarget(\'all\')">高卒生 全員（' + (kwS.stu || []).length + '人）</button><button id="kw-t-ids" class="' + (n.target === 'ids' ? 'on' : '') + '" onclick="kwTarget(\'ids\')">人をえらぶ</button></div>' +
     '<div id="kw-pickw" style="display:' + (n.target === 'ids' ? 'block' : 'none') + '"><div class="row0"><button class="btn o s" onclick="document.querySelectorAll(\'.kw-ck\').forEach(c=>c.checked=true)">全部えらぶ</button><button class="btn o s" onclick="document.querySelectorAll(\'.kw-ck\').forEach(c=>c.checked=false)">全部はずす</button></div><div class="kw-pick">' + pick + '</div></div>' +
-    '<div class="sm mut" style="margin-top:12px">保護者への送信と LINE はこのあと足します（今は高卒生のアプリに出るだけです）。</div>' +
+    '<label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-weight:700"><input type="checkbox" id="kw-par"' + (n.to_parents ? ' checked' : '') + ' style="width:20px;height:20px"> 👪 保護者にも出す</label>' +
+    '<div class="sm mut" style="margin-top:4px">チェックすると、宛先の高卒生の保護者の画面（高卒部のページ）にも出ます。LINE はこのあと足します。</div>' +
     '<div class="row" style="margin-top:14px"><button class="btn" onclick="kwSave()">' + (id ? '直して保存' : '📣 出す') + '</button><button class="btn o" onclick="kwRender()">やめる</button></div></div></div>';
   kwS.target = n.target;
   moShow(h);
@@ -2588,11 +2613,12 @@ async function kwSave() {
   const ids = kwS.target === 'ids' ? [...document.querySelectorAll('.kw-ck:checked')].map(c => c.value) : [];
   if (kwS.target === 'ids' && !ids.length) { showToast('宛先の人をえらんでください'); return; }
   const row = { title, body: body || null, important: document.getElementById('kw-imp').checked, target: kwS.target, target_ids: ids };
+  const par = document.getElementById('kw-par').checked; if (par || kwS.editPar) row.to_parents = par;   // ko8（SQL ko8 の前は、チェックしなければ今までどおり保存できる）
   showLoading('保存しています...');
   try {
     if (kwS.editId) await sbPatch('kosotsu_news', 'id=eq.' + kwS.editId, Object.assign(row, { updated_at: new Date().toISOString() }));
     else await sbPost('kosotsu_news', Object.assign(row, { created_by: currentStaff.id, created_by_name: currentStaff.name }));
-  } catch (e) { hideLoading(); showToast(kwMissing(e) ? 'お知らせの表がまだありません（SQL kw1）' : '保存できませんでした'); console.error(e); return; }
+  } catch (e) { hideLoading(); showToast(/to_parents/.test(String(e && e.message || e)) ? '「保護者にも」はまだ使えません（SQL ko8 が先です）' : kwMissing(e) ? 'お知らせの表がまだありません（SQL kw1）' : '保存できませんでした'); console.error(e); return; }
   hideLoading(); showToast(kwS.editId ? '直しました' : 'お知らせを出しました');
   openKwNews();
 }
@@ -2606,7 +2632,7 @@ async function kwMini() {
   const el = document.getElementById('kt-news'); if (!el) return;
   try { if (!kwS || kwS.err) kwS = await kwLoad(); } catch (e) { kwS = { news: [], rd: {}, err: e }; }
   if (kwS.err) { el.innerHTML = ''; return; }
-  const me = currentStudent ? currentStudent.id : null;
+  const me = kwMe();
   let list = kwMineList(); if (me) { const un = list.filter(n => !(kwS.rd[n.id] || {})[me]); list = un.length ? un : list; }
   list = list.slice(0, 3);
   el.innerHTML = '<div class="card"><div class="row0"><h3 style="flex:1;margin:0">📣 お知らせ' + (me && kwUnreadN() ? ' <span class="cnt">' + kwUnreadN() + '</span>' : '') + '</h3><button class="btn o s" onclick="openKwNews()">ぜんぶ見る</button></div>' +
@@ -2630,8 +2656,8 @@ async function kaLoad(from, to) {
   if (sids.length) { try { (await sbGet('asa_sets', 'id=in.(' + sids.join(',') + ')&select=id,name') || []).forEach(s => { kaS.sets[s.id] = s.name; }); } catch (e) {} }
   for (let d = from; d <= to; d = ktAdd(d, 1)) kaS.day[d] = [];
   ds.forEach(d => (kaS.day[d.test_date] = kaS.day[d.test_date] || []).push(d));
-  if (ds.length && currentStudent) {
-    (await sbGet('asa_results', 'student_id=eq.' + currentStudent.id + '&delivery_id=in.(' + ds.map(d => d.id).join(',') + ')&select=delivery_id,score,total,finished_at,passed') || []).forEach(r => { kaS.mine[r.delivery_id] = r; });
+  if (ds.length && koMe()) {
+    (await sbGet('asa_results', 'student_id=eq.' + koMe().id + '&delivery_id=in.(' + ds.map(d => d.id).join(',') + ')&select=delivery_id,score,total,finished_at,passed') || []).forEach(r => { kaS.mine[r.delivery_id] = r; });
   }
   if (ds.length && currentStaff) {
     const rs = await sbGet('asa_results', 'delivery_id=in.(' + ds.map(d => d.id).join(',') + ')&student_id=not.is.null&finished_at=not.is.null&select=delivery_id') || [];
@@ -2649,15 +2675,15 @@ function kaDaySub(day) {
   const ds = kaS.day[day];
   if (!ds) return '9:30〜10:00（遅れても 10:00 までなら受けられます）';
   if (!ds.length) return '朝テストの配信はありません（練習はいつでも）';
-  return ds.map(d => kaTitle(d) + (d.mode === 'paper' ? '（紙）' : '') + (currentStudent && day <= getTodayJST() ? '：' + kaMineText(d) : currentStaff && kaS.cnt[d.id] != null ? '：受けた ' + kaS.cnt[d.id] + '人' : '')).join(' ／ ');
+  return ds.map(d => kaTitle(d) + (d.mode === 'paper' ? '（紙）' : '') + (koMe() && day <= getTodayJST() ? '：' + kaMineText(d) : currentStaff && kaS.cnt[d.id] != null ? '：受けた ' + kaS.cnt[d.id] + '人' : '')).join(' ／ ');
 }
 // ホームのタイルの一言
 async function kaHomeLine() {
   const t = getTodayJST();
   try {
     const ds = await kaLoad(t, t);
-    if (!ds.length) return currentStudent ? '今日の朝テストはありません。練習はいつでもできます' : '今日の配信はまだありません（配信・得点表・問題セット）';
-    if (currentStudent) return '今日 ' + ds.map(d => kaTitle(d) + ' ' + kaMineText(d)).join('・');
+    if (!ds.length) return koMe() ? (currentParent ? '今日の朝テストはありません' : '今日の朝テストはありません。練習はいつでもできます') : '今日の配信はまだありません（配信・得点表・問題セット）';
+    if (koMe()) return '今日 ' + ds.map(d => kaTitle(d) + ' ' + kaMineText(d)).join('・');
     return '今日 ' + ds.map(d => kaTitle(d) + '（受けた ' + (kaS.cnt[d.id] || 0) + '人）').join('・');
   } catch (e) { return ''; }
 }
@@ -2814,13 +2840,32 @@ function kcOverlap(a, b, slots) {
 function kcHM(ts) { return ts ? new Date(new Date(ts).getTime() + 9 * 3600000).toISOString().slice(11, 16) : ''; }
 function kcDur(min) { min = Math.max(0, Math.floor(min)); return (min >= 60 ? Math.floor(min / 60) + '時間' : '') + (min % 60) + '分'; }
 async function kcLoad() {
-  if (!currentStudent) return;
+  if (!koMe()) return;
   try {
-    const rows = await sbGet('checkins', 'student_id=eq.' + currentStudent.id + '&checkin_date=eq.' + getTodayJST() + '&select=id,created_at,checkout_time,stay_minutes&order=created_at.asc') || [];
+    const rows = await sbGet('checkins', 'student_id=eq.' + koMe().id + '&checkin_date=eq.' + getTodayJST() + '&select=id,created_at,checkout_time,stay_minutes&order=created_at.asc') || [];
     kcS.rows = rows; kcS.row = rows.length ? rows[rows.length - 1] : null;
   } catch (e) { kcS.rows = []; kcS.row = null; }
   try { const st = await sbGet('kosotsu_notice_settings', 'key=eq.main&select=value'); if (st && st[0] && st[0].value && st[0].value.deadline) kcS.dl = st[0].value.deadline; } catch (e) {}
   kcS.loaded = true;
+}
+// ko8: 保護者ホームの「今日の登校」（見るだけ）
+function kcParentHtml() {
+  const k = koKid; if (!k) return '';
+  const today = getTodayJST(), fri = new Date(today + 'T00:00:00').getDay() === 5;
+  const first = kcS.rows[0], r = kcS.row, nm = kpEsc(k.name || '') + ' さん';
+  const box = (icon, title, sub, bg, bd) => '<div style="grid-column:1/-1;background:' + bg + ';border:2px solid ' + bd + ';border-radius:18px;padding:14px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap"><div style="font-size:28px">' + icon + '</div><div style="flex:1;min-width:180px"><div style="font-size:12px;color:var(--muted)">今日の登校（' + kpMD(today) + '）</div><b style="font-size:16px">' + title + '</b>' + (sub ? '<div style="font-size:12px;color:var(--muted);margin-top:2px">' + sub + '</div>' : '') + '</div></div>';
+  if (!kcS.loaded) return box('⏳', '確かめています…', '', '#fff', '#F0E6D6');
+  const ct = (koS.pc || []).filter(c => c.contact_date === today && !c.canceled_at);
+  const ctTxt = ct.length ? '今日の連絡：' + ct.map(c => (KN_KIND[c.kind] || c.kind) + (c.at_time ? '（' + String(c.at_time).slice(0, 5) + '）' : '')).join('・') : '';
+  if (!r) {
+    if (fri) return box('🛌', nm + 'は今日はお休みの日（金曜日）です', ctTxt, '#fff', '#F0E6D6');
+    const late = kcJstMin(new Date()) > (+kcS.dl.slice(0, 2)) * 60 + (+kcS.dl.slice(3, 5));
+    return box('🏠', nm + 'はまだ登校していません', ctTxt || (late ? kcS.dl + ' をすぎています。休む・遅れるときは「欠席・遅刻・早退の連絡」からお知らせください' : kcS.dl + ' までに登校します'), late && !ct.length ? '#FFF6F2' : '#fff', late && !ct.length ? '#F0B8A8' : '#F0E6D6');
+  }
+  const inT = kcHM(first.created_at), late = inT > kcS.dl;
+  if (!r.checkout_time) return box('🏫', nm + 'は ' + inT + ' に登校しました' + (late ? '（遅刻）' : ''), 'いま在室中です' + (ctTxt ? '・' + ctTxt : ''), '#F1F8FD', '#9CC8E6');
+  const stay = kcS.rows.reduce((t, x) => t + (x.stay_minutes || 0), 0);
+  return box('🌙', nm + 'は ' + inT + '〜' + kcHM(r.checkout_time) + ' 在室しました', '今日の在室 ' + kcDur(stay) + (ctTxt ? '・' + ctTxt : ''), '#F6F7F4', '#D5DCCB');
 }
 function kcCardHtml() {
   if (!currentStudent) return '';
@@ -3122,8 +3167,8 @@ function krRange(p) {
 }
 function krEnded(d) { const t = getTodayJST(); if (d.test_date < t) return true; if (d.test_date > t) return false; return kcJstMin(new Date()) >= (+String(d.end_time || '10:00').slice(0, 2)) * 60 + (+String(d.end_time || '10:00').slice(3, 5)); }
 async function openKrRecord(sid, period) {
-  if (!currentStaff && !currentStudent) return;
-  krS = { sid: currentStudent ? currentStudent.id : (sid || ''), period: period || (krS && krS.period) || 'month', ds: [], rs: [], stu: krS && krS.stu || [] };
+  if (!currentStaff && !koMe()) return;
+  krS = { sid: koMe() ? koMe().id : (sid || ''), period: period || (krS && krS.period) || 'month', ds: [], rs: [], stu: krS && krS.stu || [] };
   showLoading('読み込み中...');
   try { await krLoad(); } catch (e) { hideLoading(); showToast('読み込めませんでした', 'error'); return; }
   hideLoading();
@@ -3140,7 +3185,7 @@ async function krLoad() {
   krS.rs = [];
   const ids = krS.ds.map(d => d.id);
   for (let i = 0; i < ids.length; i += 80) {
-    const q = 'delivery_id=in.(' + ids.slice(i, i + 80).join(',') + ')' + (currentStudent ? '&student_id=eq.' + currentStudent.id : '&student_id=not.is.null') + '&select=delivery_id,student_id,score,total,passed,finished_at';
+    const q = 'delivery_id=in.(' + ids.slice(i, i + 80).join(',') + ')' + (koMe() ? '&student_id=eq.' + koMe().id : '&student_id=not.is.null') + '&select=delivery_id,student_id,score,total,passed,finished_at';
     let part; try { part = await sbGet('asa_results', q + ',paper_check,duration_sec,calc_level,solve_sec:answers->solve_sec'); } catch (e) { try { part = await sbGet('asa_results', q + ',paper_check,duration_sec'); } catch (e2) { part = await sbGet('asa_results', q); } }
     krS.rs.push(...(part || []));
   }
@@ -3174,8 +3219,8 @@ function krRender() {
   if (!krS) return;
   if (currentStaff && !krS.sid) return krRenderAll();
   const sid = krS.sid, sum = krSum(sid);
-  const name = currentStudent ? currentStudent.name : ((krS.stu.find(s => s.id === sid) || {}).name || '');
-  let h = kpHead('📊 朝テストの記録' + (currentStaff ? '：' + kpEsc(name) : ''), kpMD(krS.from) + ' 〜 ' + kpMD(krS.to) + '・受ける時間が終わった回だけ数えます');
+  const name = koMe() ? koMe().name : ((krS.stu.find(s => s.id === sid) || {}).name || '');
+  let h = kpHead('📊 朝テストの記録' + (currentStaff || currentParent ? '：' + kpEsc(name) : ''), kpMD(krS.from) + ' 〜 ' + kpMD(krS.to) + '・受ける時間が終わった回だけ数えます');
   h += '<div style="padding:12px">';
   if (currentStaff) h += '<button onclick="krS.sid=\'\';krRender()" style="' + KP_BTN + ';margin-bottom:10px">◀ 全員の一覧</button>';
   h += krPeriodBtns();
@@ -3317,7 +3362,7 @@ function koHome(noHash) {
   let el = document.getElementById('ko-home');
   if (!el) { el = document.createElement('div'); el.id = 'ko-home'; document.body.appendChild(el); }
   el.style.display = 'block';
-  const who = currentStaff ? currentStaff.name + '（スタッフ）' : currentStudent ? currentStudent.name + ' さん' : '';
+  const who = currentStaff ? currentStaff.name + '（スタッフ）' : currentStudent ? currentStudent.name + ' さん' : currentParent ? (koKid ? koKid.name + ' さんの保護者' : '保護者') : '';
   let h = '<div class="hd"><div class="t"><b>🎓 fit 高卒部</b><div>' + kpEsc(who) + '</div></div><a href="app.html">fitアプリへ</a></div>';
   if (currentStaff) {
     h += '<div class="sec">毎日のこと</div><div class="grid">' +
@@ -3345,9 +3390,41 @@ function koHome(noHash) {
       koTile('🗓', '時間割', koS.tt || '今日の流れ・2週間・月', 'openKtTimetable()', { main: true }) +
       koTile('📣', 'お知らせ', '高卒部からのお知らせ。読んだら「確認しました」', 'openKwNews()', { n: koS.kw ? '未読 ' + koS.kw : 0, main: !!koS.kw }) +
       '</div>';
+  } else if (currentParent) {
+    h += koParentHtml();
   }
   el.innerHTML = h;
   window.scrollTo(0, 0);
+}
+// ko8: 👪 保護者のホーム（子が高卒生のときだけ）
+function koParentHtml() {
+  if (!koKid) return '<div class="tile" style="cursor:default"><b>高卒部の生徒さんとつながっていません</b><span>お子さまのアカウントとのつながりは、塾で設定します。fitアプリの保護者画面は今までどおり使えます。</span></div>';
+  let h = '';
+  if (koKids.length > 1) h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">' + koKids.map(k => '<button onclick="koPickKid(\'' + k.id + '\')" style="min-height:40px;border-radius:20px;padding:0 16px;font-size:14px;font-weight:800;cursor:pointer;font-family:inherit;' + (k.id === koKid.id ? 'border:2px solid var(--orange);background:#FFF3DC' : 'border:1.5px solid var(--border);background:#fff') + '">' + kpEsc(k.name) + ' さん</button>').join('') + '</div>';
+  const pc = (koS.pc || []).filter(c => c.contact_date >= getTodayJST() && !c.canceled_at);
+  h += '<div class="grid">' + kcParentHtml() +
+    koTile('📮', '欠席・遅刻・早退の連絡', pc.length ? '送った連絡：' + pc.slice(0, 2).map(c => kpMD(c.contact_date) + ' ' + (KN_KIND[c.kind] || c.kind)).join('・') + (pc.length > 2 ? ' ほか' : '') : '休むとき・遅れるときは、9:00 までにここから', "knOpenForm('" + koKid.id + "','parent')", { main: true }) +
+    koTile('📣', 'お知らせ', '高卒部から保護者へのお知らせ。読んだら「確認しました」', 'openKwNews()', { n: koS.kw ? '未読 ' + koS.kw : 0, main: !!koS.kw }) +
+    koTile('🗓', '時間割', koS.tt || '今日の流れ・2週間・月', 'openKtTimetable()') +
+    koTile('📊', '朝テストの記録', koS.asa || '受けた回数・点・種類ごとの伸び', 'openKrRecord()') +
+    '</div>' + (pc.length ? '<div style="background:#fff;border:1.5px solid #F0E6D6;border-radius:18px;padding:12px 16px;margin-top:12px"><b style="font-size:14px">📮 送った連絡（今日から先）</b>' + knContactRowsHtml(koS.pc || [], true) + '</div>' : '') +
+    '<div class="note">学習計画・請求・面談などは、今までどおり fitアプリの保護者画面です。</div>';
+  return h;
+}
+function koPickKid(id) {
+  const k = koKids.find(x => x.id === id); if (!k) return;
+  koKid = k; try { localStorage.setItem('ko_kid', id); } catch (e) {}
+  kcS.loaded = false; koS = Object.assign(koS, { tt: '', asa: '', kw: 0, pc: [] }); kwS = null;
+  koHome(true); koParCounts();
+}
+async function koParCounts() {
+  if (!currentParent || !koKid) return;
+  const [tt, asa] = await Promise.all([ktTodayLine(), kaHomeLine(), kcLoad(),
+    (async () => { try { kwS = await kwLoad(); } catch (e) { kwS = { news: [], rd: {}, err: e }; } })(),
+    (async () => { try { koS.pc = await knLoadFamilyRows(koKid.id) || []; } catch (e) { koS.pc = []; } })()]);
+  koS.tt = tt; koS.asa = asa; koS.kw = kwUnreadN();
+  const hm = document.getElementById('ko-home'), ov = document.getElementById('kp-ov');
+  if (hm && hm.style.display !== 'none' && (!ov || ov.style.display === 'none' || !ov.innerHTML)) koHome(true);
 }
 let koS = { kn: 0, kp: 0, mo: 0, tt: '', kw: 0, asa: '' };
 async function koCounts() {
@@ -3387,6 +3464,11 @@ function koRoute() {
     if (want === 'tt') { hide(); openKtTimetable(); return; }
     if (want === 'news') { hide(); openKwNews(); return; }
     if (want === 'self') { hide(); openKjSelf(); return; }
+  } else if (currentParent && koKid) {
+    if (want === 'contact') { koHome(true); knOpenForm(koKid.id, 'parent'); return; }
+    if (want === 'asa') { koHome(true); openKrRecord(); return; }
+    if (want === 'tt') { hide(); openKtTimetable(); return; }
+    if (want === 'news') { hide(); openKwNews(); return; }
   }
   koHome();
 }
@@ -3398,7 +3480,14 @@ async function koStart() {
   if (!r) { koGate('fitアプリでログインしてから開いてください。'); return; }
   if (r.kind === 'staff') { currentStaff = r.row; await loadMyPermissions(); koRoute(); koCounts(); return; }
   if (r.kind === 'student') { currentStudent = r.row; koRoute(); koStuCounts(); return; }
-  koGate('このページはスタッフと高卒生のページです。');
+  if (r.kind === 'parent') {
+    currentParent = r.row;
+    try { koKids = ((await fitRpc('fit_my_students', {})) || []).filter(x => x && x.school === '高卒'); } catch (e) { koKids = []; }
+    let want = ''; try { want = localStorage.getItem('ko_kid') || ''; } catch (e) {}
+    koKid = koKids.find(x => x.id === want) || koKids[0] || null;
+    koRoute(); koParCounts(); return;
+  }
+  koGate('このページはスタッフと高卒生・保護者のページです。');
 }
 koStart();
 </script>
