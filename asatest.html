@@ -155,7 +155,7 @@ u.kk{text-decoration-thickness:2px;text-underline-offset:4px;font-weight:900;col
 
 <!-- ===== 生徒ホーム（スタッフの「練習してみる」でも使う） ===== -->
 <div id="screen-home" class="screen">
-  <div class="top"><div><div class="ttl">fit単語テスト</div><div class="sub" id="home-name"></div></div><div><button id="home-back-staff" style="display:none" onclick="openStaff()">スタッフの画面</button> <a class="lnk" href="app.html">fitアプリへ</a></div></div>
+  <div class="top"><div><div class="ttl">fit単語テスト</div><div class="sub" id="home-name"></div></div><div><button id="home-back-staff" style="display:none" onclick="openStaff()">スタッフの画面</button> <a class="lnk" href="kosotsu.html">🎓 高卒部</a> <a class="lnk" href="app.html">fitアプリへ</a></div></div>
   <div id="today-wrap"></div>
   <div class="sec">練習の課題（いつでも・何回でも）</div>
   <div id="assign-wrap"></div>
@@ -215,7 +215,7 @@ u.kk{text-decoration-thickness:2px;text-underline-offset:4px;font-weight:900;col
 
 <!-- ===== スタッフ ===== -->
 <div id="screen-staff" class="screen">
-  <div class="top"><div><div class="ttl">fit単語テスト（スタッフ）</div><div class="sub" id="staff-name"></div></div><div><a class="lnk" href="app.html">← fitアプリへ</a> <button onclick="logout()">ログアウト</button></div></div>
+  <div class="top"><div><div class="ttl">fit単語テスト（スタッフ）</div><div class="sub" id="staff-name"></div></div><div><a class="lnk" href="kosotsu.html">🎓 高卒部</a> <a class="lnk" href="app.html">← fitアプリへ</a> <button onclick="logout()">ログアウト</button></div></div>
   <div class="tabs" id="staff-tabs">
     <button data-t="deliv" class="on">📅 配信</button>
     <button data-t="scores">📊 得点表</button>
@@ -1575,6 +1575,20 @@ async function delDelivery(id, n){
 }
 
 /* 得点表 */
+// ko4：裏紙に解いて自己採点した回（計算の自己採点・漢字書き取りなど q_type self）は、点を押すと 裏紙の確認の印（✓ 裏紙OK → ⚠ ちがった → なし）
+let PC_OK=false, SC_RS=[], SC_STUDS=[];
+function isSelfScored(d){ return d.mode!=='paper' && ((d.subject==='calc' && d.calc_answer!=='input') || d.q_type==='self'); }
+async function paperCheck(rid){
+  const r=SC_RS.find(x=>x.id===rid); if(!r) return;
+  const nx=!r.paper_check?'ok':r.paper_check==='ok'?'ng':null;
+  try{ await sbPatch('asa_results','id=eq.'+rid,{paper_check:nx,paper_checked_by:nx?(me&&me.name)||'':null,paper_checked_at:nx?new Date().toISOString():null}); toast(nx==='ok'?'✓ 裏紙OK にしました':nx==='ng'?'⚠ ちがった にしました':'印を外しました'); loadScores(); }catch(e){ toast(errText(e)); }
+}
+function pickPaper(did){
+  const rs=SC_RS.filter(r=>r.delivery_id===did&&r.student_id&&r.finished_at&&!r.paper_check);
+  if(!rs.length){ toast('まだ確かめていない子がいません'); return; }
+  const pick=rs.slice().sort(()=>Math.random()-.5).slice(0,3).map(r=>{ const s=SC_STUDS.find(x=>x.id===r.student_id); return s?s.name:''; }).filter(Boolean);
+  toast('裏紙を確かめる人：'+pick.join('・')+'（確かめたら点を押して ✓）'); clearTimeout(toastTimer); toastTimer=setTimeout(()=>$('toast').classList.remove('show'),9000);
+}
 function mondayOf(dateStr){ const w=dowOf(dateStr); return addDays(dateStr, w===0?-6:1-w); }
 function moveWeek(n){ weekStart=addDays(weekStart||mondayOf(todayJST()), 7*n); loadScores(); }
 async function loadScores(){
@@ -1586,13 +1600,17 @@ async function loadScores(){
     const ds=await sbGet('asa_deliveries','test_date=gte.'+ws+'&test_date=lte.'+we+'&select=*&order=test_date.asc,start_time.asc');
     const real=ds.filter(d=>!d.is_trial);
     const studs=await sbGet('students','school=eq.'+encodeURIComponent('高卒')+'&is_active=eq.true&select=id,name&order=name.asc');
-    const rs=ds.length?await sbGet('asa_results','delivery_id=in.('+ds.map(d=>d.id).join(',')+')&select=delivery_id,student_id,staff_id,score,total,passed,finished_at,wrong'):[];
+    SC_STUDS=studs;
+    // ko4：裏紙で自己採点した回は、講師がときどき裏紙を確かめて印をつける（paper_check。SQL ko4 の前は印なしで動く）
+    let rs=[]; if(ds.length){ const q='delivery_id=in.('+ds.map(d=>d.id).join(',')+')&select=id,delivery_id,student_id,staff_id,score,total,passed,finished_at,wrong'; try{ rs=await sbGet('asa_results',q+',paper_check,paper_checked_by'); PC_OK=true; }catch(e){ rs=await sbGet('asa_results',q); PC_OK=false; } }
+    SC_RS=rs;
     const map={}; rs.forEach(r=>{ if(r.student_id) map[r.delivery_id+'|'+r.student_id]=r; });
     if(!real.length){ box.innerHTML='<div class="mute" style="padding:12px">この週の配信（生徒向け）はありません</div>'; }
     else{
       let h='<table><tr><th>生徒（'+studs.length+'人）</th>'+real.map(d=>'<th>'+(d.mode==='paper'?'✏ ':'')+fmtDate(d.test_date)+'<br>'+esc(dTitle(d,true))+'</th>').join('')+'</tr>';
       h+='<tr><td class="n mute">受けた人数</td>'+real.map(d=>{ const n=rs.filter(r=>r.delivery_id===d.id&&r.student_id&&r.finished_at).length; const ng=rs.filter(r=>r.delivery_id===d.id&&r.student_id&&r.finished_at&&r.passed===false).length; return '<td class="mute">'+n+'人'+(ng?' ・ 再'+ng:'')+'</td>'; }).join('')+'</tr>';
-      studs.forEach(s=>{ h+='<tr><td class="n">'+esc(s.name)+'</td>'+real.map(d=>{ const r=map[d.id+'|'+s.id]; if(!r) return '<td class="no">—</td>'; if(!r.finished_at) return '<td class="ip">…</td>'; return '<td class="'+(r.passed===false?'ng':'')+'">'+r.score+'<span class="mute">/'+r.total+'</span></td>'; }).join('')+'</tr>'; });
+      studs.forEach(s=>{ h+='<tr><td class="n">'+esc(s.name)+'</td>'+real.map(d=>{ const r=map[d.id+'|'+s.id]; if(!r) return '<td class="no">—</td>'; if(!r.finished_at) return '<td class="ip">…</td>'; const pc=isSelfScored(d)&&PC_OK; return '<td class="'+(r.passed===false?'ng':'')+'"'+(pc?' style="cursor:pointer" title="押すと 裏紙の確認の印（✓ 確かめた → ⚠ ちがった → なし）" onclick="paperCheck(\''+r.id+'\')"':'')+'>'+r.score+'<span class="mute">/'+r.total+'</span>'+(pc&&r.paper_check?'<br><span style="font-size:11px;font-weight:800;color:'+(r.paper_check==='ok'?'#2E9E5B':'var(--red)')+'">'+(r.paper_check==='ok'?'✓ 裏紙OK':'⚠ ちがった')+'</span>':'')+'</td>'; }).join('')+'</tr>'; });
+      if(PC_OK && real.some(isSelfScored)) h+='<tr><td class="n mute">裏紙の確認</td>'+real.map(d=>isSelfScored(d)?'<td><button onclick="pickPaper(\''+d.id+'\')" style="font-size:12px;padding:3px 8px">🎲 3人えらぶ</button></td>':'<td></td>').join('')+'</tr>';
       box.innerHTML=h+'</table>';
     }
     // まちがいの多い単語（この週・生徒）
