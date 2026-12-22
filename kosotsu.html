@@ -30,7 +30,8 @@ body{margin:0;font-family:"Noto Sans JP",-apple-system,"Hiragino Kaku Gothic Pro
 <div id="gate" class="gate" style="display:none"></div>
 
 <script>
-const KOSOTSU_VERSION = '20261222ko11';   // ko11: 「登校・帰る」を「入室・退室」に（Junki 12/22）（SQL なし）
+const KOSOTSU_VERSION = '20261222ko12';   // ko12: 📨 成績のお知らせを保護者に（保護者ページに出す・メールで「できました」とだけ知らせる・保護者のメール登録）（SQL ko12・関数 kosotsu-mail）
+// (ko11) const KOSOTSU_VERSION = '20261222ko11';   // ko11: 「登校・帰る」を「入室・退室」に（Junki 12/22）（SQL なし）
 // (ko10) const KOSOTSU_VERSION = '20261222ko10';   // ko10: 見本で一通り触って直した（生徒ホームを「毎日のこと／記録と成績」に分けた・登校中の連絡ははじめ「早退」・スタッフの登校画面の見出し・古い説明文）（SQL なし）
 // (ko9) const KOSOTSU_VERSION = '20261222ko9';   // ko9: 朝テストの再テスト（asa6）を記録に出す（1回ずつの記録に「🔁 再テスト」・合格点に届かない回のうち再テストで合格した数）。再テストの配信は回数・平均に入れない
 // (ko8) const KOSOTSU_VERSION = '20261222ko8';   // ko8: 👪 保護者も高卒部のページを見られる（子の今日の登校・連絡・お知らせ・時間割・朝テストの記録）・お知らせに「保護者にも出す」と保護者の確認（SQL ko8）
@@ -2204,7 +2205,7 @@ function moVReportList() {
   h += '<div class="row0"><span class="ok">できた ' + n + '</span>／<span class="warn">まだ ' + (moS.students.length - n) + '</span>　<span class="mut sm">担任が生徒ごとに書く → 「成績のお知らせ」で確かめる → PDF（メールで送るしくみはあとで作ります）</span></div>' +
     '<div class="scroll"><table class="tt"><tr><th class="l">生徒</th><th>担任</th><th>生活面</th><th>学習面</th><th>できた</th><th></th></tr>' + moS.students.map(s => { const c = moComment(s.id);
       return '<tr><td class="l"><b>' + moEsc(s.name) + '</b></td><td>' + moEsc(moStaffName(moS.homeroom[s.id])) + '</td><td>' + f(c.life_now, c.life_plan) + '</td><td>' + f(c.study_now, c.study_plan) + '</td><td>' + (c.done ? '<span class="ok">✓</span>' : '') + '</td><td><button class="btn s" onclick="moGo(\'comment\',{stu:\'' + s.id + '\'})">✏ 書く</button> <button class="btn o s" onclick="moGo(\'report\',{stu:\'' + s.id + '\',repAll:false})">お知らせを見る</button></td></tr>'; }).join('') + '</table></div>' +
-    '<div class="row"><button class="btn o" onclick="moGo(\'report\',{repAll:true})">🖨 できた人をまとめて PDF</button><button class="btn dis" disabled>✉ 保護者にメールで送る（あとで作ります）</button></div>';
+    '<div class="row"><button class="btn o" onclick="moGo(\'report\',{repAll:true})">🖨 できた人をまとめて PDF</button><button class="btn" onclick="kqSendOpen()">📨 保護者に出してメールで知らせる</button></div>';
   return h;
 }
 async function moNewRound() {
@@ -2293,6 +2294,134 @@ async function moOpenMine() {
   } catch (e) { hideLoading(); moShow(moHead('📈 わたしの成績') + '<div class="mo-bd"><div class="card mut">' + (moMissing(e) ? 'まだ準備中です' : '読み込めませんでした。電波の良い場所でもう一度開いてください') + '</div></div>'); }
 }
 // ===== /ko1 =====
+
+// ===== ko12: 📨 成績のお知らせを保護者に（SQL ko12・関数 kosotsu-mail）=====
+// スタッフ：報告の回の「📨 保護者に出してメールで知らせる」→ えらんだ生徒の「成績のお知らせ」をそのときの見た目のまま保護者ページに出す（kosotsu_report_letters）
+//   → 保護者にメールで「できました」とだけ知らせる（成績はメールに書かない）。メールアドレスは保護者が自分で入れる（スタッフも入れられる）
+// 保護者：高卒部のページの「📨 成績のお知らせ」で見る・印刷／PDF。「✉ メールの登録」
+const KQ_MAIL_FN = FIT_SB_URL + '/functions/v1/kosotsu-mail';
+let kqS = null;
+function kqMissing(e) { return /kosotsu_report_letters|kosotsu_parent_emails|kosotsu_report_mails|kr_mail_targets|does not exist|schema cache|PGRST205|42P01/i.test(String(e && e.message || e)); }
+async function kqSendOpen() {
+  const rd = moRound(); if (!rd) return;
+  const studs = moS.students.filter(s => moComment(s.id).done);
+  showLoading('読み込み中...');
+  try {
+    const ids = studs.map(s => s.id);
+    const ps = ids.length ? await sbGet('parent_students', 'student_id=in.(' + ids.join(',') + ')&select=parent_id,student_id') || [] : [];
+    const pids = Array.from(new Set(ps.map(x => x.parent_id)));
+    const [pa, em, lt] = await Promise.all([
+      pids.length ? sbGet('parent_accounts', 'id=in.(' + pids.join(',') + ')&select=id,name,is_active') : [],
+      pids.length ? sbGet('kosotsu_parent_emails', 'parent_id=in.(' + pids.join(',') + ')&select=parent_id,email') : [],
+      sbGet('kosotsu_report_letters', 'round_id=eq.' + rd.id + '&select=id,student_id,published_at')]);
+    const lids = (lt || []).map(x => x.id);
+    const ml = lids.length ? await sbGet('kosotsu_report_mails', 'letter_id=in.(' + lids.join(',') + ')&select=letter_id,email,ok,sent_at&order=sent_at.desc') || [] : [];
+    kqS = { rd, studs, ps, pa: pa || [], em: {}, lt: lt || [], ml, pick: {} };
+    (em || []).forEach(x => { kqS.em[x.parent_id] = x.email; });
+    studs.forEach(s => { kqS.pick[s.id] = !kqS.lt.some(l => l.student_id === s.id); });
+    hideLoading(); kqSendRender();
+  } catch (e) { hideLoading(); showToast(kqMissing(e) ? 'SQL ko12 を流すと使えます' : '読み込めませんでした', 'error'); }
+}
+function kqSendRender() {
+  const S = kqS; if (!S) return;
+  const row = s => {
+    const pars = S.ps.filter(x => x.student_id === s.id).map(x => S.pa.find(p => p.id === x.parent_id)).filter(p => p && p.is_active !== false);
+    const l = S.lt.find(x => x.student_id === s.id), m = l ? S.ml.filter(x => x.letter_id === l.id) : [];
+    const pt = pars.length ? pars.map(p => '<div class="row0" style="margin:3px 0"><span class="sm">' + moEsc(p.name || '保護者') + '</span><input class="inp" id="kq-em-' + p.id + '" type="email" value="' + moEsc(S.em[p.id] || '') + '" placeholder="メールアドレス（まだ）" style="flex:1;min-width:180px;max-width:300px;padding:6px 8px;border:1.5px solid ' + (S.em[p.id] ? '#E7DCCB' : '#F0B8A8') + ';border-radius:8px;font-family:inherit"><button class="btn o s" onclick="kqSaveEmail(\'' + p.id + '\')">保存</button></div>').join('')
+      : '<div class="sm" style="color:#C0412E">保護者のログインがありません（「🔑 ログインを配る」で作れます）</div>';
+    const st = l ? '<div class="sm"><span class="ok">✓ 保護者ページに出した' + (l.published_at ? ' ' + moMD(String(l.published_at).slice(0, 10)) : '') + '</span>' + (m.length ? '　✉ ' + m.filter(x => x.ok).length + '通' + (m.some(x => !x.ok) ? '<span style="color:#C0412E">（届かなかった ' + m.filter(x => !x.ok).length + '）</span>' : '') : '　<span class="mut">メールはまだ</span>') + '</div>' : '<div class="sm mut">まだ出していません</div>';
+    return '<tr><td style="width:34px;text-align:center"><input type="checkbox" style="width:20px;height:20px"' + (S.pick[s.id] ? ' checked' : '') + ' onchange="kqS.pick[\'' + s.id + '\']=this.checked"></td><td class="l"><b>' + moEsc(s.name) + '</b>' + st + '</td><td class="l">' + pt + '</td></tr>';
+  };
+  const n = S.studs.filter(s => S.pick[s.id]).length;
+  moShow(moHead('📨 保護者に出してメールで知らせる', "moTab('report')") + '<div class="mo-bd">' +
+    '<div class="card"><b>' + moEsc(S.rd.name) + '</b>　<span class="mut sm">「できた」にした ' + S.studs.length + '人</span>' +
+    '<div class="sm" style="margin-top:6px;line-height:1.7">① チェックした人の「成績のお知らせ」を、今の見た目のまま<b>保護者の高卒部のページ</b>に出します（もう一度出すと新しい内容に置きかわります）。<br>② メールアドレスが入っている保護者に<b>「成績のお知らせができました」</b>とだけメールします（成績はメールに書きません）。</div></div>' +
+    (S.studs.length ? '<div class="scroll"><table class="tt"><tr><th></th><th class="l">生徒</th><th class="l">保護者とメール</th></tr>' + S.studs.map(row).join('') + '</table></div>' : '<div class="card mut">「できた」にした人がまだいません</div>') +
+    '<div class="row"><button class="btn" onclick="kqPublish(true)"' + (n ? '' : ' disabled') + '>📨 ' + n + '人を保護者ページに出してメールで知らせる</button><button class="btn o" onclick="kqPublish(false)"' + (n ? '' : ' disabled') + '>保護者ページに出すだけ（メールなし）</button><button class="btn o s" onclick="kqTestMail()">✉ 自分に試しに送る</button></div></div>', true);
+}
+async function kqSaveEmail(pid) {
+  const el = document.getElementById('kq-em-' + pid); const v = (el && el.value || '').trim();
+  try {
+    if (!v) { await sbDelete('kosotsu_parent_emails', 'parent_id=eq.' + pid); delete kqS.em[pid]; }
+    else {
+      if (!/^[^@\s<>"]+@[^@\s<>"]+\.[^@\s<>"]+$/.test(v)) { showToast('メールアドレスの形がちがいます', 'error'); return; }
+      await sbDelete('kosotsu_parent_emails', 'parent_id=eq.' + pid);
+      await sbPost('kosotsu_parent_emails', { parent_id: pid, email: v, updated_by: currentStaff ? currentStaff.staff_id : null }); kqS.em[pid] = v;
+    }
+    showToast('保存しました', 'success'); kqSendRender();
+  } catch (e) { showToast('保存できませんでした', 'error'); }
+}
+async function kqCallMail(body) {
+  const r = await fetch(KQ_MAIL_FN, { method: 'POST', headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ staff_id: currentStaff ? currentStaff.staff_id : '' }, body)) });
+  const j = await r.json().catch(() => ({})); if (!r.ok && !j.sent) throw new Error(j.error || ('mail ' + r.status)); return j;
+}
+async function kqTestMail() {
+  const to = prompt('試しに送るメールアドレス（自分のもの）'); if (!to) return;
+  showLoading('送っています...');
+  try { await kqCallMail({ test_to: to.trim(), title: kqS.rd.name }); hideLoading(); showToast('送りました。届いたか見てください', 'success'); }
+  catch (e) { hideLoading(); showToast('送れませんでした：' + String(e.message || e).slice(0, 60), 'error'); }
+}
+async function kqPublish(mail) {
+  const S = kqS, sids = S.studs.filter(s => S.pick[s.id]).map(s => s.id); if (!sids.length) return;
+  const nm = sids.filter(sid => S.ps.some(x => x.student_id === sid && S.em[x.parent_id])).length;
+  if (!confirm(sids.length + '人の「成績のお知らせ」を保護者ページに出します。' + (mail ? '\nメールアドレスがある保護者（' + nm + '人分）に、メールでお知らせします。' : '\nメールは送りません。') + '\nよいですか？')) return;
+  showLoading('保護者ページに出しています...');
+  const ids = [];
+  try {
+    for (const sid of sids) {
+      const html = moPaper(sid), title = S.rd.name || '成績のお知らせ';
+      const old = S.lt.find(l => l.student_id === sid);
+      if (old) { await sbPatch('kosotsu_report_letters', 'id=eq.' + old.id, { html, title, published_at: new Date().toISOString(), updated_at: new Date().toISOString(), created_by: currentStaff ? currentStaff.staff_id : null }); ids.push(old.id); }
+      else { const r = await sbPostReturn('kosotsu_report_letters', { round_id: S.rd.id, student_id: sid, title, html, created_by: currentStaff ? currentStaff.staff_id : null }); if (r && r[0]) ids.push(r[0].id); }
+    }
+    let msg = sids.length + '人分を保護者ページに出しました';
+    if (mail && ids.length) {
+      showLoading('メールを送っています...');
+      try { const j = await kqCallMail({ letters: ids }); msg += '・メール ' + (j.sent || 0) + '通' + (j.failed ? '（送れなかった ' + j.failed + '）' : ''); }
+      catch (e) { msg += '・メールは送れませんでした（' + String(e.message || e).slice(0, 40) + '）'; }
+    }
+    hideLoading(); showToast(msg, 'success'); kqSendOpen();
+  } catch (e) { hideLoading(); showToast((ids.length ? ids.length + '人分まで出したところで止まりました：' : '') + (kqMissing(e) ? 'SQL ko12 を流すと使えます' : '出せませんでした'), 'error'); }
+}
+// ---- 保護者 ----
+async function kqParentCounts() {
+  if (!currentParent || !koKid) return;
+  try {
+    const [l, m] = await Promise.all([sbGet('kosotsu_report_letters', 'student_id=eq.' + koKid.id + '&select=id,published_at&order=published_at.desc&limit=1'), sbGet('kosotsu_parent_emails', 'parent_id=eq.' + currentParent.id + '&select=email')]);
+    let seen = ''; try { seen = localStorage.getItem('kq_seen_' + koKid.id) || ''; } catch (e) {}
+    koS.rl = l && l[0] && String(l[0].published_at) > seen ? 1 : 0; koS.pm = m && m[0] ? m[0].email : '';
+  } catch (e) { koS.rl = 0; koS.pm = ''; }
+}
+async function openKqLetters(id) {
+  if (!currentParent || !koKid) return;
+  showLoading('読み込み中...');
+  try {
+    const ls = await sbGet('kosotsu_report_letters', 'student_id=eq.' + koKid.id + '&select=id,title,published_at&order=published_at.desc') || [];
+    hideLoading();
+    if (!ls.length) { moShow(moHead('📨 成績のお知らせ') + '<div class="mo-bd"><div class="card mut">まだありません。できたときは、メールでもお知らせします（「✉ メールの登録」から）。</div></div>'); return; }
+    const cur = ls.find(x => x.id === id) || ls[0];
+    const one = await sbGet('kosotsu_report_letters', 'id=eq.' + cur.id + '&select=html') || [];
+    try { localStorage.setItem('kq_seen_' + koKid.id, String(ls[0].published_at)); } catch (e) {} koS.rl = 0;
+    moShow(moHead('📨 成績のお知らせ') + '<div class="mo-bd"><div class="row0 noprint">' + (ls.length > 1 ? '<select class="sel" onchange="openKqLetters(this.value)">' + ls.map(x => '<option value="' + x.id + '"' + (x.id === cur.id ? ' selected' : '') + '>' + moEsc(x.title) + '（' + moMD(String(x.published_at).slice(0, 10)) + '）</option>').join('') + '</select>' : '<b>' + moEsc(cur.title) + '</b>') +
+      '<button class="btn s" onclick="moPrint()">🖨 印刷・PDF に保存</button></div>' + (one[0] ? one[0].html : '') + '</div>');
+  } catch (e) { hideLoading(); moShow(moHead('📨 成績のお知らせ') + '<div class="mo-bd"><div class="card mut">' + (kqMissing(e) ? 'まだ準備中です' : '読み込めませんでした。電波の良い場所でもう一度開いてください。') + '</div></div>'); }
+}
+function openKqMail() {
+  if (!currentParent) return;
+  kpOverlay(kpHead('✉ メールの登録', '成績のお知らせができたときに、このアドレスにお知らせします（成績はメールに書きません）') +
+    '<div style="padding:14px"><div style="font-size:12px;font-weight:700;margin-bottom:4px">メールアドレス</div><input type="email" id="kq-pm" value="' + kpEsc(koS.pm || '') + '" placeholder="例：fit@example.jp" style="' + KP_INP + ';margin-bottom:12px;min-height:44px">' +
+    '<button onclick="kqSaveMyMail()" style="' + KP_BTN_MAIN + ';width:100%;min-height:48px">登録する</button>' + (koS.pm ? '<button onclick="document.getElementById(\'kq-pm\').value=\'\';kqSaveMyMail()" style="width:100%;margin-top:8px;min-height:40px;border:1.5px solid var(--border);background:#fff;border-radius:10px;font-family:inherit;cursor:pointer">登録をやめる</button>' : '') + '</div>');
+}
+async function kqSaveMyMail() {
+  const v = (document.getElementById('kq-pm').value || '').trim();
+  if (v && !/^[^@\s<>"]+@[^@\s<>"]+\.[^@\s<>"]+$/.test(v)) { showToast('メールアドレスの形がちがいます', 'error'); return; }
+  try {
+    await sbDelete('kosotsu_parent_emails', 'parent_id=eq.' + currentParent.id);
+    if (v) await sbPost('kosotsu_parent_emails', { parent_id: currentParent.id, email: v, updated_by: 'parent' });
+    koS.pm = v; kpClose(); showToast(v ? '登録しました' : '登録をやめました', 'success'); koHome(true);
+  } catch (e) { showToast(kqMissing(e) ? 'まだ準備中です' : '登録できませんでした', 'error'); }
+}
+// ===== /ko12 =====
 
 
 /* ==== 🎓 高卒部ホーム（タブレットで見やすく）と入口 ==== */
@@ -3438,6 +3567,8 @@ function koParentHtml() {
     koTile('📣', 'お知らせ', '高卒部から保護者へのお知らせ。読んだら「確認しました」', 'openKwNews()', { n: koS.kw ? '未読 ' + koS.kw : 0, main: !!koS.kw }) +
     koTile('🗓', '時間割', koS.tt || '今日の流れ・2週間・月', 'openKtTimetable()') +
     koTile('📊', '朝テストの記録', koS.asa || '受けた回数・点・種類ごとの伸び', 'openKrRecord()') +
+    koTile('📨', '成績のお知らせ', koS.rl ? '新しいお知らせがあります' : '模試の成績と担任からのコメント（2〜3か月に1回）', 'openKqLetters()', { n: koS.rl ? '新着' : 0, main: !!koS.rl }) +
+    koTile('✉', 'メールの登録', koS.pm ? '登録ずみ：' + kpEsc(koS.pm) : '成績のお知らせができたときに、メールでお知らせします', 'openKqMail()') +
     '</div>' + (pc.length ? '<div style="background:#fff;border:1.5px solid #F0E6D6;border-radius:18px;padding:12px 16px;margin-top:12px"><b style="font-size:14px">📮 送った連絡（今日から先）</b>' + knContactRowsHtml(koS.pc || [], true) + '</div>' : '') +
     '<div class="note">学習計画・請求・面談などは、今までどおり fitアプリの保護者画面です。</div>';
   return h;
@@ -3452,12 +3583,13 @@ async function koParCounts() {
   if (!currentParent || !koKid) return;
   const [tt, asa] = await Promise.all([ktTodayLine(), kaHomeLine(), kcLoad(),
     (async () => { try { kwS = await kwLoad(); } catch (e) { kwS = { news: [], rd: {}, err: e }; } })(),
-    (async () => { try { koS.pc = await knLoadFamilyRows(koKid.id) || []; } catch (e) { koS.pc = []; } })()]);
+    (async () => { try { koS.pc = await knLoadFamilyRows(koKid.id) || []; } catch (e) { koS.pc = []; } })(),
+    kqParentCounts()]);
   koS.tt = tt; koS.asa = asa; koS.kw = kwUnreadN();
   const hm = document.getElementById('ko-home'), ov = document.getElementById('kp-ov');
   if (hm && hm.style.display !== 'none' && (!ov || ov.style.display === 'none' || !ov.innerHTML)) koHome(true);
 }
-let koS = { kn: 0, kp: 0, mo: 0, tt: '', kw: 0, asa: '' };
+let koS = { kn: 0, kp: 0, mo: 0, tt: '', kw: 0, asa: '', rl: 0, pm: '' };
 async function koCounts() {
   if (!currentStaff) return;
   const today = getTodayJST();
@@ -3500,6 +3632,7 @@ function koRoute() {
     if (want === 'asa') { koHome(true); openKrRecord(); return; }
     if (want === 'tt') { hide(); openKtTimetable(); return; }
     if (want === 'news') { hide(); openKwNews(); return; }
+    if (want === 'report') { koHome(true); openKqLetters(); return; }
   }
   koHome();
 }
