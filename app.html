@@ -7470,7 +7470,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261222ks241';   // ks241: 高卒生のときだけ「チェックイン／チェックアウト」を「入室／退室」と表示（kosotsu ko11 とそろえる）
+const APP_VERSION = '20261223ks242';   // ks242: 志望校・科目の理科を、文系は「基礎」だけ・理系は専門（基礎＋専門）だけに（高3は 2027年3月まで今のまま・スタッフは例外も選べる）。入力ずみの高2には次に開いたとき1回だけ科目の画面を出す（SQL sj1）
+// (ks241) const APP_VERSION = '20261222ks241';   // ks241: 高卒生のときだけ「チェックイン／チェックアウト」を「入室／退室」と表示（kosotsu ko11 とそろえる）
 // (ks240) const APP_VERSION = '20261222ks240';   // ks240: 保護者ホームに「🎓 高卒部のページ」（子が高卒生のとき・kosotsu.html の保護者ホームへ）
 // (ks239) const APP_VERSION = '20261222ks239';   // ks239（作ったときは ks236）: スタッフメニューに「🎓 高卒部のページ」（kosotsu.html＝登校・欠席連絡／朝テスト／学習計画のチェック／模試の成績を1か所に）・高卒生のホームに「🎓 高卒部のページ」カード
 // (ks238) const APP_VERSION = '20261221ks238';   // ks238: 確認MT の「🎉 新規入塾」は生徒の登録（入塾日つき）まで終わらないと MT に書かれない（Junki 12/21：お知らせしただけで登録されていなかった）。部門（高校部・中学部）をえらべる・名前と学校と学年を分けて書く・⑥ 報告・共有で区分「新規入塾」をえらんでも同じ流れへ・登録済みの子はその子として MT に書ける
@@ -13189,7 +13190,7 @@ function getProfileFieldStatus() {
   ].concat(jhsNeeded() ? [{ key: 'junior_high', label: '出身中学', filled: !!currentStudent.junior_high }] : [])   // ks60
    .concat(aspNeeded() ? [   // ks61
      { key: 'univ1', label: '第1志望', filled: !!(currentStudent.univ1 && currentStudent.faculty1) },
-     { key: 'subjects', label: '受験科目', filled: aspSubjectsOk(currentStudent.desired_subjects) }] : []);
+     { key: 'subjects', label: '受験科目', filled: aspSubjectsOk(currentStudent.desired_subjects) && !aspRecheckNeeded() }] : []);
 }
 
 // プロフィール未完了なら、生徒ホームでプロフィール入力以外を隠して完全ロックする。
@@ -13367,13 +13368,15 @@ async function saveMyProfile() {
     if (jn) { currentStudent.junior_high = jv.name; currentStudent.junior_high_code = jv.code || null; }
     currentStudent.gender = gender;
     if (courseTrackNeeded()) currentStudent.course_track = courseTrack;
+    const subjNow = parseSubjects(currentStudent.desired_subjects);
+    const sciMoved = aspNeeded() && joinSubjects(sciFit(subjNow, sciRule('my'))) !== joinSubjects(subjNow);   // ks242: 文理を変えて理科が合わなくなった
     currentStudent.club = club;
     currentStudent.birthday = birthday;
     hideLoading();
     closeProfileModal();
     placeProfileButton();
     showToast('✅ プロフィールを保存しました', 'success');
-    if (!aspComplete()) setTimeout(function () { try { openAspirationScreen(); } catch (e) {} }, 400);   // ks61: 続けて志望校・科目
+    if (!aspComplete() || sciMoved) setTimeout(function () { try { openAspirationScreen(); } catch (e) {} }, 400);   // ks61: 続けて志望校・科目
   } catch(e) {
     hideLoading();
     showToast('エラー: ' + e.message, 'error');
@@ -13389,7 +13392,7 @@ function openAspirationScreen() {
   if (ai) {
     if (aspNeeded()) {
       ai.innerHTML = '<div style="background:#FFF3E0;border:1.5px solid var(--orange);border-radius:10px;padding:9px 11px;color:#7A4A10;font-weight:700">' +
-        (aspComplete() ? '🎯 志望校・科目' : '🎯 2年生・3年生は、第1志望（大学・学部）と受験で使う科目を入れてください。') +
+        (aspRecheckNeeded() ? '🎯 理科の「基礎」と「専門」の選び方が変わりました。受験で使う科目をもう一度確かめて、下の「保存する」を押してください。' : aspComplete() ? '🎯 志望校・科目' : '🎯 2年生・3年生は、第1志望（大学・学部）と受験で使う科目を入れてください。') +
         '<br><span style="font-weight:400">第2・第3志望は決まっていればでOKです。志望校が変わったら、いつでも「じぶん」タブの「🎯 志望校・科目」から変えられます。</span></div>';
     } else {
       ai.innerHTML = '志望大学と、受験で使う予定の科目を登録できます。<b>決まっていればでOK</b>（空欄のままでも大丈夫）。変わったら、いつでも「じぶん」タブの「🎯 志望校・科目」から変えられます。';
@@ -13425,9 +13428,11 @@ async function saveMyAspiration() {
       univ1: data.univ1 || null, faculty1: data.faculty1 || null,
       univ2: data.univ2 || null, faculty2: data.faculty2 || null,
       univ3: data.univ3 || null, faculty3: data.faculty3 || null,
-      desired_subjects: data.desired_subjects || null
+      desired_subjects: data.desired_subjects || null,
+      subjects_checked: true   // ks242: 科目を確かめた（SQL sj1）
     } });
     Object.assign(currentStudent, data);
+    if (currentStudent.subjects_checked_at === null) currentStudent.subjects_checked_at = new Date().toISOString();
     hideLoading();
     closeAspirationScreen();
     try { placeProfileButton(); } catch (e) {}   // ks61: ロックを外す
@@ -14677,6 +14682,7 @@ function initStudentScreen() {
   animatePoints(document.getElementById('student-points'), s.points);
   loadTotalEarnedPoints();
   placeProfileButton();
+  aspLoadChecked();   // ks242
   updateLoginStreak();
   loadUnifiedCalendar();
   if (typeof renderStudentWithdrawNotice === 'function') renderStudentWithdrawNotice(s);
@@ -22887,7 +22893,59 @@ function aspSubjectsOk(str) {
 }
 function aspComplete() {
   if (!aspNeeded()) return true;
-  return !!(currentStudent.univ1 && currentStudent.faculty1 && aspSubjectsOk(currentStudent.desired_subjects));
+  return !!(currentStudent.univ1 && currentStudent.faculty1 && aspSubjectsOk(currentStudent.desired_subjects)) && !aspRecheckNeeded();
+}
+// ks242: 理科の選び方。文系は「基礎」だけ、理系は専門（基礎＋専門）だけ。文理がまだの子は、1科目につきどちらか1つ
+const SCI_NAMES = ['物理', '化学', '生物', '地学'];
+function sciBasic(n) { return n + '基礎'; }
+function sciFull(n) { return n + '基礎・' + n; }
+// 今の高3（2027年3月まで）は共通テスト直前なので変えない（理系でも基礎を使う子がいる）
+function sciRuleOff(st) {
+  return String((st && st.grade) || '').trim() === '3年' && getTodayJST() < '2027-04-01';
+}
+// 'basic'＝基礎だけ／'full'＝専門だけ／''＝どちらか1つ
+function sciRule(prefix) {
+  if (prefix !== 'my') return '';   // スタッフは例外（看護志望で基礎だけ など）も入れられる
+  const st = currentStudent;
+  if (!st || sciRuleOff(st)) return '';
+  return st.course_track === '文系' ? 'basic' : st.course_track === '理系' ? 'full' : '';
+}
+// 科目の一覧を決まりに合わせる（両方入っていたら専門を残す → 文系は基礎に、理系は専門に）
+function sciFit(subjects, rule) {
+  let out = subjects.slice();
+  SCI_NAMES.forEach(n => {
+    const b = sciBasic(n), f = sciFull(n);
+    if (out.includes(b) && out.includes(f)) out = out.filter(x => x !== b);
+    if (rule === 'basic') out = out.map(x => x === f ? b : x);
+    if (rule === 'full') out = out.map(x => x === b ? f : x);
+  });
+  return out;
+}
+// 同じ科目の「基礎」と「専門」は、あとから押したほうだけ残す
+function sciPick(cb) {
+  if (!cb.checked) return;
+  const n = SCI_NAMES.find(x => cb.value === sciBasic(x) || cb.value === sciFull(x));
+  if (!n) return;
+  const other = cb.value === sciBasic(n) ? sciFull(n) : sciBasic(n);
+  document.querySelectorAll('.' + cb.className).forEach(x => { if (x.value === other) x.checked = false; });
+}
+// 入力ずみの高2に、もう一度だけ科目を確かめてもらう（保存すると subjects_checked_at が入る。列がまだないときは出さない）
+function aspRecheckNeeded() {
+  const st = currentStudent;
+  if (!st || !aspNeeded() || sciRuleOff(st)) return false;
+  return st.subjects_checked_at === null && aspSubjectsOk(st.desired_subjects);
+}
+// ログインした直後の情報には subjects_checked_at が入っていないので、足りなければ取りにいく
+async function aspLoadChecked() {
+  const st = currentStudent;
+  if (!st || !aspNeeded() || st.subjects_checked_at !== undefined) return;
+  try {
+    const rows = await fitRpc('fit_my_students', {}) || [];
+    const me = rows.find(x => x.id === st.id);
+    if (!me || me.subjects_checked_at === undefined || currentStudent !== st) return;
+    st.subjects_checked_at = me.subjects_checked_at;
+    if (aspRecheckNeeded()) placeProfileButton();
+  } catch (e) {}
 }
 // ks61: 1年生には文理を聞かない（あとで変わることがあるため）
 function courseTrackNeeded() {
@@ -22944,11 +23002,23 @@ function buildSubjectFormHTML(prefix) {
     html += '<label class="subj-chip"><input type="checkbox" class="' + prefix + '-subj" value="' + s + '" checked> ' + s + '</label>';
   });
   html += '</div>';
+  const rule = sciRule(prefix);   // ks242
   SUBJECT_GROUPS.forEach(g => {
+    const sci = g.label === '理科';
     html += '<div style="font-size:11px;color:var(--muted);margin-bottom:6px">' + g.label + '</div>';
+    if (sci) {
+      const txt = rule === 'basic' ? '<b>文系</b>なので「基礎」から選びます。文理がちがうときは、先に「プロフィール編集」で直してください。'
+        : rule === 'full' ? '<b>理系</b>なので「専門」から選びます（基礎もふくみます）。文理がちがうときは、先に「プロフィール編集」で直してください。'
+        : '同じ科目の「基礎」と「専門」は、どちらか1つだけ選べます。';
+      html += '<div style="font-size:12px;line-height:1.6;background:#FFF3E0;border-radius:8px;padding:7px 10px;margin-bottom:8px">' + txt + '</div>';
+      html += '<div id="' + prefix + '-sci-note" style="display:none;font-size:12px;line-height:1.6;background:#FFF9E8;border:1.5px solid #E0A43A;border-radius:8px;padding:7px 10px;margin-bottom:8px"></div>';
+    }
     html += '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">';
     g.items.forEach(s => {
-      html += '<label class="subj-chip"><input type="checkbox" class="' + prefix + '-subj" value="' + s + '"> ' + s + '</label>';
+      const full = sci && s.indexOf('・') > 0;
+      if (sci && ((rule === 'basic' && full) || (rule === 'full' && !full))) return;
+      const label = full ? s.split('・')[1] + '（専門）' : s;
+      html += '<label class="subj-chip"><input type="checkbox" class="' + prefix + '-subj" value="' + s + '"' + (sci ? ' onchange="sciPick(this)"' : '') + '> ' + label + '</label>';
     });
     html += '</div>';
   });
@@ -22964,7 +23034,14 @@ function fillAspirationForm(prefix, data) {
     if (u) u.value = data['univ' + i] || '';
     if (f) f.value = data['faculty' + i] || '';
   }
-  const subjects = parseSubjects(data.desired_subjects);
+  const before = parseSubjects(data.desired_subjects);
+  const subjects = sciFit(before, sciRule(prefix));   // ks242
+  const note = document.getElementById(prefix + '-sci-note');
+  if (note) {
+    const changed = before.filter(x => !subjects.includes(x));
+    note.style.display = changed.length ? 'block' : 'none';
+    note.textContent = changed.length ? '前の入力「' + changed.join('」「') + '」を、上の決まりに合わせて直しました。合っているか確かめて、保存してください。' : '';
+  }
   // 既存値があればそれを反映、なければ必修のみチェック（初期状態）
   const hasData = subjects.length > 0 || data._loaded;
   document.querySelectorAll('.' + prefix + '-subj').forEach(cb => {
