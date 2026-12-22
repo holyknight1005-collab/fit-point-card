@@ -30,7 +30,8 @@ body{margin:0;font-family:"Noto Sans JP",-apple-system,"Hiragino Kaku Gothic Pro
 <div id="gate" class="gate" style="display:none"></div>
 
 <script>
-const KOSOTSU_VERSION = '20261222ko4';   // ko4: ☀ 朝テストとつなぐ（ホーム・時間割に今日の配信と点）・🎯 共テ自己採点（表 kosotsu_selfscores＝SQL ko4）・📋 浪人生出席の文（未登校のお知らせの画面）
+const KOSOTSU_VERSION = '20261222ko5';   // ko5: 🔑 ログインを配る（高卒生・保護者をまとめて発行・カード印刷）・生徒ホームの登校カードと「🏠 帰る」・登校と帰りの一覧（SQL なし）
+// (ko4) const KOSOTSU_VERSION = '20261222ko4';   // ko4: ☀ 朝テストとつなぐ（ホーム・時間割に今日の配信と点）・🎯 共テ自己採点（表 kosotsu_selfscores＝SQL ko4）・📋 浪人生出席の文（未登校のお知らせの画面）
 // (ko3) const KOSOTSU_VERSION = '20261222ko3';   // ko3: 🗓 時間割（今日の流れ・2週間・月／(卒)授業＋毎日の流れ・休館・金曜休み）・📣 お知らせ（スタッフが出す・生徒は ✓ 確認しました・まだの人。表 kosotsu_news・kosotsu_news_reads＝SQL kw1）
 // (ko2) const KOSOTSU_VERSION = '20261221ko2';   // ko2: 🎓 高卒部ホーム（スタッフ：登校・欠席連絡／朝テスト／学習計画のチェック／模試の成績／面談カルテ、生徒：朝テスト／学習計画／わたしの成績／連絡）・app.html から 学習計画（ks212）・生徒情報シート（ks213）・欠席連絡と未登校（ks221）を持ってきた
 // (ko1) 📈 模試の成績（高卒）＝成績表を AI で読む・確かめて保存・全員の一覧・まとめ・詳細・成績報告書（担任コメント・成績のお知らせ PDF）／生徒の「わたしの成績」
@@ -1382,13 +1383,14 @@ async function knMgLoad(noLoading) {
     const [contacts, notices, ci, st] = await Promise.all([
       sbGet('kosotsu_contacts', 'contact_date=eq.' + d + '&select=*&order=created_at.asc'),
       sbGet('kosotsu_notices', 'notice_date=eq.' + d + '&select=*&order=created_at.asc'),
-      sbGet('checkins', 'checkin_date=eq.' + d + '&select=student_id,created_at'),
+      sbGet('checkins', 'checkin_date=eq.' + d + '&select=student_id,created_at,checkout_time&order=created_at.asc'),   // ko5: 帰りも
       sbGet('kosotsu_notice_settings', 'key=eq.main&select=value')
     ]);
     knMg.contacts = contacts || []; knMg.notices = notices || []; knMg.settings = (st && st[0] && st[0].value) || {};
     knMg.checkin = {};
     const ids = new Set(knMg.students.map(s => s.id));
     (ci || []).forEach(r => { if (ids.has(r.student_id) && !knMg.checkin[r.student_id]) knMg.checkin[r.student_id] = r.created_at; });
+    knMg.ci = {}; (ci || []).forEach(r => { if (ids.has(r.student_id)) (knMg.ci[r.student_id] = knMg.ci[r.student_id] || []).push(r); });   // ko5
     knMgRender(); knShareLoad();   // ko4
   } catch (e) { showToast(knTableMissing(e) ? 'お知らせの表がまだありません（SQL kn1 が先です）' : '読み込めませんでした', 'error'); }
   if (!noLoading) hideLoading();
@@ -1422,6 +1424,7 @@ function knMgRender() {
   const box = (n, l, c) => '<div style="flex:1;background:#fff;border:1px solid #F0E6D6;border-radius:12px;padding:8px;text-align:center"><div style="font-size:20px;font-weight:900;color:' + c + '">' + n + '</div><div style="font-size:11px;color:var(--muted)">' + l + '</div></div>';
   h += '<div style="display:flex;gap:6px;margin-bottom:10px">' + box(nArr + '/' + m.students.length, '登校', '#2F8F56') + box(live.length, '連絡あり', '#B06A10') + box(nNot, dl + ' 未登校で連絡なし', '#C0412E') + '</div>';
   h += knShareHtml();   // ko4
+  h += kcStaffHtml();   // ko5: 登校と帰り
 
   // 連絡
   h += '<div style="' + KP_CARD + '"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><div style="flex:1;font-weight:800;font-size:13px">📮 連絡（' + live.length + '件）</div>' +
@@ -2779,6 +2782,328 @@ function knShareHtml() {
 }
 async function knShareCopy() { const el = document.getElementById('kn-share'); try { await navigator.clipboard.writeText(el.value); showToast('コピーしました'); } catch (e) { el.select(); document.execCommand('copy'); showToast('コピーしました'); } }
 
+// ===== ko5: 🔑 ログインを配る（生徒・保護者）・🏫 登校カードと「🏠 帰る」・登校と帰りの一覧 =====
+// ・ログイン配布：fit-login の issue（スタッフだけ）でランダムな6桁を発行。控えはサーバーだけ（スタッフにも見えない）。
+//   この画面を閉じるとパスワードは二度と見られないので、その場でカードを印刷する。
+//   保護者は parent_accounts＋parent_students を作ってから発行（ログインID は生徒の ID の前半＋「-hogosha」。あとでメールに変えられる）
+// ・帰る：今ある checkins（📷 チェックイン QR）の今日の行に checkout_time を入れる。ポイントは app.html の doCheckout と同じ（時間割の枠内 30分=1pt）
+// 帰る（チェックアウト）
+const KC_SLOTS = [[480, 600], [620, 710], [750, 840], [860, 950], [970, 1060], [1080, 1170], [1190, 1280]];   // app.html TIMETABLE_SLOTS と同じ（0〜6限）
+let kcS = { row: null, rows: [], dl: '09:00', loaded: false };
+function kcJstMin(d) { const j = new Date(d.getTime() + 9 * 3600000); return j.getUTCHours() * 60 + j.getUTCMinutes() + j.getUTCSeconds() / 60; }
+async function kcSlots(day) {
+  // 共通テスト期など期間別の時間割がある日は period_time_overrides の限を使う（app.html の timetableSlotsForDate と同じ考え方）
+  try {
+    const rows = await sbGet('period_time_overrides', 'start_date=lte.' + day + '&end_date=gte.' + day + '&select=weekdays,period,start_time,end_time') || [];
+    const dw = new Date(day + 'T00:00:00').getDay(), iso = dw === 0 ? 7 : dw;
+    const hit = rows.filter(o => !o.weekdays || !o.weekdays.length || o.weekdays.indexOf(iso) !== -1);
+    if (hit.length) {
+      const m = x => { const a = String(x).split(':'); return (+a[0]) * 60 + (+a[1]); };
+      return hit.map(o => [m(o.start_time), m(o.end_time)]);
+    }
+  } catch (e) {}
+  return KC_SLOTS;
+}
+function kcOverlap(a, b, slots) {
+  const x = kcJstMin(a), y = kcJstMin(b); if (y <= x) return 0;
+  let t = 0; slots.forEach(s => { const lo = Math.max(x, s[0]), hi = Math.min(y, s[1]); if (hi > lo) t += hi - lo; });
+  return t;
+}
+function kcHM(ts) { return ts ? new Date(new Date(ts).getTime() + 9 * 3600000).toISOString().slice(11, 16) : ''; }
+function kcDur(min) { min = Math.max(0, Math.floor(min)); return (min >= 60 ? Math.floor(min / 60) + '時間' : '') + (min % 60) + '分'; }
+async function kcLoad() {
+  if (!currentStudent) return;
+  try {
+    const rows = await sbGet('checkins', 'student_id=eq.' + currentStudent.id + '&checkin_date=eq.' + getTodayJST() + '&select=id,created_at,checkout_time,stay_minutes&order=created_at.asc') || [];
+    kcS.rows = rows; kcS.row = rows.length ? rows[rows.length - 1] : null;
+  } catch (e) { kcS.rows = []; kcS.row = null; }
+  try { const st = await sbGet('kosotsu_notice_settings', 'key=eq.main&select=value'); if (st && st[0] && st[0].value && st[0].value.deadline) kcS.dl = st[0].value.deadline; } catch (e) {}
+  kcS.loaded = true;
+}
+function kcCardHtml() {
+  if (!currentStudent) return '';
+  const today = getTodayJST(), fri = new Date(today + 'T00:00:00').getDay() === 5;
+  const first = kcS.rows[0], r = kcS.row;
+  const box = (inner, bg, bd) => '<div style="grid-column:1/-1;background:' + bg + ';border:2px solid ' + bd + ';border-radius:18px;padding:14px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">' + inner + '</div>';
+  const big = (label, act, color) => '<button onclick="' + act + '" style="min-height:52px;min-width:150px;border:none;border-radius:14px;color:#fff;background:' + color + ';font-size:17px;font-weight:900;cursor:pointer;font-family:inherit;padding:0 18px">' + label + '</button>';
+  if (!kcS.loaded) return box('<div style="font-size:13px;color:var(--muted)">今日の登校を確かめています…</div>', '#fff', '#F0E6D6');
+  if (!r) {
+    if (fri) return box('<div style="font-size:28px">🛌</div><div style="flex:1"><b style="font-size:16px">今日は金曜日（お休み）</b><div style="font-size:12px;color:var(--muted)">来るときは、fitアプリの QR で登校してください</div></div>', '#fff', '#F0E6D6');
+    const late = kcJstMin(new Date()) > (+kcS.dl.slice(0, 2)) * 60 + (+kcS.dl.slice(3, 5));
+    return box('<div style="font-size:28px">📷</div><div style="flex:1;min-width:180px"><b style="font-size:16px">まだ登校していません</b><div style="font-size:12px;color:' + (late ? '#C0412E' : 'var(--muted)') + '">' +
+      (late ? kcS.dl + ' をすぎています。遅れるときは「欠席・遅刻・早退の連絡」から' : kcS.dl + ' までに、入口の QR を fitアプリで読んで登校') + '</div></div>' +
+      '<a href="app.html" style="min-height:52px;display:flex;align-items:center;border-radius:14px;color:#fff;background:linear-gradient(135deg,var(--orange),var(--orange-d));font-size:16px;font-weight:900;text-decoration:none;padding:0 18px">📷 登校する（QR）</a>', '#FFF9EE', 'var(--orange)');
+  }
+  const inT = kcHM(first.created_at);
+  const late = kcHM(first.created_at) > kcS.dl;
+  if (!r.checkout_time) {
+    const min = (Date.now() - new Date(r.created_at).getTime()) / 60000;
+    return box('<div style="font-size:28px">🏫</div><div style="flex:1;min-width:180px"><b style="font-size:16px">' + inT + ' に登校' + (late ? ' <span style="font-size:12px;color:#B06A10">（遅刻）</span>' : '') + '</b>' +
+      '<div style="font-size:12px;color:var(--muted)">いま在室中・' + kcDur(min) + (kcS.rows.length > 1 ? '（今日 ' + kcS.rows.length + '回目）' : '') + '。帰るときに押してください</div></div>' +
+      big('🏠 帰る', 'kcCheckout()', 'linear-gradient(135deg,#3C8DBC,#2D6FA0)'), '#F1F8FD', '#9CC8E6');
+  }
+  const stay = kcS.rows.reduce((t, x) => t + (x.stay_minutes || 0), 0);
+  return box('<div style="font-size:28px">🌙</div><div style="flex:1;min-width:180px"><b style="font-size:16px">' + inT + '〜' + kcHM(r.checkout_time) + '　おつかれさまでした</b>' +
+    '<div style="font-size:12px;color:var(--muted)">今日の在室 ' + kcDur(stay) + '。もう一度来たときは fitアプリの QR で登校</div></div>', '#F6F7F4', '#D5DCCB');
+}
+async function kcCheckout() {
+  const r = kcS.row; if (!r || r.checkout_time || !currentStudent) return;
+  if (!confirm('帰りますか？\n今日の在室時間を記録します。')) return;
+  showLoading('記録しています…');
+  try {
+    const start = new Date(r.created_at), now = new Date();
+    const validMin = Math.floor(kcOverlap(start, now, await kcSlots(getTodayJST())));
+    const body = { checkout_time: now.toISOString(), stay_minutes: Math.floor((now - start) / 60000), valid_minutes: validMin };
+    const patch = async (b) => {
+      const res = await fetch(SB_URL + '/rest/v1/checkins?id=eq.' + r.id + '&checkout_time=is.null', { method: 'PATCH', headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY, 'Content-Type': 'application/json', Prefer: 'return=representation' }, body: JSON.stringify(b) });
+      if (!res.ok) throw new Error(await res.text());
+      return res.json();
+    };
+    let done;
+    try { done = await patch(body); } catch (e1) { if (!/valid_minutes|column|PGRST/i.test(String(e1.message))) throw e1; const b2 = Object.assign({}, body); delete b2.valid_minutes; done = await patch(b2); }
+    // 先に記録が入ったときだけポイント（2回押しても二重につかない）
+    let pts = 0;
+    if (done && done.length) {
+      try { await fitRpc('fit_touch_checkin', {}); } catch (e) {}
+      pts = Math.floor(validMin / 30);
+      if (pts > 0) { try { await fitRpc('fit_award_points', { p_type: 'checkin', p_points: pts, p_reason: 'チェックアウト（授業時間 ' + validMin + '分）', p_ref: null }); } catch (e) { pts = 0; } }
+    }
+    try { if (localStorage.getItem('fit_checkin_student_id') === currentStudent.id) ['fit_checkin_start', 'fit_checkin_student_id', 'fit_checkin_location'].forEach(k => localStorage.removeItem(k)); } catch (e) {}
+    hideLoading();
+    showToast(done && done.length ? '🏠 おつかれさまでした' + (pts ? '（+' + pts + 'pt）' : '') : 'もう帰りの記録が入っていました', done && done.length ? 'success' : 'info');
+  } catch (e) { hideLoading(); showToast('記録できませんでした。もう一度押してください', 'error'); }
+  await kcLoad();
+  if (document.getElementById('ko-home') && document.getElementById('ko-home').style.display !== 'none') koHome(true);
+}
+// スタッフ：その日の登校と帰り（kn 画面）
+function kcStaffHtml() {
+  const m = knMg; if (!m || !m.ci) return '';
+  const dl = (m.settings && m.settings.deadline) || '09:00';
+  const rows = m.students.map(s => {
+    const list = m.ci[s.id] || [];
+    const f = list[0], last = list[list.length - 1];
+    return { s: s, f: f, last: last, n: list.length };
+  });
+  const nIn = rows.filter(x => x.last && !x.last.checkout_time).length, nOut = rows.filter(x => x.last && x.last.checkout_time).length, nNo = rows.filter(x => !x.f).length;
+  let h = '<div style="' + KP_CARD + '"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap"><div style="flex:1;font-weight:800;font-size:13px">🏫 登校と帰り</div>' +
+    kpTag('在室 ' + nIn, 'ok') + kpTag('帰った ' + nOut, '') + kpTag('来ていない ' + nNo, nNo ? 'due' : '') + '</div>' +
+    '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:4px 10px">';
+  rows.forEach(x => {
+    const t = !x.f ? '<span style="color:var(--muted)">—</span>'
+      : '<span style="' + (kcHM(x.f.created_at) > dl ? 'color:#B06A10;font-weight:700' : '') + '">' + kcHM(x.f.created_at) + '</span>〜' +
+        (x.last.checkout_time ? kcHM(x.last.checkout_time) : '<span style="color:#2F8F56;font-weight:700">在室</span>') + (x.n > 1 ? '<span style="font-size:10px;color:var(--muted)">（' + x.n + '回）</span>' : '');
+    h += '<div style="display:flex;gap:6px;font-size:12px;border-top:1px dashed var(--border);padding:4px 0"><span style="flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + kpEsc(x.s.name) + '</span><span>' + t + '</span></div>';
+  });
+  h += '</div><div style="font-size:11px;color:var(--muted);margin-top:6px">登校は fitアプリの 📷 QR、帰りは生徒が高卒部のページの「🏠 帰る」（または fitアプリのチェックアウト）。' + dl + ' より後の登校はオレンジ。</div></div>';
+  return h;
+}
+
+// 🔑 ログインを配る（スタッフ）
+let klS = null;
+function klPageUrl() { try { return new URL('app.html', location.href).href.replace(/[?#].*$/, ''); } catch (e) { return 'https://app.fit-ehime.com/app.html'; } }
+async function klPwCall(action, body) {
+  const h = { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json' };
+  try { await fitRefresh(); } catch (e) {}
+  const s = fitLoadSession();
+  if (!s || !s.access_token) return { ok: false, error: 'not_logged_in' };
+  h['x-fit-token'] = s.access_token;
+  try {
+    const r = await fitRawFetch(FIT_SB_URL + '/functions/v1/fit-login', { method: 'POST', headers: h, body: JSON.stringify(Object.assign({ action: action, page_url: klPageUrl() }, body || {})) });
+    return await r.json();
+  } catch (e) { return { ok: false, error: 'network' }; }
+}
+function klErr(j) {
+  if (!j) return '通信がうまくいきませんでした';
+  return ({ not_allowed: 'この操作はできません（ログインし直してください）', not_logged_in: 'ログインし直してください', student_unusable: '退塾・名簿だけなどのため発行できません', network: '通信がうまくいきませんでした', server: 'サーバーでうまく処理できませんでした', not_found: '見つかりませんでした' })[j.error] || ('うまくいきませんでした（' + (j.error || '?') + '）');
+}
+async function openKlLogin() {
+  if (!currentStaff) return;
+  klS = { stu: [], par: {}, info: {}, pinfo: {}, pick: {}, filter: 'all', res: null };
+  showLoading('読み込み中...');
+  try {
+    klS.stu = await sbGet('students', 'school=eq.高卒&is_active=not.is.false&roster_only=not.is.true&select=id,name,name_kana,email,last_active_date&order=name_kana.asc.nullslast,name') || [];
+    await klLoadParents();
+  } catch (e) { hideLoading(); showToast('読み込めませんでした', 'error'); return; }
+  hideLoading();
+  klRender();
+  klLoadInfo();
+}
+async function klLoadParents() {
+  klS.par = {};
+  const ids = klS.stu.map(s => s.id);
+  if (!ids.length) return;
+  const links = [];
+  for (let i = 0; i < ids.length; i += 60) links.push(...(await sbGet('parent_students', 'student_id=in.(' + ids.slice(i, i + 60).join(',') + ')&select=parent_id,student_id') || []));
+  const pids = Array.from(new Set(links.map(l => l.parent_id)));
+  const accts = [];
+  for (let i = 0; i < pids.length; i += 60) accts.push(...(await sbGet('parent_accounts', 'id=in.(' + pids.slice(i, i + 60).join(',') + ')&select=id,login_id,name,is_active,last_login') || []));
+  links.forEach(l => { const a = accts.find(x => x.id === l.parent_id); if (a) (klS.par[l.student_id] = klS.par[l.student_id] || []).push(a); });
+}
+// パスワードの状態（方式・いつ・だれ）を少しずつ聞く
+async function klLoadInfo() {
+  const jobs = [];
+  klS.stu.forEach(s => { jobs.push(['s', s.id]); (klS.par[s.id] || []).forEach(p => jobs.push(['p', p.id])); });
+  let i = 0;
+  const run = async () => {
+    while (i < jobs.length && klS) {
+      const [k, id] = jobs[i++];
+      const j = await klPwCall('pwinfo', k === 's' ? { student_id: id } : { parent_id: id });
+      if (!klS) return;
+      (k === 's' ? klS.info : klS.pinfo)[id] = j && j.ok ? j : { err: true };
+    }
+  };
+  let t = setInterval(() => { if (klS && !klS.res && document.getElementById('kl-list')) klRender(true); }, 1200);
+  await Promise.all([run(), run(), run(), run()]);
+  clearInterval(t);
+  if (klS && !klS.res) klRender(true);
+}
+function klStatus(inf) {
+  if (!inf) return kpTag('確かめ中…', '');
+  if (inf.err) return kpTag('読めない', '');
+  if (inf.pw_mode !== 'password') return kpTag('まだ', 'due');
+  const d = String(inf.set_at || '').slice(5, 10).replace('-', '/');
+  return inf.set_by === 'staff' ? kpTag('発行ずみ ' + d, 'rep') : kpTag('自分のパスワード ' + d, 'ok');
+}
+function klNeedS(s) { const i = klS.info[s.id]; return !i || i.err || i.pw_mode !== 'password'; }
+function klNeedP(s) { const ps = klS.par[s.id] || []; if (!ps.length) return true; return ps.some(p => { const i = klS.pinfo[p.id]; return !i || i.err || i.pw_mode !== 'password'; }); }
+function klRender(keepScroll) {
+  if (!klS) return;
+  const ov = document.getElementById('kp-ov'); const top = keepScroll && ov ? ov.scrollTop : 0;
+  const list = klS.stu.filter(s => klS.filter === 'stu' ? klNeedS(s) : klS.filter === 'par' ? klNeedP(s) : true);
+  const nPick = Object.keys(klS.pick).filter(k => klS.pick[k]).length;
+  const nS = klS.stu.filter(klNeedS).length, nP = klS.stu.filter(klNeedP).length;
+  let h = kpHead('🔑 ログインを配る（高卒生・保護者）', '発行したパスワードは、この画面を閉じると二度と見られません。その場でカードを印刷して渡してください');
+  h += '<div style="padding:12px">';
+  h += '<div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap">' +
+    [['all', '全員 ' + klS.stu.length], ['stu', '生徒がまだ ' + nS], ['par', '保護者がまだ ' + nP]].map(t => '<button onclick="klS.filter=\'' + t[0] + '\';klRender()" style="flex:1;min-height:40px;border-radius:9px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit;' +
+      (klS.filter === t[0] ? 'border:2px solid var(--orange);background:#FFF3DC' : 'border:1.5px solid var(--border);background:#fff') + '">' + t[1] + '</button>').join('') + '</div>';
+  h += '<div style="' + KP_CARD + ';padding:8px 10px" id="kl-list">' +
+    '<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);padding:2px 0 6px"><label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" onchange="klPickAll(this.checked)"' + (list.length && list.every(s => klS.pick[s.id]) ? ' checked' : '') + ' style="width:18px;height:18px">ここに出ている全員</label><span style="margin-left:auto">生徒 ／ 保護者</span></div>';
+  if (!list.length) h += '<div style="font-size:12px;color:var(--muted);padding:8px 0">この条件の人はいません</div>';
+  list.forEach(s => {
+    const ps = klS.par[s.id] || [];
+    h += '<label style="display:flex;align-items:center;gap:8px;border-top:1px dashed var(--border);padding:7px 0;cursor:pointer">' +
+      '<input type="checkbox" onchange="klS.pick[\'' + s.id + '\']=this.checked;klRender(true)"' + (klS.pick[s.id] ? ' checked' : '') + ' style="width:18px;height:18px;flex-shrink:0">' +
+      '<div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:700">' + kpEsc(s.name) + (s.last_active_date ? ' <span style="font-size:10px;color:#2F8F56;font-weight:400">ログインしたことあり</span>' : '') + '</div>' +
+      '<div style="font-size:10.5px;color:var(--muted);word-break:break-all">' + kpEsc(s.email || '（ID なし）') + '</div></div>' +
+      '<div style="text-align:right;flex-shrink:0">' + klStatus(klS.info[s.id]) + '<br>' + (ps.length ? ps.map(p => klStatus(klS.pinfo[p.id])).join('') : kpTag('保護者 なし', 'due')) + '</div></label>';
+  });
+  h += '</div>';
+  h += '<div style="position:sticky;bottom:0;background:var(--bg);padding:8px 0 2px;display:flex;gap:8px;flex-wrap:wrap">' +
+    '<button onclick="klIssue(\'s\')" style="' + KP_BTN_MAIN + ';flex:1;min-height:48px"' + (nPick ? '' : ' disabled') + '>🔑 生徒のパスワードを発行（' + nPick + '人）</button>' +
+    '<button onclick="klIssue(\'p\')" style="' + KP_BTN_MAIN + ';flex:1;min-height:48px;background:linear-gradient(135deg,#4BA36B,#2F8F56)"' + (nPick ? '' : ' disabled') + '>👪 保護者のログインを発行（' + nPick + '人）</button></div>';
+  h += '<div style="font-size:11px;color:var(--muted);line-height:1.6;margin-top:8px">・発行すると、その人の今のパスワードは使えなくなります（自分のパスワードに変えた人も）。<br>・保護者のログインがまだない子は、ここで作ります（ログインID＝生徒の ID の前半＋「-hogosha」）。保護者は fitアプリで欠席・遅刻の連絡と、見せる設定にした学習計画が見られます。<br>・ログインしたら、右上の「🔑」から自分だけのパスワードに変えてもらってください。</div>';
+  h += '</div>';
+  kpOverlay(h);
+  if (keepScroll && ov) ov.scrollTop = top;
+}
+function klPickAll(on) {
+  const list = klS.stu.filter(s => klS.filter === 'stu' ? klNeedS(s) : klS.filter === 'par' ? klNeedP(s) : true);
+  list.forEach(s => { klS.pick[s.id] = on; });
+  klRender(true);
+}
+function klParentLoginId(s) {
+  const local = String(s.email || '').split('@')[0].toLowerCase().replace(/[^a-z0-9._-]/g, '');
+  return (local || ('kosotsu-' + String(s.id).slice(0, 8))) + '-hogosha';
+}
+async function klEnsureParent(s) {
+  const have = klS.par[s.id] || [];
+  if (have.length) return have;
+  let lid = klParentLoginId(s);
+  const dup = await sbGet('parent_accounts', 'login_id=eq.' + encodeURIComponent(lid) + '&select=id') || [];
+  if (dup.length) lid = lid.replace(/-hogosha$/, '') + '-hogosha' + Math.floor(Math.random() * 90 + 10);
+  const junk = 'pw-' + Array.from(crypto.getRandomValues(new Uint8Array(9)), b => b.toString(16).padStart(2, '0')).join('');   // すぐ下で発行する（この値ではだれも入れない）
+  const created = await sbPostReturn('parent_accounts', { login_id: lid, pin: junk, name: s.name + ' さんの保護者', note: '高卒部のページで作成（' + getTodayJST() + ' ' + (currentStaff ? currentStaff.name : '') + '）', is_active: true });
+  const a = Array.isArray(created) ? created[0] : created;
+  if (!a || !a.id) throw new Error('保護者を作れませんでした');
+  await sbPost('parent_students', { parent_id: a.id, student_id: s.id, relation: null });
+  klS.par[s.id] = [a];
+  return [a];
+}
+async function klIssue(kind) {
+  const ids = Object.keys(klS.pick).filter(k => klS.pick[k]);
+  const studs = klS.stu.filter(s => ids.indexOf(s.id) !== -1);
+  if (!studs.length) return;
+  const already = studs.filter(s => kind === 's' ? !klNeedS(s) : !klNeedP(s)).length;
+  const msg = (kind === 's' ? '生徒 ' : '保護者 ') + studs.length + '人分のパスワードを発行します。' +
+    (already ? '\n\n⚠ このうち ' + already + '人は、もうパスワードがあります。発行すると今のパスワードは使えなくなります。' : '') +
+    (kind === 'p' && studs.some(s => !(klS.par[s.id] || []).length) ? '\n\n保護者のログインがまだない子は、ここで作ります。' : '') + '\n\nよいですか？';
+  if (!confirm(msg)) return;
+  const out = [];
+  for (let i = 0; i < studs.length; i++) {
+    const s = studs[i];
+    showLoading('発行しています… ' + (i + 1) + ' / ' + studs.length + '（' + s.name + '）');
+    try {
+      if (kind === 's') {
+        const j = await klPwCall('issue', { student_id: s.id, send_mail: false });
+        out.push(j.ok ? { kind: 's', name: s.name, id: j.email || s.email, password: j.password } : { kind: 's', name: s.name, error: klErr(j) });
+        if (j.ok) klS.info[s.id] = { pw_mode: 'password', set_by: 'staff', set_at: new Date().toISOString() };
+      } else {
+        const ps = await klEnsureParent(s);
+        for (const p of ps) {
+          const j = await klPwCall('issue', { parent_id: p.id, send_mail: false });
+          out.push(j.ok ? { kind: 'p', name: s.name, pname: p.name, id: p.login_id, password: j.password } : { kind: 'p', name: s.name, error: klErr(j) });
+          if (j.ok) klS.pinfo[p.id] = { pw_mode: 'password', set_by: 'staff', set_at: new Date().toISOString() };
+        }
+      }
+    } catch (e) { out.push({ kind: kind, name: s.name, error: 'うまくいきませんでした' }); }
+  }
+  hideLoading();
+  klS.res = out; klS.pick = {};
+  klShowResults();
+}
+function klShowResults() {
+  const out = klS.res || [];
+  const ok = out.filter(r => r.password), ng = out.filter(r => !r.password);
+  let h = kpHead('✅ ' + ok.length + '人分を発行しました', 'この画面を閉じると、パスワードは二度と見られません').replace('onclick="kpClose()"', 'onclick="if(confirm(\'閉じると、パスワードはもう見られません。印刷はすみましたか？\')){klS.res=null;kpClose()}"');
+  h += '<div style="padding:12px">';
+  h += '<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap"><button onclick="klPrint()" style="' + KP_BTN_MAIN + ';flex:2;min-height:48px">🖨 ' + ok.length + '人分のカードを印刷する</button>' +
+    '<button onclick="klCopy()" style="' + KP_BTN + ';flex:1;min-height:48px">📋 表をコピー</button></div>';
+  h += '<div style="' + KP_CARD + ';padding:8px 10px">';
+  ok.forEach(r => {
+    h += '<div style="border-top:1px dashed var(--border);padding:6px 0;display:flex;align-items:center;gap:8px"><div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:700">' + kpEsc(r.name) + (r.kind === 'p' ? ' <span style="font-size:11px;color:#2F8F56">の保護者</span>' : '') + '</div>' +
+      '<div style="font-size:10.5px;color:var(--muted);word-break:break-all">' + kpEsc(r.id) + '</div></div><div style="font-size:18px;font-weight:900;letter-spacing:2px;font-family:monospace">' + kpEsc(r.password) + '</div></div>';
+  });
+  if (ng.length) h += '<div style="font-size:12px;font-weight:800;color:#C0412E;margin-top:8px">発行できなかった人（' + ng.length + '）</div>' + ng.map(r => '<div style="font-size:12px">・' + kpEsc(r.name) + '：' + kpEsc(r.error) + '</div>').join('');
+  h += '</div><button onclick="if(confirm(\'閉じると、パスワードはもう見られません。印刷はすみましたか？\')){klS.res=null;klRender()}" style="' + KP_BTN + ';width:100%;min-height:44px">一覧にもどる</button></div>';
+  kpOverlay(h);
+}
+function klCopy() {
+  const ok = (klS.res || []).filter(r => r.password);
+  const tsv = ['名前\t種類\tログインID\tパスワード'].concat(ok.map(r => [r.name, r.kind === 'p' ? '保護者' : '生徒', r.id, r.password].join('\t'))).join('\n');
+  try { navigator.clipboard.writeText(tsv).then(() => showToast('コピーしました（エクセルに貼れます）', 'success'), () => showToast('コピーできませんでした', 'error')); } catch (e) { showToast('コピーできませんでした', 'error'); }
+}
+function klLoadQr() {
+  return new Promise((resolve, reject) => {
+    if (window.qrcode) { resolve(); return; }
+    const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js';
+    s.onload = () => resolve(); s.onerror = () => reject(new Error('qr')); document.head.appendChild(s);
+  });
+}
+async function klPrint() {
+  const ok = (klS.res || []).filter(r => r.password); if (!ok.length) return;
+  const url = klPageUrl();
+  let qr = '';
+  try { await klLoadQr(); const q = window.qrcode(0, 'M'); q.addData(url + '?openExternalBrowser=1'); q.make(); qr = q.createImgTag(4, 0); } catch (e) {}
+  const w = window.open('', '_blank');
+  if (!w) { showToast('印刷の画面を開けませんでした（ポップアップを許可してください）', 'error'); return; }
+  const E = kpEsc;
+  const card = r => {
+    const p = r.kind === 'p';
+    return '<div class="card' + (p ? ' par' : '') + '"><div class="tg">' + (p ? '保護者用' : '高卒部 生徒用') + '</div><h1>fitアプリ ログイン情報</h1><div class="nm">' + E(r.name) + (p ? ' さんの保護者さま' : ' さん') + '</div>' +
+      '<div class="row"><div style="flex:1"><div class="l">ログインID</div><div class="v">' + E(r.id) + '</div><div class="l">パスワード</div><div class="p">' + E(r.password) + '</div></div><div>' + qr + '</div></div>' +
+      '<div class="n">① QR を読むか ' + E(url) + ' を開く　② ID とパスワードでログイン　③ 右上の「🔑」から自分だけのパスワードに変える' +
+      (p ? '<br>欠席・遅刻の連絡と、塾からのお知らせが見られます。' : '<br>ログインしたら「🎓 高卒部のページ」から、時間割・お知らせ・朝テスト・成績が見られます。') + 'このカードは人に見せないでください。</div></div>';
+  };
+  w.document.write('<!doctype html><html><head><meta charset="utf-8"><title>fitアプリ ログイン情報（高卒部）</title><style>@page{size:A4;margin:10mm}body{font-family:"Noto Sans JP",sans-serif;margin:0}' +
+    '.wrap{display:flex;flex-wrap:wrap;gap:4mm}.card{width:92mm;border:1.5px dashed #999;border-radius:4mm;padding:5mm 6mm;box-sizing:border-box;break-inside:avoid;page-break-inside:avoid;position:relative}' +
+    '.tg{position:absolute;top:4mm;right:5mm;font-size:9px;font-weight:700;color:#fff;background:#E8892B;border-radius:3mm;padding:1px 6px}.par .tg{background:#2F8F56}' +
+    'h1{font-size:14px;margin:0 0 1mm}.nm{font-size:13px;font-weight:700}.l{font-size:9.5px;color:#666;margin-top:2mm}.v{font-size:12px;font-weight:700;word-break:break-all}.p{font-size:22px;font-weight:800;letter-spacing:2px;font-family:monospace}' +
+    '.row{display:flex;gap:4mm;align-items:flex-end}.n{font-size:9px;color:#444;line-height:1.55;margin-top:2.5mm}img{width:22mm;height:22mm}</style></head><body><div class="wrap">' +
+    ok.map(card).join('') + '</div><script>setTimeout(function(){window.print()},300)<\/script></body></html>');
+  w.document.close();
+}
+// ===== /ko5 =====
 function koCss() {
   if (document.getElementById('ko-css')) return;
   const st = document.createElement('style'); st.id = 'ko-css';
@@ -2824,11 +3149,12 @@ function koHome(noHash) {
       koTile('📈', '模試の成績', '成績表を読み込む・全員の一覧・まとめ・詳細・成績報告書', 'openMoshiManage()', { main: true, n: koS.mo }) +
       koTile('🎯', '共テ自己採点', '全員の自己採点の表・代わりに入れる・エクセルに貼る', 'openKjSelf()') +
       koTile('🗂', '面談カルテ', '学習計画を作る・生徒情報シート（fitアプリの面談カルテ）', '', { href: 'app.html' }) +
-      '</div><div class="sec">これから</div><div class="grid">' +
+      '</div><div class="sec">準備・これから</div><div class="grid">' +
+      koTile('🔑', 'ログインを配る', '高卒生と保護者のパスワードをまとめて発行・カードを印刷', 'openKlLogin()') +
       koTile('🪑', '自習室の席', '毎月の席替え', '', { soon: true }) +
       '</div><div class="note">高卒部の機能は、これからこのページに入れていきます。ログインとデータは fitアプリと同じです。面談カルテと保護者の画面は、今は fitアプリのままです。</div>';
   } else if (currentStudent) {
-    h += '<div class="grid">' +
+    h += '<div class="grid">' + kcCardHtml() +
       koTile('☀', '朝テスト', koS.asa || '9:00〜10:00 の朝テストと、ふだんの練習', '', { href: 'asatest.html', main: true }) +
       koTile('📋', 'わたしの学習計画', '面談で決めたこと・進み具合を報告', 'kpOpenStudent()') +
       koTile('📈', 'わたしの成績', '模試の点・偏差値・判定。詳細で成績表の中身ぜんぶ', 'moOpenMine()') +
@@ -2853,7 +3179,7 @@ async function koCounts() {
 }
 async function koStuCounts() {
   if (!currentStudent) return;
-  const [tt, asa] = await Promise.all([ktTodayLine(), kaHomeLine(), (async () => { try { kwS = await kwLoad(); } catch (e) { kwS = { news: [], rd: {}, err: e }; } })()]);
+  const [tt, asa] = await Promise.all([ktTodayLine(), kaHomeLine(), kcLoad(), (async () => { try { kwS = await kwLoad(); } catch (e) { kwS = { news: [], rd: {}, err: e }; } })()]);
   koS.tt = tt; koS.asa = asa; koS.kw = kwUnreadN();
   if (document.getElementById('ko-home') && document.getElementById('ko-home').style.display !== 'none' && !location.hash) koHome(true);
 }
@@ -2869,6 +3195,7 @@ function koRoute() {
     if (want === 'tt') { hide(); openKtTimetable(); return; }
     if (want === 'news') { hide(); openKwNews(); return; }
     if (want === 'self') { hide(); openKjSelf(); return; }
+    if (want === 'login') { koHome(true); openKlLogin(); return; }
   } else if (currentStudent) {
     if (want === 'mine') { hide(); moOpenMine(); return; }
     if (want === 'plan') { koHome(true); kpOpenStudent(); return; }
