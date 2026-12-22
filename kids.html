@@ -356,7 +356,9 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「保護者・生徒情報管理」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261222kd56';   // kd56：月2回の申請を1回ずつ確定（いつもの回は先に確定・ちがう曜日の回は「🕒 後日決める回」へ）・振替権利の追加付与に名前検索と「まとめて何回分」（SQL kc11・pe-line pl8）
+const KD_VERSION = '20261222kd57';   // kd57：教室の生徒の画面に「👨‍👩‍👧 兄弟姉妹とつなぐ」（保護者が1人しか登録していないとき、スタッフが同じ保護者のアカウントにつなぐ・外す）・同じ名前のくらべ方で﨑と崎、髙と高などを同じ字とみる（SQL なし）
+// kd56 のメモ ↓
+//   // kd56：月2回の申請を1回ずつ確定（いつもの回は先に確定・ちがう曜日の回は「🕒 後日決める回」へ）・振替権利の追加付与に名前検索と「まとめて何回分」（SQL kc11・pe-line pl8）
 // kd55：「📖 教室の使い方」に「⏳ 受講申請を確定する」のページ（SQL なし）
 // kd54 のメモ ↓
 //   // kd54：教室の受講申請を承認制に（保護者の申請は全部 承認待ち→スタッフが確定・むずかしい→LINE で「確定しました！」）・27日すぎの月2回は「この3日程から2つ」・連絡まだ来ていない子・回の人数（今◯人・あと◯人）を保護者にも。25日18時の未申請リマインド・毎晩21時のスタッフへのまとめは pe-line pl7＋pg_cron。SQL kc9
@@ -2999,8 +3001,10 @@ async function kcOfferSendForm(ym) {
   };
 }
 // 教室の子に保護者アカウント連携（保護者・生徒情報管理と同じ：メールの保護者がいなければ作って6桁を発行）。つないでも個別（PE）の画面には出ない（is_pe=false のまま）
-function kcParentForm(k) {
-  openOv('<div class="modal-h"><b>👪 ' + esc(k.name || '') + ' の保護者アカウント連携</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
+// sib（kd57）：保護者がまだいない兄弟姉妹も、いっしょに同じ保護者につなぐ
+function kcParentForm(k, sib) {
+  openOv('<div class="modal-h"><b>👪 ' + esc(k.name || '') + (sib ? '・' + esc(sib.name || '') : '') + ' の保護者アカウント連携</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
+    (sib ? '<div class="msg info" style="display:block;margin-top:0;margin-bottom:8px">2人とも、まだ保護者のアカウントがありません。ここで登録すると、2人とも同じ保護者につながります。</div>' : '') +
     '<div class="muted">保護者が、アプリで教室の日程を見たり、月の申請を出したりできるようになります。個別レッスンの画面には出ません。</div>' +
     '<label class="lbl" for="kp-name">保護者のお名前</label><input class="in" id="kp-name" placeholder="例：石田 花子">' +
     '<label class="lbl" for="kp-mail">メールアドレス（ログインID になります）</label><input class="in" id="kp-mail" type="email" autocapitalize="off" spellcheck="false">' +
@@ -3015,7 +3019,7 @@ function kcParentForm(k) {
     try {
       const parent = await rpc('kids_parent_upsert', { p_mail: mail, p_name: name }), isNew = !!(parent && parent.is_new);   // kd37
       if (!parent || !parent.id) throw new Error('保護者を登録できませんでした');
-      await apiPatch('kids_children', 'id=eq.' + encodeURIComponent(k.id), { parent_id: parent.id, updated_at: new Date().toISOString() });
+      for (const x of sib ? [k, sib] : [k]) await apiPatch('kids_children', 'id=eq.' + encodeURIComponent(x.id), { parent_id: parent.id, updated_at: new Date().toISOString() });
       const issue = isNew ? await pwCall('issue', { parent_id: parent.id, send_mail: send }, true) : null;
       await paneCls();
       showMade({ parent: parent, isNew: isNew, issue: issue }, name, mail, send);
@@ -3552,6 +3556,10 @@ function kcEnrForm(e) {
   $('#ke-del').onclick = () => kcDeleteKid(k);
   $('#ke-go').insertAdjacentHTML('afterend', k.parent_id ? '<div class="row" style="margin-top:8px;align-items:center"><span class="muted" style="flex:1">👪 保護者のアカウントと、つないであります。<span id="ke-pmail"></span></span>' + (PERM.register || PERM.classAdmin || PERM.setter ? '<button class="btn ghost sm" id="ke-issue">🔑 パスワード再発行</button>' : '') + '</div>' : '<button class="btn ghost sm" id="ke-par" style="margin-top:10px">👪 保護者アカウント連携（月の申請をアプリで）</button>');   // kd25
   const kp = $('#ke-par'); if (kp) kp.onclick = () => kcParentForm(k);
+  // kd57：兄弟姉妹（同じ保護者につながっている子）とつなぐ
+  const sibs = k.parent_id ? Object.values(KC.kids).filter(x => x.id !== k.id && x.parent_id === k.parent_id) : [];
+  $('#ke-kid').parentNode.insertAdjacentHTML('beforebegin', '<div class="row" style="margin-top:10px;align-items:center"><button class="btn ghost sm" id="ke-sib">👨‍👩‍👧 兄弟姉妹とつなぐ</button>' + (sibs.length ? '<span class="muted" style="flex:1">兄弟姉妹：' + sibs.map(x => esc(x.name || '')).join('・') + '</span>' : '') + '</div>');
+  $('#ke-sib').onclick = () => kcSibForm(k);
   // kd51：集団教室の子の保護者にもパスワード再発行（前は個別〔PE〕の印がある家庭だけ「保護者・生徒情報管理」から出せた）
   if (k.parent_id) api('parent_accounts?id=eq.' + encodeURIComponent(k.parent_id) + '&select=id,name,login_id,is_active').then(rows => {
     const pa = rows && rows[0], m = $('#ke-pmail'), bi = $('#ke-issue');
@@ -3587,7 +3595,10 @@ function kcEnrForm(e) {
 // 子どもの登録・直す（新しい子は教室もえらぶ）
 // ----- kd44：同じ子が2人になったとき（SQL km1：kc_child_merge・kc_child_delete）-----
 // 例：名簿（CSV）の「藤岡 楓」と、家庭の登録で入れた「藤岡楓」。名前は空白をのぞいてくらべる
-const kcNameKey = n => String(n || '').replace(/[\s　]/g, '');
+// kd57：﨑と崎・髙と高のような字のちがいも、同じ名前とみる
+const KC_KANJI = { '﨑': '崎', '嵜': '崎', '髙': '高', '邊': '辺', '邉': '辺', '濵': '浜', '濱': '浜', '澤': '沢', '齋': '斎', '齊': '斉', '嶋': '島', '𠮷': '吉' };
+const kcKanji = n => Array.from(String(n || '')).map(c => KC_KANJI[c] || c).join('');
+const kcNameKey = n => kcKanji(n).replace(/[\s　]/g, '');
 function kcSameName(k) { const key = kcNameKey(k && k.name); return key ? Object.values(KC.kids).filter(x => x.id !== k.id && kcNameKey(x.name) === key) : []; }
 // 名前のそろえ方：空白の入った方（名簿の書き方「藤岡 楓」）をえらぶ。どちらにもなければ先の方
 function kcNameFix(a, b) { a = String(a || '').replace(/　/g, ' ').trim(); b = String(b || '').replace(/　/g, ' ').trim(); return / /.test(a) ? a : / /.test(b) ? b : a; }
@@ -3607,9 +3618,93 @@ async function kcMergeForm(k) {
   $('#km-q').oninput = () => { const q = kcNameKey($('#km-q').value); $('#km-list').innerHTML = q ? rest.filter(x => kcNameKey(x.name).indexOf(q) >= 0 || kcNameKey(x.kana).indexOf(q) >= 0).slice(0, 20).map(line).join('') || '<div class="muted">見つかりません。</div>' : ''; wire(); };
   wire();
 }
+// ----- kd57：兄弟姉妹をスタッフがつなぐ（同じ保護者のアカウント＝kids_children.parent_id をそろえる。SQL なし）-----
+// ・どちらかに保護者がいれば、いない方をその保護者につなぐ／2人ともいなければ、保護者を1つ登録して2人ともつなぐ
+// ・ちがう保護者につながっている2人は、使うアカウントをえらんで1人を移す（個別レッスンの申請がある子は移さない：pe_requests は申請した保護者にひもづくため）
+const kcSei = n => kcKanji(n).trim().split(/[\s　]+/)[0] || '';
+function kcSibLike(a, b) {   // 姓が同じか。空白のない名前は、もう一方の姓で始まるか・頭の2文字でくらべる
+  const sa = kcSei(a), sb = kcSei(b), ka = kcNameKey(a), kb = kcNameKey(b);
+  if (!ka || !kb) return false;
+  const fa = sa === ka, fb = sb === kb;
+  return !fa && !fb ? sa === sb : fa && fb ? ka.slice(0, 2) === kb.slice(0, 2) : fa ? ka.indexOf(sb) === 0 : kb.indexOf(sa) === 0;
+}
+const kcParLabel = p => p ? esc(p.name || '') + ' さま・' + esc(p.login_id || '') : '';
+async function kcSibForm(k0) {
+  let all = [], pars = {};
+  try {
+    all = await api('kids_children?is_active=eq.true&select=id,name,kana,grade,school,parent_id,is_pe,created_at&order=name') || [];
+    const ids = [...new Set(all.map(x => x.parent_id).filter(Boolean))];
+    for (let i = 0; i < ids.length; i += 80) (await api('parent_accounts?id=in.(' + ids.slice(i, i + 80).join(',') + ')&select=id,name,login_id,last_login') || []).forEach(p => { pars[p.id] = p; });
+  } catch (e) { return alertBox('読み込めませんでした：' + e.message); }
+  all.forEach(x => { if (!KC.kids[x.id]) KC.kids[x.id] = x; });
+  const k = all.find(x => x.id === k0.id) || k0;
+  const now = k.parent_id ? all.filter(x => x.id !== k.id && x.parent_id === k.parent_id) : [];
+  const others = all.filter(x => x.id !== k.id && now.indexOf(x) < 0), key = kcNameKey(k.name);
+  const same = others.filter(x => kcNameKey(x.name) === key), cand = others.filter(x => kcNameKey(x.name) !== key && kcSibLike(k.name, x.name));
+  const line = x => '<button class="pick" data-ksb="' + esc(x.id) + '"><span><b>' + esc(x.name || '') + '</b> ' + (x.grade ? '<span class="chip">' + esc(x.grade) + '</span> ' : '') + '<span class="muted">' + esc(x.school || '') + '</span><br><span class="muted">' + (x.parent_id ? '👪 ' + (kcParLabel(pars[x.parent_id]) || '保護者とつながっている') : '保護者 未登録') + (kcKidRooms(x.id) ? '・' + kcKidRooms(x.id) : '') + '</span></span></button>';
+  openOv('<div class="modal-h"><b>👨‍👩‍👧 ' + esc(k.name || '') + ' の兄弟姉妹</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
+    '<div class="muted">兄弟姉妹を同じ保護者のアカウントにつなぎます。保護者は、1つのログインで全員の日程・申請・欠席連絡ができます。</div>' +
+    '<div class="muted" style="margin-top:6px">いまの保護者：' + (k.parent_id ? (kcParLabel(pars[k.parent_id]) || 'つながっている') : '未登録') + '</div>' +
+    (now.length ? '<div class="fam" style="margin:10px 0 0"><b>つながっている兄弟姉妹</b><div>' + now.map(x => esc(x.name || '') + (x.grade ? '（' + esc(x.grade) + '）' : '')).join('・') + '</div><button class="btn ghost sm" id="ks-off" style="margin-top:8px">' + esc(k.name || '') + ' を、この保護者から外す</button></div>' : '') +
+    (same.length ? '<div class="msg bad" style="display:block">⚠ 同じ名前の子がいます。兄弟姉妹ではなく同じお子さまなら、先に「まとめる」で1人にしてください。<div style="margin-top:6px">' + same.map(x => esc(x.name || '') + '（' + (x.parent_id ? kcParLabel(pars[x.parent_id]) : '保護者 未登録') + '）').join('<br>') + '</div><button class="btn ghost sm" id="ks-mg" style="margin-top:8px">🔗 同じ子とまとめる</button></div>' : '') +
+    '<h3 style="margin:14px 0 4px">つなぐ子をえらぶ</h3>' + (cand.length ? '<div class="muted">姓が同じ子です。兄弟姉妹か確かめてから押してください。</div>' + cand.map(line).join('') : '<div class="muted">姓が同じ子はいません。下から探してください。</div>') +
+    '<label class="lbl" for="ks-q">ほかの子から探す（名前の一部）</label><input class="in" id="ks-q" placeholder="例：石田"><div id="ks-list"></div>');
+  const wire = () => $('#ov').querySelectorAll('[data-ksb]').forEach(b => b.onclick = () => kcSibConfirm(k, all.find(x => x.id === b.dataset.ksb), all, pars));
+  $('#ks-q').oninput = () => { const q = famNorm(kcKanji($('#ks-q').value)); $('#ks-list').innerHTML = q ? others.filter(x => cand.indexOf(x) < 0 && same.indexOf(x) < 0 && (famNorm(kcKanji(x.name)).indexOf(q) >= 0 || famNorm(x.kana).indexOf(q) >= 0)).slice(0, 20).map(line).join('') || '<div class="muted">見つかりません。</div>' : ''; wire(); };
+  if ($('#ks-mg')) $('#ks-mg').onclick = () => kcMergeForm(k);
+  if ($('#ks-off')) $('#ks-off').onclick = () => kcSibOff(k, now, pars[k.parent_id]);
+  wire();
+}
+// 1人の保護者を変える。開いているあいだにほかの人が変えていたら、何もしないで知らせる
+async function kcSetParent(x, parentId) {
+  const got = await api('kids_children?id=eq.' + encodeURIComponent(x.id) + '&parent_id=' + (x.parent_id ? 'eq.' + encodeURIComponent(x.parent_id) : 'is.null'), { method: 'PATCH', headers: { 'Prefer': 'return=representation' }, body: { parent_id: parentId, updated_at: new Date().toISOString() } });
+  if (!got || !got.length) throw new Error('ほかの人が先に変えたか、変える権限がありません。画面を開き直してください');
+}
+async function kcHasPeReq(id) { return !!(await api('pe_requests?child_id=eq.' + encodeURIComponent(id) + '&status=in.(pending,confirmed)&select=id&limit=1') || []).length; }
+function kcSibConfirm(k, b, all, pars) {
+  if (!b) return;
+  if (!k.parent_id && !b.parent_id) return kcParentForm(k, b);   // 2人とも保護者なし：保護者を1つ登録して2人ともつなぐ
+  const move = k.parent_id && b.parent_id;   // ちがう保護者どうし
+  const kidsOf = pid => all.filter(x => x.parent_id === pid).map(x => esc(x.name || '')).join('・');
+  const opt = (own, i) => { const p = pars[own.parent_id]; return '<label class="fam" style="display:block;margin:8px 0;cursor:pointer"><div class="row" style="gap:8px"><input type="radio" name="ks-keep" value="' + i + '" style="width:20px;height:20px"><b>' + (kcParLabel(p) || '保護者') + '</b></div><div class="muted">お子さま：' + kidsOf(own.parent_id) + '・' + (p && p.last_login ? '最後のログイン ' + esc(kcYmd(p.last_login).replace(/-/g, '/')) : 'まだログインなし') + '</div></label>'; };
+  const own = k.parent_id ? k : b, add = own === k ? b : k;
+  openOv('<div class="modal-h"><b>👨‍👩‍👧 兄弟姉妹としてつなぐ</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
+    (move ? '<div><b>' + esc(k.name || '') + '</b> と <b>' + esc(b.name || '') + '</b> は、ちがう保護者のアカウントにつながっています。これから使う方をえらんでください。</div>' + opt(k, 0) + opt(b, 1) + '<div class="muted" id="ks-what">もう1つのアカウントは消えません（この子だけが移ります）。</div>'
+      : '<div><b>' + esc(add.name || '') + '</b> を、<b>' + esc(own.name || '') + '</b> と同じ保護者につなぎます。</div><div class="fam" style="margin:10px 0 0"><b>' + (kcParLabel(pars[own.parent_id]) || '保護者') + '</b><div class="muted">お子さま：' + kidsOf(own.parent_id) + '</div></div>') +
+    '<div class="muted" style="margin-top:10px">つなぐと、この保護者に、お子さまの名前・日程・出欠が見えるようになります。ご家庭が合っているか確かめてください。ログイン情報は今のままで、メールや LINE は送りません。</div>' +
+    '<div class="msg bad" id="ks-msg" style="display:none"></div><div class="row" style="margin-top:14px"><button class="btn ghost" id="ks-back">もどる</button><button class="btn" id="ks-go">つなぐ</button></div>');
+  $('#ks-back').onclick = () => kcSibForm(k);
+  const pick = () => { const r = $('#ov').querySelector('input[name=ks-keep]:checked'); return r ? (r.value === '0' ? [k, b] : [b, k]) : null; };
+  $('#ov').querySelectorAll('input[name=ks-keep]').forEach(r => r.onchange = () => { const p = pick(); $('#ks-what').textContent = p[1].name + ' を、' + ((pars[p[0].parent_id] || {}).name || '') + ' さまのアカウントに移します。もう1つのアカウントは消えませんが、' + p[1].name + ' は見えなくなります。'; });
+  $('#ks-go').onclick = async () => {
+    const pr = move ? pick() : [own, add];
+    if (!pr) return showMsg('ks-msg', 'これから使う保護者のアカウントをえらんでください');
+    const btn = $('#ks-go'); busy(btn, true, 'つないでいます…');
+    try {
+      if (move && await kcHasPeReq(pr[1].id)) { busy(btn, false); return showMsg('ks-msg', pr[1].name + ' は個別レッスンの申請・予約があるので、移せません。もう1つのアカウントの方をえらんでください。'); }
+      await kcSetParent(pr[1], pr[0].parent_id);
+      await paneCls(); kcOkBox(pr[1].name + ' を、' + pr[0].name + ' と同じ保護者（' + ((pars[pr[0].parent_id] || {}).name || '') + ' さま）につなぎました。');
+    } catch (er) { busy(btn, false); showMsg('ks-msg', 'つなげませんでした：' + er.message); }
+  };
+}
+// まちがえてつないだとき：この子だけ、保護者から外す（保護者 未登録にもどる）
+function kcSibOff(k, now, par) {
+  if (k.is_pe) return alertBox('「🤸 個別レッスンも受ける」の印がある子は、保護者から外せません。先に印を外してください。');
+  openOv('<div class="modal-h"><b>保護者から外す</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
+    '<div><b>' + esc(k.name || '') + '</b> を、' + (kcParLabel(par) || '今の保護者') + ' から外します。</div><div class="muted" style="margin-top:6px">「保護者 未登録」にもどり、この保護者の画面に出なくなります。教室の申請・出席・振替の権利は残ります。' + now.map(x => esc(x.name || '')).join('・') + ' はそのままです。</div>' +
+    '<div class="msg bad" id="kf-msg" style="display:none"></div><div class="row" style="margin-top:14px"><button class="btn ghost" id="kf-back">もどる</button><button class="btn" id="kf-go" style="background:var(--red)">外す</button></div>');
+  $('#kf-back').onclick = () => kcSibForm(k);
+  $('#kf-go').onclick = async () => {
+    const btn = $('#kf-go'); busy(btn, true);
+    try {
+      if (await kcHasPeReq(k.id)) { busy(btn, false); return showMsg('kf-msg', '個別レッスンの申請・予約がある子なので、外せません。'); }
+      await kcSetParent(k, null); await paneCls(); kcOkBox(k.name + ' を、保護者から外しました。');
+    } catch (er) { busy(btn, false); showMsg('kf-msg', '外せませんでした：' + er.message); }
+  };
+}
 function kcMergeConfirm(a, b) {
   if (!b) return;
-  if (a.parent_id && b.parent_id && a.parent_id !== b.parent_id) return alertBox('2人とも、ちがう保護者のアカウントにつながっているので、まとめられません。');
+  if (a.parent_id && b.parent_id && a.parent_id !== b.parent_id) return alertBox('2人とも、ちがう保護者のアカウントにつながっているので、まとめられません。先に「👨‍👩‍👧 兄弟姉妹とつなぐ」で、どちらかの保護者にそろえてください。');
   // 残す方：保護者とつながっている方。どちらも同じなら先に登録した方
   let keep = (b.parent_id && !a.parent_id) || (!!b.parent_id === !!a.parent_id && String(b.created_at || '') < String(a.created_at || '')) ? b : a;
   const card = (x, i) => '<label class="fam" style="display:block;margin:8px 0;cursor:pointer"><div class="row" style="gap:8px"><input type="radio" name="km-keep" value="' + i + '"' + (x === keep ? ' checked' : '') + ' style="width:20px;height:20px"><b>' + esc(x.name || '') + '</b>' + (x.grade ? '<span class="chip">' + esc(x.grade) + '</span>' : '') + '<span class="muted">' + esc(x.school || '') + '</span></div>' +
