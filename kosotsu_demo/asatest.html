@@ -266,7 +266,7 @@ u.kk{text-decoration-thickness:2px;text-underline-offset:4px;font-weight:900;col
       </div>
       <div class="f"><label>対象</label><select id="d-group" class="inp sm"><option value="">高卒の生徒 全員</option></select><label style="width:auto;margin-left:12px;font-weight:700;color:var(--t)"><input type="checkbox" id="d-place"> 🧭 レベル判定</label><label style="width:auto;margin-left:12px;font-weight:700;color:var(--t)"><input type="checkbox" id="d-trial"> スタッフだけ（試し）</label></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" style="flex:1;min-width:180px" onclick="addDelivery(false)">この内容で配信</button><button class="btn g" style="flex:1;min-width:180px" onclick="addDelivery(true)">配信して、次の日へ同じ形で</button></div>
-      <div class="mute" style="margin-top:8px">金曜は休みなので登録できません。生徒が受けられるのは配信する時間のあいだに1回だけです（スタッフの「試しに受ける」はいつでも）。</div>
+      <div class="mute" style="margin-top:8px">金曜は休みなので登録できません。生徒が受けられるのは1回だけです。計算テストは配信する時間のあいだだけ、単語などのテストは時間を過ぎても受けていなければ14日まであとから受けられます（得点表に「あとで」と出ます）。スタッフの「試しに受ける」はいつでも。</div>
     </div>
     <div id="wp-box" style="margin-top:14px"></div>
     <div class="row" style="margin:14px 2px 7px"><span class="sec" style="margin:0">登録済みの配信</span><div class="seg" id="d-filter"><button data-v="up" class="on">今日から</button><button data-v="past">過去14日</button></div></div>
@@ -714,6 +714,9 @@ async function ensureNeighbors(bookId, lo, hi){ return loadWords(bookId, Math.ma
 
 /* ==== 生徒ホーム ==== */
 let homeTimer=null, todayDelivs=[], myResults={};
+// asa13：受けていない朝テストは、計算以外なら 14日以内はあとからでも受けられる（SQL asa13 の asa_start と同じ決まり）
+const LATER_DAYS=14;
+function canLater(d){ return d && d.mode!=='paper' && d.subject!=='calc'; }
 function isTrialView(){ return me && me.kind==='staff'; }
 async function goHome(){
   showScreen('screen-home');
@@ -732,9 +735,9 @@ async function renderToday(){
   if(me.kind==='student' && me.school!=='高卒'){ wrap.innerHTML='<div class="card"><div class="eyebrow">今日の朝テスト</div><div class="mute">朝テストは高卒生のためのものです。練習の課題は使えます。</div></div>'; todayDelivs=[]; return; }
   const today=todayJST();
   try{
-    todayDelivs=await sbGet('asa_deliveries','test_date=gte.'+today+'&test_date=lte.'+addDays(today,7)+'&select=*&order=test_date.asc,start_time.asc');
+    todayDelivs=await sbGet('asa_deliveries','test_date=gte.'+(me.kind==='student'?addDays(today,-LATER_DAYS):today)+'&test_date=lte.'+addDays(today,7)+'&select=*&order=test_date.asc,start_time.asc');
     if(me.kind==='student') todayDelivs=todayDelivs.filter(d=>!d.is_trial && (!d.target_ids || d.target_ids.includes(me.id)));   // asa6：再テストは対象の人だけ
-    const ids=todayDelivs.filter(d=>d.test_date===today).map(d=>d.id);
+    const ids=todayDelivs.filter(d=>d.test_date<=today).map(d=>d.id);
     myResults={};
     if(ids.length){
       const rs=await sbGet('asa_results','delivery_id=in.('+ids.join(',')+')&'+myResFilter()+'&select=delivery_id,score,total,passed,finished_at');
@@ -747,6 +750,12 @@ function drawToday(){
   const wrap=$('today-wrap'); const today=todayJST(); const now=new Date();
   const todays=todayDelivs.filter(d=>d.test_date===today);
   let html='';
+  // asa13：前の日までに受けていない朝テスト（単語など・計算以外）。受けるまで残す
+  const left=me.kind==='student'?todayDelivs.filter(d=>d.test_date<today && canLater(d) && !(myResults[d.id]&&myResults[d.id].finished_at)):[];
+  if(left.length){
+    html+='<div class="card hl" style="border-color:var(--red)"><div class="eyebrow" style="color:var(--red)">📌 まだ受けていない朝テスト（'+left.length+'個）</div><div class="mute" style="margin-bottom:6px">単語のテストは全員受けます。あとからでも受けられます（'+LATER_DAYS+'日まで）。</div>'+
+      left.map(d=>'<div style="display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--line,#eee)"><div style="flex:1"><b>'+esc(dTitle(d))+'</b><div class="mute">'+fmtDate(d.test_date)+'の朝テスト ・ '+esc(dMeta(d))+'</div></div><button class="btn" style="width:auto;padding:8px 14px" onclick="startTest(\''+d.id+'\')">'+(myResults[d.id]?'続きを受ける':'受ける')+'</button></div>').join('')+'</div>';
+  }
   if(!todays.length){
     const next=todayDelivs.find(d=>d.test_date>today);
     html='<div class="card"><div class="eyebrow">今日の朝テスト</div><div class="big" style="font-size:15px">今日の朝テストはありません</div>'+(next?'<div class="mute">次は '+fmtDate(next.test_date)+' '+hm(next.start_time)+'〜 '+esc(dTitle(next))+'</div>':'')+'</div>';
@@ -766,6 +775,8 @@ function drawToday(){
     }else if(now<st){
       const min=Math.ceil((st-now)/60000);
       html+='<button class="btn" disabled>'+hm(d.start_time)+' から受けられます（あと '+(min>=60?Math.floor(min/60)+'時間'+(min%60)+'分':min+'分')+'）</button>';
+    }else if(now>en && canLater(d)){   // asa13：時間が過ぎても、受けていなければ残す
+      html+='<button class="btn" onclick="startTest(\''+d.id+'\')">'+(r?'続きを受ける':'あとから受ける')+'</button><div class="mute" style="margin-top:4px">'+hm(d.end_time)+' を過ぎましたが、単語のテストは全員受けます（'+LATER_DAYS+'日まで受けられます）</div>';
     }else if(now>en){
       html+='<button class="btn" disabled>受けられる時間は終わりました'+(r?'':'（受けていません）')+'</button>';
     }else{
@@ -1787,14 +1798,14 @@ async function loadScores(){
     const studs=await sbGet('students','school=eq.'+encodeURIComponent('高卒')+'&is_active=eq.true&select=id,name&order=name.asc');
     SC_STUDS=studs;
     // ko4：裏紙で自己採点した回は、講師がときどき裏紙を確かめて印をつける（paper_check。SQL ko4 の前は印なしで動く）
-    let rs=[]; if(ds.length){ const q='delivery_id=in.('+ds.map(d=>d.id).join(',')+')&select=id,delivery_id,student_id,staff_id,score,total,passed,finished_at,wrong'; try{ rs=await sbGet('asa_results',q+',paper_check,paper_checked_by'); PC_OK=true; }catch(e){ rs=await sbGet('asa_results',q); PC_OK=false; } }
+    let rs=[]; if(ds.length){ const q='delivery_id=in.('+ds.map(d=>d.id).join(',')+')&select=id,delivery_id,student_id,staff_id,score,total,passed,finished_at,wrong'; try{ try{ rs=await sbGet('asa_results',q+',paper_check,paper_checked_by,taken_later'); }catch(e2){ rs=await sbGet('asa_results',q+',paper_check,paper_checked_by'); } PC_OK=true; }catch(e){ rs=await sbGet('asa_results',q); PC_OK=false; } }
     SC_RS=rs;
     const map={}; rs.forEach(r=>{ if(r.student_id) map[r.delivery_id+'|'+r.student_id]=r; });
     if(!real.length){ box.innerHTML='<div class="mute" style="padding:12px">この週の配信（生徒向け）はありません</div>'; }
     else{
       let h='<table><tr><th>生徒（'+studs.length+'人）</th>'+real.map(d=>'<th>'+(d.mode==='paper'?'✏ ':'')+fmtDate(d.test_date)+'<br>'+esc(dTitle(d,true))+'</th>').join('')+'</tr>';
       h+='<tr><td class="n mute">受けた人数</td>'+real.map(d=>{ const n=rs.filter(r=>r.delivery_id===d.id&&r.student_id&&r.finished_at).length; const ng=rs.filter(r=>r.delivery_id===d.id&&r.student_id&&r.finished_at&&r.passed===false).length; return '<td class="mute">'+n+'人'+(ng?' ・ 再'+ng:'')+'</td>'; }).join('')+'</tr>';
-      studs.forEach(s=>{ h+='<tr><td class="n">'+esc(s.name)+'</td>'+real.map(d=>{ const r=map[d.id+'|'+s.id]; if(!r && d.target_ids && !d.target_ids.includes(s.id)) return '<td class="no" style="opacity:.35">／</td>'; if(!r) return '<td class="no">—'+rtCell(d.id,s.id)+'</td>'; if(!r.finished_at) return '<td class="ip">…</td>'; const pc=isSelfScored(d)&&PC_OK; return '<td class="'+(r.passed===false?'ng':'')+'"'+(pc?' style="cursor:pointer" title="押すと 裏紙の確認の印（✓ 確かめた → ⚠ ちがった → なし）" onclick="paperCheck(\''+r.id+'\')"':'')+'>'+r.score+'<span class="mute">/'+r.total+'</span>'+(pc&&r.paper_check?'<br><span style="font-size:11px;font-weight:800;color:'+(r.paper_check==='ok'?'#2E9E5B':'var(--red)')+'">'+(r.paper_check==='ok'?'✓ 裏紙OK':'⚠ ちがった')+'</span>':'')+rtCell(d.id,s.id)+'</td>'; }).join('')+'</tr>'; });
+      studs.forEach(s=>{ h+='<tr><td class="n">'+esc(s.name)+'</td>'+real.map(d=>{ const r=map[d.id+'|'+s.id]; if(!r && d.target_ids && !d.target_ids.includes(s.id)) return '<td class="no" style="opacity:.35">／</td>'; if(!r) return '<td class="no">—'+rtCell(d.id,s.id)+'</td>'; if(!r.finished_at) return '<td class="ip">…</td>'; const pc=isSelfScored(d)&&PC_OK; return '<td class="'+(r.passed===false?'ng':'')+'"'+(pc?' style="cursor:pointer" title="押すと 裏紙の確認の印（✓ 確かめた → ⚠ ちがった → なし）" onclick="paperCheck(\''+r.id+'\')"':'')+'>'+r.score+'<span class="mute">/'+r.total+'</span>'+(pc&&r.paper_check?'<br><span style="font-size:11px;font-weight:800;color:'+(r.paper_check==='ok'?'#2E9E5B':'var(--red)')+'">'+(r.paper_check==='ok'?'✓ 裏紙OK':'⚠ ちがった')+'</span>':'')+(r.taken_later?'<br><span style="font-size:11px;font-weight:800;color:#9A5A00" title="時間が過ぎてから受けた">あとで</span>':'')+rtCell(d.id,s.id)+'</td>'; }).join('')+'</tr>'; });
       if(real.some(d=>d.pass_score!=null)) h+='<tr><td class="n mute">🔁 再テスト</td>'+real.map(d=>{ if(d.pass_score==null) return '<td></td>'; const n=rtNeed(d).length; return '<td><button onclick="openRetest(\''+d.id+'\')" style="font-size:12px;padding:3px 8px'+(n?';border-color:var(--red);color:var(--red);font-weight:800':'')+'">'+(n?'出す（'+n+'人）':'出す')+'</button></td>'; }).join('')+'</tr>';
       if(PC_OK && real.some(isSelfScored)) h+='<tr><td class="n mute">裏紙の確認</td>'+real.map(d=>isSelfScored(d)?'<td><button onclick="pickPaper(\''+d.id+'\')" style="font-size:12px;padding:3px 8px">🎲 3人選ぶ</button></td>':'<td></td>').join('')+'</tr>';
       box.innerHTML=h+'</table>';
