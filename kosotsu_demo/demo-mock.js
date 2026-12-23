@@ -4,7 +4,7 @@
   'use strict';
   var SB = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
   var realFetch = window.fetch.bind(window);
-  var DB_KEY = 'fit_demo_db_v2';
+  var DB_KEY = 'fit_demo_db_v7';
   var FB = '6b1d0c3e-0000-4000-8000-000000000b20';
   var G1 = '6b1d0c3e-0000-4000-8000-000000000c01', G2 = '6b1d0c3e-0000-4000-8000-000000000c02';
   var SET_K = '6b1d0c3e-4a2f-4e8b-9c51-202612190a01', SET_B = '6b1d0c3e-4a2f-4e8b-9c51-202612190a02';
@@ -72,16 +72,21 @@
     d.parent_students = [{ parent_id: 'pa1', student_id: 'u1' }];
 
     // 時間割
-    d.class_master = [{ id: 'c1', name: '英語読解(卒)', teacher_staff_id: 'st1', color: '#d9822b', is_active: true }, { id: 'c2', name: '理系数学(卒)', teacher_staff_id: 'st2', color: '#5b8fd9', is_active: true }, { id: 'c3', name: '現代文(卒)', teacher_staff_id: 'st1', color: '#4aa36c', is_active: true }, { id: 'c4', name: '物理(卒)', teacher_staff_id: 'st2', color: '#a35bd9', is_active: true }];
+    d.class_master = [{ id: 'c1', name: '英語読解(卒)', category: 'kosotsu', division: '高校部', teacher_staff_id: 'st1', color: '#d9822b', is_active: true }, { id: 'c2', name: '理系数学(卒)', category: 'kosotsu', division: '高校部', teacher_staff_id: 'st2', color: '#5b8fd9', is_active: true }, { id: 'c3', name: '現代文(卒)', category: 'kosotsu', division: '高校部', teacher_staff_id: 'st1', color: '#4aa36c', is_active: true }, { id: 'c4', name: '物理(卒)', category: 'kosotsu', division: '高校部', teacher_staff_id: 'st2', color: '#a35bd9', is_active: true }, { id: 'c5', name: '共通テスト対策英語', category: 'common_test', division: '高校部', teacher_staff_id: 'st1', is_active: true }, { id: 'c6', name: 'ハイレベル国語', category: 'normal', division: '高校部', teacher_staff_id: 'st2', is_active: true }, { id: 'c7', name: '英語(高2)', category: 'normal', division: '高校部', teacher_staff_id: 'st1', is_active: true }];
     d.class_sessions = [];
+    var ctN = 0;
     for (var i = -40; i < 60; i++) {
-      var day = add(today, i), w = wd(day); if (w === 5) continue;
-      if (w === 1 || w === 3) d.class_sessions.push({ id: uid(), class_master_id: 'c1', session_date: day, period: 1, start_time: '10:15', end_time: '11:45', room: '中教室A' });
-      if (w !== 0) d.class_sessions.push({ id: uid(), class_master_id: 'c2', session_date: day, period: 3, start_time: '14:00', end_time: '15:30', room: '大教室' });
+      var day = add(today, i), w = wd(day), mo = +day.slice(5, 7);
+      if (w === 1 || w === 3) d.class_sessions.push({ id: uid(), class_master_id: 'c1', session_date: day, period: 1, start_time: '10:20', end_time: '11:50', room: '中教室A', cycle_month: mo, cycle_no: Math.ceil(+day.slice(8) / 7) });
+      if (w !== 0 && w !== 5) d.class_sessions.push({ id: uid(), class_master_id: 'c2', session_date: day, period: 3, start_time: '14:20', end_time: '15:50', room: '大教室' });
       if (w === 2 || w === 4) d.class_sessions.push({ id: uid(), class_master_id: 'c3', session_date: day, period: 2, start_time: '12:30', end_time: '13:30', room: '1F' });
-      if (w === 6) d.class_sessions.push({ id: uid(), class_master_id: 'c4', session_date: day, period: 4, start_time: '15:45', end_time: '17:15', room: '中教室B' });
+      if (w === 6) d.class_sessions.push({ id: uid(), class_master_id: 'c4', session_date: day, period: 4, start_time: '16:10', end_time: '17:40', room: '中教室B' });
+      if (w === 2 || w === 6) { d.class_sessions.push({ id: uid(), class_master_id: 'c5', session_date: day, period: 5, start_time: '18:00', end_time: '19:30', room: '大教室' }); }
+      if (w === 3) d.class_sessions.push({ id: uid(), class_master_id: 'c6', session_date: day, period: 6, start_time: '19:50', end_time: '21:20', room: '1F' });
+      if (w === 1) d.class_sessions.push({ id: uid(), class_master_id: 'c7', session_date: day, period: 5, start_time: '18:00', end_time: '19:30', room: '2F' });
+      if (i === 3) d.class_sessions.push({ id: uid(), class_master_id: 'c2', session_date: day, period: 4, start_time: '16:30', end_time: '17:40', room: '大教室', is_makeup: true });
     }
-    d.class_enrollments = [{ student_id: 'u1', class_master_id: 'c1', ended_on: null }, { student_id: 'u1', class_master_id: 'c2', ended_on: null }, { student_id: 'u1', class_master_id: 'c3', ended_on: null }];
+    d.class_enrollments = [{ student_id: 'u1', class_master_id: 'c1', ended_on: null }, { student_id: 'u1', class_master_id: 'c2', ended_on: null }, { student_id: 'u1', class_master_id: 'c3', ended_on: null }, { student_id: 'u1', class_master_id: 'c5', ended_on: null }];
     d.period_time_overrides = [];
     d.events = [{ id: 'e1', title: 'fit閉館（大晦日 4限〜）', event_date: '2026-12-31', blocks_class: true, period_from: 4, all_day: false, scope: 'all' }, { id: 'e2', title: 'fit閉館（元日）', event_date: '2027-01-01', blocks_class: true, all_day: true, scope: 'all' }, { id: 'e3', title: '共通テスト本番', event_date: '2027-01-16', end_date: '2027-01-17', blocks_class: false, target_schools: '高卒', scope: 'all' }];
 
@@ -97,6 +102,24 @@
     d.checkins = [{ id: 'ci0', student_id: 'u1', checkin_date: today, created_at: today + 'T23:51:00Z', checkout_time: null }, { id: 'ci1', student_id: 'u2', checkin_date: today, created_at: today + 'T23:40:00Z', checkout_time: null }, { id: 'ci2', student_id: 'u3', checkin_date: today, created_at: add(today, -1) + 'T23:52:00Z', checkout_time: null }, { id: 'ci3', student_id: 'u4', checkin_date: today, created_at: add(today, -1) + 'T23:58:00Z', checkout_time: null }];
     d.checkins.forEach(function (c) { c.created_at = add(today, -1) + c.created_at.slice(10); });
     d.kosotsu_contacts = [{ id: 'k1', student_id: 'u5', contact_date: today, kind: 'absent', reason: '発熱のため', sender: 'parent', created_at: add(today, -1) + 'T22:00:00Z' }, { id: 'k2', student_id: 'u6', contact_date: today, kind: 'late', reason: '通院のため', at_time: '11:00', sender: 'student', created_at: add(today, -1) + 'T23:30:00Z' }];
+    // 4週間分の入退室（金曜は休み）。たまに遅刻・欠席の連絡
+    ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'].forEach(function (sid, si) {
+      for (var j2 = -27; j2 <= -1; j2++) {
+        var dd2 = add(today, j2), ww = wd(dd2); if (ww === 5) continue;
+        var r2 = rnd();
+        if (r2 < 0.05) { d.kosotsu_contacts.push({ id: uid(), student_id: sid, contact_date: dd2, kind: 'absent', reason: ['体調不良のため', '通院のため', '発熱のため'][ri(0, 2)], sender: rnd() < 0.8 ? 'parent' : 'student', created_at: add(dd2, -1) + 'T22:30:00Z' }); continue; }
+        var late2 = r2 > 0.93, inMin = late2 ? ri(560, 640) : ri(505, 538), outMin = ri(1170, 1285);
+        if (late2) d.kosotsu_contacts.push({ id: uid(), student_id: sid, contact_date: dd2, kind: 'late', reason: '電車が遅れたため', at_time: '10:00', sender: si === 0 && j2 === -6 ? 'student' : 'parent', created_at: add(dd2, -1) + 'T23:40:00Z' });
+        var hm = function (m) { var x = m - 540; var t = new Date(Date.parse(dd2 + 'T00:00:00Z') + x * 60000); return t.toISOString(); };
+        d.checkins.push({ id: uid(), student_id: sid, checkin_date: dd2, created_at: hm(inMin), checkout_time: hm(outMin), stay_minutes: outMin - inMin });
+      }
+    });
+    // 昨年の共テ（生徒情報シートから入れたもの）と今年の自己採点（見本）
+    d.student_exams = []; d.student_exam_scores = [];
+    [['u1', [58, 62, 48, 41, 118, 52, 47, 61, 70]], ['u2', [71, 66, 63, 55, 132, 60, 58, 70, 74]], ['u3', [49, 55, 39, 33, 101, 41, 40, 52, 61]]].forEach(function (x, i) {
+      var id = 'se' + i; d.student_exams.push({ id: id, student_id: x[0], exam_type: 'kyotsu', exam_name: '2026年 共通テスト（自己採点・前年度）', exam_date: '2026-01-18', status: 'saved', created_at: '2026-04-10' });
+      ['リーディング', 'リスニング', '数学I・A', '数学II・B・C', '国語', '物理', '化学', '地理探究', '情報I'].forEach(function (sub, k) { d.student_exam_scores.push({ id: uid(), exam_id: id, subject: sub, score: x[1][k], sort_order: k }); });
+    });
     d.kosotsu_notices = []; d.kosotsu_notice_settings = [{ key: 'main', value: { deadline: '09:00' } }];
 
     // 学習計画
@@ -118,9 +141,15 @@
       d.moshi_prefs.push({ id: uid(), result_id: x[1], exam_id: x[0], student_id: 'u1', rank: 1, label: '見本大学 工学部（前）', judgment: x[4][0] }, { id: uid(), result_id: x[1], exam_id: x[0], student_id: 'u1', rank: 2, label: '見本県立大学 理学部（前）', judgment: x[4][1] });
     });
     d.kosotsu_selfscores = [];
-    d.student_exams = []; d.student_exam_scores = [];
+    [['u1', [72, 74, 61, 55, 135, 64, 60, 70, 78]], ['u2', [80, 72, 70, 66, 140, 71, 66, 75, 82]]].forEach(function (x) {
+      [['リーディング', 100], ['リスニング', 100], ['数学ⅠA', 100], ['数学ⅡBC', 100], ['国語', 200], ['物理', 100], ['化学', 100], ['地理総合，地理探究', 100], ['情報Ⅰ', 100]].forEach(function (s2, k) { d.kosotsu_selfscores.push({ id: uid(), student_id: x[0], exam_year: 2027, subject: s2[0], score: x[1][k], max_score: s2[1], entered_by: 'student', updated_at: today + 'T03:00:00Z' }); });
+    });
     d.kosotsu_report_rounds = [{ id: 'rd1', school_year: 2026, name: '12月の報告', until_date: null, created_at: add(today, -10) }];
     d.kosotsu_report_comments = [{ id: 'c1', round_id: 'rd1', student_id: 'u1', done: true, life_now: '毎日9時前に入室できています。', life_plan: 'この調子で。', study_now: '英単語の点が安定してきました。', study_plan: '数学の計算を毎日。' }];
+    d.student_interviews = [
+      { id: 'iv1', student_id: 'u1', interview_date: add(today, -14), interviewer: 's1', note: '英単語は朝テストで9割に近づいてきた。数学の計算ミスが多いので、毎日の計算テストを大事にする。生活リズムはよい。', student_note: '数学は計算をていねいに。英単語はこの調子で。', share_to_parent: true, current_worry: '数学の点が安定しない', career: '見本大学 工学部（前期）が第1志望', study_advice: '共テ対策問題集ⅠAを1日2題、間違えた所はノートに', small_goal: '次の模試で数学ⅠA 60点', created_at: add(today, -14) + 'T08:00:00Z' },
+      { id: 'iv2', student_id: 'u1', interview_date: add(today, -45), interviewer: 's2', note: '入塾後はじめての面談。朝の入室は毎日できている。英語の長文に時間がかかる。', student_note: null, share_to_parent: false, current_worry: '長文を読むのが遅い', career: '理系・国公立', study_advice: '毎日1題、時間を計って長文', small_goal: '朝テスト 毎回40点以上', created_at: add(today, -45) + 'T08:00:00Z' },
+      { id: 'iv3', student_id: 'u2', interview_date: add(today, -10), interviewer: 's1', note: '模試の判定が上がってきた。体調に気をつける。', student_note: null, share_to_parent: false, current_worry: '', career: '見本県立大学', study_advice: '', small_goal: '', created_at: add(today, -10) + 'T08:00:00Z' }];
     d.kosotsu_report_letters = []; d.kosotsu_report_mails = []; d.kosotsu_parent_emails = [];
 
     // 朝テスト
@@ -150,19 +179,20 @@
         if (isToday) return;
         g.mem.forEach(function (sid) {
           if (rnd() < 0.07) return;
+          if (sid === 'u1' && j >= -2) return;   // 見本：太郎は前の日の単語テストをまだ受けていない（あとから受ける）
           var base = g.lv[sid] + (j + 27) * 0.002, sc = Math.max(20, Math.min(50, Math.round(50 * (base + (rnd() - 0.5) * 0.14))));
           d.asa_results.push({ id: uid(), delivery_id: id, student_id: sid, score: sc, total: 50, passed: sc >= 45, started_at: dd + 'T00:30:00Z', finished_at: dd + 'T00:35:00Z', duration_sec: ri(200, 300), wrong: { _fill: [lo, hi, 50 - sc] } });
         });
       });
       if (w2 === 2 || w2 === 4 || isToday) {
         var cid = uid(), items = []; for (var q = 0; q < 20; q++) items.push(q < 10 ? { op: '+', a: ri(1000, 9999), b: ri(1000, 9999) } : { op: '×', a: ri(100, 999), b: ri(10, 99) });
-        d.asa_deliveries.push({ id: cid, test_date: dd, start_time: st, end_time: en, subject: 'calc', num_q: 20, calc_answer: 'self', calc_spec: [{ op: '+', d1: 4, d2: 4, n: 10 }, { op: '×', d1: 3, d2: 2, n: 10 }], calc_items: items, time_limit_sec: 150, pass_score: 16, mode: 'app', is_trial: false, target_ids: [], created_at: dd + 'T00:00:00Z' });
+        d.asa_deliveries.push({ id: cid, test_date: dd, start_time: st, end_time: en, subject: 'calc', num_q: 20, calc_answer: 'self', calc_spec: [{ op: '+', d1: 4, d2: 4, n: 10 }, { op: '×', d1: 3, d2: 2, n: 10 }], calc_items: items, time_limit_sec: 150, pass_score: 16, mode: 'app', is_trial: false, target_ids: null, created_at: dd + 'T00:00:00Z' });
         if (!isToday) ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'].forEach(function (sid, x) { if (rnd() < 0.08) return; var sc = Math.max(8, Math.min(20, 13 + x % 3 + ck % 4 + ri(-2, 2))); d.asa_results.push({ id: uid(), delivery_id: cid, student_id: sid, score: sc, total: 20, passed: sc >= 16, started_at: dd + 'T00:20:00Z', finished_at: dd + 'T00:23:00Z', solve_sec: ri(110, 150), wrong: [], paper_check: ck % 3 === 0 && x === 0 ? 'ok' : null }); });
         ck++;
       }
       if (w2 === 3) {
         var kid = uid(), klo = kk, khi = kk + 19; kk += 20;
-        d.asa_deliveries.push({ id: kid, test_date: dd, start_time: st, end_time: en, subject: 'set', set_id: SET_K, q_type: 'self', range_lo: klo, range_hi: khi, num_q: 20, time_limit_sec: 480, pass_score: 16, mode: 'app', is_trial: false, target_ids: [], plan_id: null, created_at: dd + 'T00:00:00Z' });
+        d.asa_deliveries.push({ id: kid, test_date: dd, start_time: st, end_time: en, subject: 'set', set_id: SET_K, q_type: 'self', range_lo: klo, range_hi: khi, num_q: 20, time_limit_sec: 480, pass_score: 16, mode: 'app', is_trial: false, target_ids: null, plan_id: null, created_at: dd + 'T00:00:00Z' });
         if (!isToday) ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'].forEach(function (sid) { if (rnd() < 0.08) return; var sc = ri(12, 20); d.asa_results.push({ id: uid(), delivery_id: kid, student_id: sid, score: sc, total: 20, passed: sc >= 16, started_at: dd + 'T00:20:00Z', finished_at: dd + 'T00:28:00Z', wrong: [] }); });
       }
     }
@@ -308,7 +338,8 @@
         if (good) score++; else if (d.subject !== 'calc') wrong.push({ id: q.id, no: it.no, en: it.en, ja: it.ja, dir: q.dir, ans: v2 == null ? '' : String(v2) });
       });
       var total = qs.length, dur = Math.max(1, Math.round((Date.now() - new Date(p.started_at).getTime()) / 1000));
-      var row = Object.assign({ id: uid(), delivery_id: d.id, score: score, total: total, passed: d.pass_score != null ? score >= d.pass_score : null, started_at: p.started_at, finished_at: nowIso(), duration_sec: dur, wrong: d.subject === 'calc' ? [] : wrong, solve_sec: ans.solve_sec || null }, w);
+      var lt = (function () { var t = new Date(Date.now() + 9 * 3600e3).toISOString(); return t.slice(0, 10) > d.test_date || (t.slice(0, 10) === d.test_date && t.slice(11, 16) > String(d.end_time || '23:59').slice(0, 5)); })();
+      var row = Object.assign({ id: uid(), taken_later: lt, delivery_id: d.id, score: score, total: total, passed: d.pass_score != null ? score >= d.pass_score : null, started_at: p.started_at, finished_at: nowIso(), duration_sec: dur, wrong: d.subject === 'calc' ? [] : wrong, solve_sec: ans.solve_sec || null }, w);
       db.asa_results.push(row); delete PEND[key]; save();
       return row;
     }
