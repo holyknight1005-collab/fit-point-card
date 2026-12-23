@@ -4,7 +4,7 @@
   'use strict';
   var SB = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
   var realFetch = window.fetch.bind(window);
-  var DB_KEY = 'fit_demo_db_v4';
+  var DB_KEY = 'fit_demo_db_v5';
   var FB = '6b1d0c3e-0000-4000-8000-000000000b20';
   var G1 = '6b1d0c3e-0000-4000-8000-000000000c01', G2 = '6b1d0c3e-0000-4000-8000-000000000c02';
   var SET_K = '6b1d0c3e-4a2f-4e8b-9c51-202612190a01', SET_B = '6b1d0c3e-4a2f-4e8b-9c51-202612190a02';
@@ -72,16 +72,21 @@
     d.parent_students = [{ parent_id: 'pa1', student_id: 'u1' }];
 
     // 時間割
-    d.class_master = [{ id: 'c1', name: '英語読解(卒)', teacher_staff_id: 'st1', color: '#d9822b', is_active: true }, { id: 'c2', name: '理系数学(卒)', teacher_staff_id: 'st2', color: '#5b8fd9', is_active: true }, { id: 'c3', name: '現代文(卒)', teacher_staff_id: 'st1', color: '#4aa36c', is_active: true }, { id: 'c4', name: '物理(卒)', teacher_staff_id: 'st2', color: '#a35bd9', is_active: true }];
+    d.class_master = [{ id: 'c1', name: '英語読解(卒)', category: 'kosotsu', division: '高校部', teacher_staff_id: 'st1', color: '#d9822b', is_active: true }, { id: 'c2', name: '理系数学(卒)', category: 'kosotsu', division: '高校部', teacher_staff_id: 'st2', color: '#5b8fd9', is_active: true }, { id: 'c3', name: '現代文(卒)', category: 'kosotsu', division: '高校部', teacher_staff_id: 'st1', color: '#4aa36c', is_active: true }, { id: 'c4', name: '物理(卒)', category: 'kosotsu', division: '高校部', teacher_staff_id: 'st2', color: '#a35bd9', is_active: true }, { id: 'c5', name: '共通テスト対策英語', category: 'common_test', division: '高校部', teacher_staff_id: 'st1', is_active: true }, { id: 'c6', name: 'ハイレベル国語', category: 'normal', division: '高校部', teacher_staff_id: 'st2', is_active: true }, { id: 'c7', name: '英語(高2)', category: 'normal', division: '高校部', teacher_staff_id: 'st1', is_active: true }];
     d.class_sessions = [];
+    var ctN = 0;
     for (var i = -40; i < 60; i++) {
-      var day = add(today, i), w = wd(day); if (w === 5) continue;
-      if (w === 1 || w === 3) d.class_sessions.push({ id: uid(), class_master_id: 'c1', session_date: day, period: 1, start_time: '10:15', end_time: '11:45', room: '中教室A' });
-      if (w !== 0) d.class_sessions.push({ id: uid(), class_master_id: 'c2', session_date: day, period: 3, start_time: '14:00', end_time: '15:30', room: '大教室' });
+      var day = add(today, i), w = wd(day), mo = +day.slice(5, 7);
+      if (w === 1 || w === 3) d.class_sessions.push({ id: uid(), class_master_id: 'c1', session_date: day, period: 1, start_time: '10:20', end_time: '11:50', room: '中教室A', cycle_month: mo, cycle_no: Math.ceil(+day.slice(8) / 7) });
+      if (w !== 0 && w !== 5) d.class_sessions.push({ id: uid(), class_master_id: 'c2', session_date: day, period: 3, start_time: '14:20', end_time: '15:50', room: '大教室' });
       if (w === 2 || w === 4) d.class_sessions.push({ id: uid(), class_master_id: 'c3', session_date: day, period: 2, start_time: '12:30', end_time: '13:30', room: '1F' });
-      if (w === 6) d.class_sessions.push({ id: uid(), class_master_id: 'c4', session_date: day, period: 4, start_time: '15:45', end_time: '17:15', room: '中教室B' });
+      if (w === 6) d.class_sessions.push({ id: uid(), class_master_id: 'c4', session_date: day, period: 4, start_time: '16:10', end_time: '17:40', room: '中教室B' });
+      if (w === 2 || w === 6) { d.class_sessions.push({ id: uid(), class_master_id: 'c5', session_date: day, period: 5, start_time: '18:00', end_time: '19:30', room: '大教室' }); }
+      if (w === 3) d.class_sessions.push({ id: uid(), class_master_id: 'c6', session_date: day, period: 6, start_time: '19:50', end_time: '21:20', room: '1F' });
+      if (w === 1) d.class_sessions.push({ id: uid(), class_master_id: 'c7', session_date: day, period: 5, start_time: '18:00', end_time: '19:30', room: '2F' });
+      if (i === 3) d.class_sessions.push({ id: uid(), class_master_id: 'c2', session_date: day, period: 4, start_time: '16:30', end_time: '17:40', room: '大教室', is_makeup: true });
     }
-    d.class_enrollments = [{ student_id: 'u1', class_master_id: 'c1', ended_on: null }, { student_id: 'u1', class_master_id: 'c2', ended_on: null }, { student_id: 'u1', class_master_id: 'c3', ended_on: null }];
+    d.class_enrollments = [{ student_id: 'u1', class_master_id: 'c1', ended_on: null }, { student_id: 'u1', class_master_id: 'c2', ended_on: null }, { student_id: 'u1', class_master_id: 'c3', ended_on: null }, { student_id: 'u1', class_master_id: 'c5', ended_on: null }];
     d.period_time_overrides = [];
     d.events = [{ id: 'e1', title: 'fit閉館（大晦日 4限〜）', event_date: '2026-12-31', blocks_class: true, period_from: 4, all_day: false, scope: 'all' }, { id: 'e2', title: 'fit閉館（元日）', event_date: '2027-01-01', blocks_class: true, all_day: true, scope: 'all' }, { id: 'e3', title: '共通テスト本番', event_date: '2027-01-16', end_date: '2027-01-17', blocks_class: false, target_schools: '高卒', scope: 'all' }];
 

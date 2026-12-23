@@ -33,7 +33,8 @@ body{margin:0;font-family:"Noto Sans JP",-apple-system,"Hiragino Kaku Gothic Pro
 <div id="gate" class="gate" style="display:none"></div>
 
 <script>
-const KOSOTSU_VERSION = '20261223ko17';   // ko17: 🧑‍🏫 担任のページ（受け持ちの生徒の今日・出欠・朝テスト・模試・面談で話したこと・保護者へのコメント）（SQL なし）
+const KOSOTSU_VERSION = '20261223ko18';   // ko18: 🗓 時間割を fit アプリの「月間時間割」（スタッフ）と同じ形に（縦＝限①〜⑥・横＝月〜日・回番号・補習・時刻ちがい・閉館の網かけ）。授業は月間時間割の「高卒」と同じ（高卒の授業＋共テ対策＋ハイレベル国語）（SQL なし）
+// (ko17) const KOSOTSU_VERSION = '20261223ko17';   // ko17: 🧑‍🏫 担任のページ（受け持ちの生徒の今日・出欠・朝テスト・模試・面談で話したこと・保護者へのコメント）（SQL なし）
 // (ko16) const KOSOTSU_VERSION = '20261223ko16';   // ko16: 🎯 共テは昨年との比較に・本人からの連絡を「本人から」と出す・🗓 出欠の記録（保護者・生徒）・ホームに今日の授業とカレンダー（SQL なし）
 // (ko15) const KOSOTSU_VERSION = '20261223ko15';   // ko15: 表記をそろえた（こ→個・いま→今・えらぶ→選ぶ・ぜんぶ→全部・まちがえ→間違え など）＋見本データのデモ kosotsu_demo/（SQL なし）
 // (ko14) const KOSOTSU_VERSION = '20261223ko14';   // ko14: 🔁 単語の組と復習の数（生徒・保護者のホーム、記録の全員の表）（SQL asa12）
@@ -2453,6 +2454,44 @@ async function kqSaveMyMail() {
 const KT_OPEN = '09:00', KT_TEST = '09:30', KT_TEST_END = '10:00', KT_CLOSE = '21:30';
 const KT_PSTART = { 1: '10:15', 2: '12:15', 3: '14:00', 4: '15:45' };
 const KT_WD = ['日', '月', '火', '水', '木', '金', '土'];
+// ko18: fit アプリの「月間時間割」（app.html mttBuild）と同じ決まり。直すときは両方
+const KT_DEF_P = { 1: ['10:20', '11:50'], 2: ['12:30', '14:00'], 3: ['14:20', '15:50'], 4: ['16:10', '17:40'], 5: ['18:00', '19:30'], 6: ['19:50', '21:20'] };   // app.html WK_DEFAULT_PERIODS
+const KT_CIR = ['⓪', '①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨'];
+const KT_SOTSU_EXTRA = ['ハイレベル国語'];   // app.html SOTSU_EXTRA_CLASS_NAMES と同じ（浪人生も出る高校部の授業）
+const KT_EXCLUDE_CATS = ['dmm_lesson', 'eitango'];
+function ktIsSotsuClass(m) {   // app.html mttIsSotsuClass と同じ：高卒の授業＋共通テスト対策（全部）＋浪人生も出る授業
+  const d = (m && m.division) || '高校部';
+  if (!m || d === '中学部' || d === '小学部' || KT_EXCLUDE_CATS.includes(m.category)) return false;
+  return m.category === 'kosotsu' || m.category === 'common_test' || KT_SOTSU_EXTRA.includes(m.name);
+}
+function ktCircled(n) { n = parseInt(n, 10); if (isNaN(n) || n < 0) return ''; if (n === 0) return '⓪'; if (n <= 20) return String.fromCharCode(0x2460 + n - 1); return '(' + n + ')'; }
+function ktCyc(s) {   // 回番号：時期別・共テは何回目か、ほかは cycle（違う月の回は「11-①」）。補習は付けない
+  if (s.is_makeup === true) return '';
+  const q = (ktS.seq || {})[s.class_master_id + '|' + s.session_date + '|' + s.period + '|' + (s.school || '')];
+  if (q) return ktCircled(q);
+  if (s.cycle_no == null || s.cycle_month == null) return '';
+  const c = ktCircled(s.cycle_no); if (!c) return '';
+  return (+s.cycle_month === +s.session_date.slice(5, 7)) ? c : (+s.cycle_month) + '-' + c;
+}
+function ktPerTime(d, p) {   // その日の p 限の [開始,終了]（period_time_overrides → いつもの時刻）
+  const dw = ktDow(d) || 7;
+  for (const o of (ktS && ktS.ovr) || []) {
+    if (+o.period !== +p || d < o.start_date || d > o.end_date) continue;
+    if (o.weekdays && o.weekdays.length && !o.weekdays.includes(dw)) continue;
+    return [String(o.start_time).slice(0, 5), String(o.end_time).slice(0, 5)];
+  }
+  return KT_DEF_P[p] ? KT_DEF_P[p].slice() : null;
+}
+function ktPerOf(s) {   // 限のない授業は、始まりの時刻にいちばん近い限の行に出す
+  if (s.period != null && s.period !== '') return parseInt(s.period, 10);
+  if (!s.start_time) return null;
+  const mn = t => { const a = ktPad(t).split(':'); return a[0] * 60 + +a[1]; }, m = mn(s.start_time);
+  const ps = new Set(Object.keys(KT_DEF_P).map(Number)); ((ktS && ktS.ovr) || []).forEach(o => ps.add(+o.period));
+  let best = null, bd = 1e9;
+  ps.forEach(p => { const t = ktPerTime(s.session_date, p); if (!t) return; const df = Math.abs(mn(t[0]) - m); if (df < bd) { bd = df; best = p; } });
+  return best;
+}
+function ktMon(iso) { return ktAdd(iso, -((ktDow(iso) + 6) % 7)); }
 let ktS = null;
 function ktIsSotsu(n) { return /[（(]卒[)）]\s*$/.test(String(n || '')); }
 function ktShort(n) { return String(n || '').replace(/\s*[（(]卒[)）]\s*$/, ''); }
@@ -2462,14 +2501,15 @@ function ktMD(iso) { return (+iso.slice(5, 7)) + '/' + (+iso.slice(8, 10)) + '('
 function ktPad(t) { t = String(t || '').slice(0, 5); return /^\d:/.test(t) ? '0' + t : t; }
 function ktShow(t) { return ktPad(t).replace(/^0/, ''); }
 function ktNowHM() { const j = new Date(Date.now() + 9 * 3600e3); return String(j.getUTCHours()).padStart(2, '0') + ':' + String(j.getUTCMinutes()).padStart(2, '0'); }
-function ktWide() { return window.innerWidth >= 900; }
+function ktWide() { return window.innerWidth >= 1100; }
+function ktTableMode() { return window.innerWidth >= 720; }   // 月間時間割（app.html mttRender）と同じ：せまい画面は1日ずつ
 function ktCss() {
   if (document.getElementById('kt-css')) return;
   const st = document.createElement('style'); st.id = 'kt-css';
   st.textContent = `
 #mo-ov .kt-lay .pn{display:none}
 #mo-ov .kt-lay[data-tab=day] .pn-day,#mo-ov .kt-lay[data-tab=two] .pn-two,#mo-ov .kt-lay[data-tab=month] .pn-month{display:block}
-@media(min-width:900px){#mo-ov .kt-lay{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:14px;align-items:start}
+@media(min-width:1100px){#mo-ov .kt-lay{display:grid;grid-template-columns:minmax(0,7fr) minmax(300px,3fr);gap:14px;align-items:start}
 #mo-ov .kt-lay .pn-two,#mo-ov .kt-lay .pn-month{grid-column:1;grid-row:1}#mo-ov .kt-lay .pn-day{display:block;grid-column:2;grid-row:1}
 #mo-ov .kt-lay[data-tab=day] .pn-two{display:block}#mo-ov .kt-tabs .tday{display:none}}
 #mo-ov .kt-nav{display:flex;align-items:center;gap:8px;margin-bottom:10px}#mo-ov .kt-nav b{flex:1;text-align:center;font-size:16px}
@@ -2499,6 +2539,26 @@ function ktCss() {
 #mo-ov .kt-mc .n{font-weight:800;font-size:13px}#mo-ov .kt-mc .x{font-size:10.5px;line-height:1.35;color:#2b4f86;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #mo-ov .kt-mc.off{background:#ececec;color:#999}#mo-ov .kt-mc.off .x{color:#999}#mo-ov .kt-mc.today{border-color:var(--orange)}#mo-ov .kt-mc.out{visibility:hidden}
 #mo-ov .kt-mc.sat .n{color:#2f5fae}#mo-ov .kt-mc.sun .n{color:#d33}#mo-ov .kt-mc .ev{font-size:10.5px;color:#b0442a;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#mo-ov .mtt-legend{font-size:12px;line-height:1.8;margin:0 0 10px;color:#333}
+#mo-ov .mtt-week{border-collapse:collapse;width:100%;table-layout:fixed;margin:0 0 16px;background:#fff}
+#mo-ov .mtt-week th,#mo-ov .mtt-week td{border:1px solid #999;padding:3px 4px;vertical-align:top;text-align:center;font-size:12px}
+#mo-ov .mtt-week thead th{background:#F4F1EA;font-weight:700;cursor:pointer}
+#mo-ov .mtt-week thead th.sat{color:#2D5FA6}#mo-ov .mtt-week thead th.sun{color:#C0392B}
+#mo-ov .mtt-week thead th.today{background:#FFE3B8;box-shadow:inset 0 -3px 0 var(--orange)}#mo-ov .mtt-week thead th.sel{outline:2px solid var(--orange);outline-offset:-2px}
+#mo-ov .mtt-week th.per{width:34px;background:#F4F1EA;vertical-align:middle;font-size:15px;cursor:default}
+#mo-ov .mtt-week td{cursor:pointer}#mo-ov .mtt-week td.out{background:#EEE;cursor:default}
+#mo-ov .mtt-week td.off{background:repeating-linear-gradient(135deg,#F6D6D6 0,#F6D6D6 3px,#FDF3F3 3px,#FDF3F3 7px)}
+#mo-ov .mtt-week td.fri{background:#F1F1F1}
+#mo-ov .mtt-off{font-size:10px;color:#C0392B;font-weight:700}#mo-ov .mtt-fri{font-size:10px;color:#888;font-weight:700}
+#mo-ov .mtt-cls{padding:2px 0;border-bottom:1px dotted #DDD;line-height:1.35;word-break:break-all}
+#mo-ov .mtt-cls:last-child{border-bottom:none}#mo-ov .mtt-cls.k{color:#555}
+#mo-ov .mtt-tag{display:inline-block;margin-left:3px;padding:0 4px;border-radius:6px;background:#FDE8C8;color:#9A5A00;font-size:10px}
+#mo-ov .mtt-odd{display:block;font-size:10px;color:#B0632A}
+#mo-ov .mtt-cyc{margin-left:3px;font-weight:700;color:#9A5A00;white-space:nowrap}
+#mo-ov .mtt-day{background:#fff;border:1px solid #ddd;border-radius:10px;padding:10px 12px;margin-bottom:10px;cursor:pointer}
+#mo-ov .mtt-day h4{margin:0 0 6px;font-size:14px}
+#mo-ov .mtt-row{display:flex;gap:8px;padding:4px 0;border-top:1px solid #EEE;font-size:13px}
+#mo-ov .mtt-row .p{flex:0 0 28px;font-weight:800;color:#9A5A00;font-size:15px}#mo-ov .mtt-row .c{flex:1}
 #mo-ov .kw-c{background:#fff;border-radius:12px;box-shadow:0 1px 4px #0002;padding:12px 14px;margin-bottom:10px;border-left:6px solid #e5dccd}
 #mo-ov .kw-c.new{border-left-color:var(--orange)}#mo-ov .kw-c.imp{border-left-color:#d33}
 #mo-ov .kw-c .tt{font-weight:900;font-size:15px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
@@ -2518,11 +2578,24 @@ async function ktLoadMonth(ym) {
   const [y, m] = ym.split('-').map(Number);
   const from = ym + '-01', to = ktAdd((m === 12 ? (y + 1) + '-01' : y + '-' + String(m + 1).padStart(2, '0')) + '-01', -1);
   const ids = Object.keys(ktS.classes), rows = [];
-  for (let i = 0; i < ids.length; i += 60) (await sbGet('class_sessions', 'class_master_id=in.(' + ids.slice(i, i + 60).join(',') + ')&session_date=gte.' + from + '&session_date=lte.' + to + '&select=id,class_master_id,session_date,period,start_time,end_time,room,is_makeup&order=session_date,start_time') || []).forEach(r => rows.push(r));
+  for (let i = 0; i < ids.length; i += 60) (await sbGet('class_sessions', 'class_master_id=in.(' + ids.slice(i, i + 60).join(',') + ')&session_date=gte.' + from + '&session_date=lte.' + to + '&select=id,class_master_id,session_date,period,start_time,end_time,room,is_makeup,school,cycle_month,cycle_no&order=session_date,start_time') || []).forEach(r => rows.push(r));
   rows.forEach(r => { (ktS.sess[r.session_date] = ktS.sess[r.session_date] || []).push(r); });
+  // ko18: 時期別講座・共テ対策（通常・高卒以外）は「何回目か」を数える（月間時間割と同じ：補習を除き日付・限の順、前の月までの回数を足す）
+  try {
+    const seqIds = [...new Set(rows.map(r => r.class_master_id).filter(id => { const c = (ktS.classes[id] || {}).category || 'normal'; return c !== 'normal' && c !== 'kosotsu'; }))];
+    if (seqIds.length) {
+      const before = {};
+      for (let i = 0; i < seqIds.length; i += 60) (await sbGetAll('class_sessions', 'class_master_id=in.(' + seqIds.slice(i, i + 60).join(',') + ')&session_date=lt.' + from + '&is_makeup=not.is.true&select=class_master_id') || []).forEach(x => { before[x.class_master_id] = (before[x.class_master_id] || 0) + 1; });
+      const cnt = {}; ktS.seq = ktS.seq || {};
+      rows.filter(x => seqIds.includes(x.class_master_id) && x.is_makeup !== true).sort((a, b) => a.session_date < b.session_date ? -1 : a.session_date > b.session_date ? 1 : (parseInt(a.period, 10) || 0) - (parseInt(b.period, 10) || 0)).forEach(x => {
+        cnt[x.class_master_id] = (cnt[x.class_master_id] || before[x.class_master_id] || 0) + 1;
+        ktS.seq[x.class_master_id + '|' + x.session_date + '|' + x.period + '|' + (x.school || '')] = cnt[x.class_master_id];
+      });
+    }
+  } catch (e) {}
   try { await kaLoad(from, to); } catch (e) {}   // ko4: 朝テストの配信
   let ev = [];
-  try { ev = await sbGet('events', 'event_date=lte.' + to + '&or=(end_date.gte.' + from + ',and(end_date.is.null,event_date.gte.' + from + '))&select=id,title,event_date,end_date,blocks_class,period_from,all_day,scope,dept,target_schools&order=event_date') || []; } catch (e) {}
+  try { ev = await sbGet('events', 'event_date=lte.' + to + '&or=(end_date.gte.' + from + ',and(end_date.is.null,event_date.gte.' + from + '))&select=id,title,event_date,end_date,blocks_class,period_from,period_to,all_day,scope,dept,target_schools&order=event_date') || []; } catch (e) {}
   ev.filter(e => e.scope !== 'personal' && (e.blocks_class ? (!e.target_schools || /高卒/.test(e.target_schools)) && (!e.dept || /高/.test(e.dept)) : /高卒/.test(e.target_schools || ''))).forEach(e => {
     const end = (e.end_date || e.event_date) > to ? to : (e.end_date || e.event_date);
     for (let d = e.event_date < from ? from : e.event_date; d <= end; d = ktAdd(d, 1)) (ktS.ev[d] = ktS.ev[d] || []).push(e);
@@ -2553,10 +2626,10 @@ function ktDaySess(d) {
 function ktClosed(d) {
   const b = (ktS.ev[d] || []).filter(e => e.blocks_class);
   for (const e of b) if (e.all_day || !e.period_from) return { all: true, title: e.title };
-  return b.length ? { all: false, title: b[0].title, pf: b[0].period_from, from: KT_PSTART[b[0].period_from] || null } : null;
+  return b.length ? { all: false, title: b[0].title, pf: b[0].period_from, pt: b[0].period_to, from: (ktPerTime(d, b[0].period_from) || [])[0] || null } : null;
 }
 function ktEvs(d) { return (ktS.ev[d] || []).filter(e => !e.blocks_class); }
-function ktOff(d) { if (ktDow(d) === 5) return '金曜日は高卒部の休みの日です'; const c = ktClosed(d); return c && c.all ? '閉館：' + c.title : ''; }
+function ktOff(d) { if (ktDow(d) === 5 && !ktDaySess(d).length) return '金曜日は高卒部の休みの日です'; const c = ktClosed(d); return c && c.all ? '閉館：' + c.title : ''; }
 function ktFlow(d) {
   const cl = ktClosed(d), close = (cl && cl.from) || KT_CLOSE;
   let ss = ktDaySess(d); if (cl && cl.pf) ss = ss.filter(s => !s.period || s.period < cl.pf);
@@ -2587,31 +2660,87 @@ function ktDayHtml() {
   return h;
 }
 function ktChip(x) { const cm = ktS.classes[x.class_master_id]; return '<span class="kt-c"' + (cm.color ? ' style="border-color:' + kpEsc(cm.color) + '"' : '') + '>' + (x.period ? x.period + '限 ' : '') + kpEsc(ktShort(cm.name)) + ' <small>' + ktShow(x.start_time) + '</small></span>'; }
-function ktTwoHtml() {
-  const s = ktS.start, e = ktAdd(s, 13), today = getTodayJST();
-  let h = '<div class="kt-nav"><button class="btn o s" onclick="ktTwoGo(-14)">◀</button><b>' + ktMD(s) + ' 〜 ' + ktMD(e) + '</b><button class="btn o s" onclick="ktTwoGo(14)">▶</button>' + (s !== today ? '<button class="btn o s" onclick="ktTwoGo(0)">今日</button>' : '') + '</div><div class="kt-two">';
-  for (let i = 0; i < 14; i++) {
-    const d = ktAdd(s, i), w = ktDow(d), off = ktOff(d), cl = ktClosed(d);
-    let ss = off ? [] : ktDaySess(d); if (cl && cl.pf) ss = ss.filter(x => !x.period || x.period < cl.pf);
-    const c = off ? '<span>' + kpEsc(off.replace('金曜日は高卒部の休みの日です', '休み')) + '</span>' : (ss.length ? ss.map(ktChip).join('') : '<span class="mut sm">授業なし（自習）</span>') + (cl ? '<span class="kt-evc" style="background:#fdeee9;color:#b0442a">' + kpEsc(cl.title) + '</span>' : '');
-    h += '<div class="kt-r' + (off ? ' off' : '') + (w === 6 ? ' sat' : w === 0 ? ' sun' : '') + (d === today ? ' today' : '') + (d === ktS.day ? ' sel' : '') + '" onclick="ktDayGo(\'' + d + '\')"><div class="d">' + ktMD(d) + '</div><div class="c">' + c + ktEvs(d).map(x => '<span class="kt-evc">📌 ' + kpEsc(x.title) + '</span>').join('') + '</div></div>';
-  }
-  return h + '</div>';
+// ko18: 月間時間割（app.html mttWeekTables）と同じ表：縦＝限・横＝月〜日。マスを押すとその日の流れ
+function ktCellItems(d, p) {
+  const out = [];
+  ktDaySess(d).forEach(s => {
+    if (ktPerOf(s) !== p) return;
+    const cm = ktS.classes[s.class_master_id] || {}, tt = ktPerTime(d, p);
+    const st = ktPad(s.start_time), et = ktPad(s.end_time), odd = (st && tt && st !== tt[0]) ? (ktShow(st) + (et ? '〜' + ktShow(et) : '')) : '';
+    const school = String(s.school || '').trim().replace(/^SSS[：:]\s*/, '');
+    let label = String(cm.name || '') + (school ? '（' + school + '）' : '');
+    if (/個別/.test(label)) label = label.replace(/\s*[（(][^）)]*[）)]/g, '').trim() || label;   // app.html fitPublicClassName：個別は生徒名を出さない
+    const cyc = ktCyc(s);
+    if (out.some(x => x.label === label && x.odd === odd && x.cyc === cyc)) return;
+    out.push({ label, odd, cyc, makeup: s.is_makeup === true, k: cm.category === 'kosotsu', st });
+  });
+  return out.sort((a, b) => (a.st || '').localeCompare(b.st || '') || a.label.localeCompare(b.label, 'ja'));
+}
+function ktCellHtml(list) {
+  return list.map(it => '<div class="mtt-cls' + (it.k ? ' k' : '') + '">' + kpEsc(it.label) + (it.cyc ? '<span class="mtt-cyc">' + kpEsc(it.cyc) + '</span>' : '') +
+    (it.makeup ? '<span class="mtt-tag">補</span>' : '') + (it.odd ? '<span class="mtt-odd">' + kpEsc(it.odd) + '</span>' : '') + '</div>').join('');
+}
+function ktIsOffP(d, p) {
+  const b = (ktS.ev[d] || []).filter(e => e.blocks_class);
+  return b.some(e => e.all_day || e.period_from == null || (p >= +e.period_from && p <= (e.period_to != null ? +e.period_to : 99)));
+}
+function ktOffTitles(d) { return (ktS.ev[d] || []).filter(e => e.blocks_class).map(e => e.title || '休み'); }
+function ktPeriods(days) {
+  const ps = [1, 2, 3, 4, 5, 6];
+  days.forEach(d => { if (d) ktDaySess(d).forEach(s => { const p = ktPerOf(s); if (p != null && !ps.includes(p)) ps.push(p); }); });
+  return ps.sort((a, b) => a - b);
+}
+function ktLegend(days, ps) {
+  const wk = days.find(d => d && ktDow(d) >= 1 && ktDow(d) <= 5), we = days.find(d => d && (ktDow(d) === 0 || ktDow(d) === 6));
+  const one = (d, lab) => d ? '<div><b>' + lab + '：</b>' + ps.map(p => { const t = ktPerTime(d, p); return t ? (KT_CIR[p] || p) + ktShow(t[0]) + '〜' + ktShow(t[1]) : ''; }).filter(Boolean).join('　') + '</div>' : '';
+  return '<div class="mtt-legend">' + one(wk, '月〜金') + one(we, '土日') + '</div>';
+}
+function ktWeekTables(weeks, ps) {   // weeks＝[[iso|null ×7]]（null は月の外）
+  const today = getTodayJST();
+  return weeks.map(wk => {
+    const head = '<tr><th class="per">日</th>' + wk.map(d => {
+      if (!d) return '<th></th>';
+      const w = ktDow(d), off = ktOffTitles(d), fri = w === 5 && !ktDaySess(d).length;
+      return '<th class="' + (w === 6 ? 'sat' : w === 0 ? 'sun' : '') + (d === today ? ' today' : '') + (d === ktS.day ? ' sel' : '') + '" onclick="ktDayGo(\'' + d + '\')" title="この日の流れを見る">' + (+d.slice(5, 7)) + '/' + (+d.slice(8)) + '<br>' + KT_WD[w] +
+        (off.length ? '<div class="mtt-off">' + kpEsc(off.join('・')) + '</div>' : fri ? '<div class="mtt-fri">高卒部 休み</div>' : '') + '</th>';
+    }).join('') + '</tr>';
+    const rows = ps.map(p => '<tr><th class="per">' + (KT_CIR[p] || p) + '</th>' + wk.map(d => {
+      if (!d) return '<td class="out"></td>';
+      const list = ktCellItems(d, p), fri = ktDow(d) === 5 && !ktDaySess(d).length;
+      return '<td' + (!list.length && ktIsOffP(d, p) ? ' class="off"' : !list.length && fri ? ' class="fri"' : '') + ' onclick="ktDayGo(\'' + d + '\')">' + ktCellHtml(list) + '</td>';
+    }).join('') + '</tr>').join('');
+    return '<table class="mtt-week"><thead>' + head + '</thead><tbody>' + rows + '</tbody></table>';
+  }).join('');
+}
+function ktDayCards(days, ps) {   // せまい画面：授業のある日・休みの日だけ1日ずつ（月間時間割のスマホ表示と同じ）
+  const today = getTodayJST();
+  let h = '';
+  days.forEach(d => {
+    if (!d) return;
+    const w = ktDow(d), off = ktOffTitles(d);
+    const rows = ps.map(p => { const l = ktCellItems(d, p); return l.length ? '<div class="mtt-row"><div class="p">' + (KT_CIR[p] || p) + '</div><div class="c">' + ktCellHtml(l) + '</div></div>' : ''; }).join('');
+    if (!rows && !off.length) return;
+    h += '<div class="mtt-day" id="kt-d-' + d + '" onclick="ktDayGo(\'' + d + '\')"' + (d === today ? ' style="border:2px solid var(--orange)"' : '') + '><h4 style="color:' + (w === 6 ? '#2D5FA6' : w === 0 ? '#C0392B' : 'inherit') + '">' +
+      (+d.slice(5, 7)) + '/' + (+d.slice(8)) + '（' + KT_WD[w] + '）' + (off.length ? ' <span class="mtt-off">' + kpEsc(off.join('・')) + '</span>' : '') + '</h4>' + rows + '</div>';
+  });
+  return h || '<div class="mut sm" style="padding:16px;text-align:center">この期間の授業はまだ登録されていません。</div>';
+}
+function ktGridHtml(weeks) {
+  const days = [].concat(...weeks), ps = ktPeriods(days);
+  const n = days.filter(Boolean).reduce((a, d) => a + ktDaySess(d).length, 0);
+  let h = ktLegend(days, ps);
+  if (!n) h += '<div class="mut sm" style="padding:10px;text-align:center">この期間の' + (ktS.mine ? (currentParent ? 'お子さまの' : 'わたしの') : '高卒の') + '授業はまだ登録されていません。</div>';
+  return h + (ktTableMode() ? ktWeekTables(weeks, ps) : ktDayCards(days, ps));
+}
+function ktTwoHtml() {   // 週（今週と来週・月曜はじまり）
+  const s = ktS.start, e = ktAdd(s, 13), cur = ktMon(getTodayJST());
+  const weeks = [0, 1].map(w => [0, 1, 2, 3, 4, 5, 6].map(i => ktAdd(s, w * 7 + i)));
+  return '<div class="kt-nav"><button class="btn o s" onclick="ktTwoGo(-7)">◀</button><b>' + ktMD(s) + ' 〜 ' + ktMD(e) + '</b><button class="btn o s" onclick="ktTwoGo(7)">▶</button>' + (s !== cur ? '<button class="btn o s" onclick="ktTwoGo(0)">今週</button>' : '') + '</div>' + ktGridHtml(weeks);
 }
 function ktMonthHtml() {
-  const ym = ktS.month, first = ym + '-01', today = getTodayJST(), lead = (ktDow(first) + 6) % 7;
-  const [y, m] = ym.split('-').map(Number);
-  let h = '<div class="kt-nav"><button class="btn o s" onclick="ktMonthGo(-1)">◀</button><b>' + y + '年' + m + '月</b><button class="btn o s" onclick="ktMonthGo(1)">▶</button>' + (ym !== today.slice(0, 7) ? '<button class="btn o s" onclick="ktMonthGo(0)">今月</button>' : '') + '</div><div class="kt-mg">' + ['月', '火', '水', '木', '金', '土', '日'].map(x => '<div class="h">' + x + '</div>').join('');
-  for (let i = 0; i < lead; i++) h += '<div class="kt-mc out"></div>';
-  for (let d = first; d.slice(0, 7) === ym; d = ktAdd(d, 1)) {
-    const w = ktDow(d), off = ktOff(d), cl = ktClosed(d);
-    let ss = off ? [] : ktDaySess(d); if (cl && cl.pf) ss = ss.filter(x => !x.period || x.period < cl.pf);
-    const ev = ktEvs(d);
-    h += '<div class="kt-mc' + (off ? ' off' : '') + (w === 6 ? ' sat' : w === 0 ? ' sun' : '') + (d === today ? ' today' : '') + '" onclick="ktDayGo(\'' + d + '\')"><div class="n">' + (+d.slice(8)) + '</div>' +
-      (off ? '<div class="x">' + (w === 5 ? '休み' : '閉館') + '</div>' : ss.slice(0, 3).map(x => '<div class="x">' + kpEsc(ktShort(ktS.classes[x.class_master_id].name)) + '</div>').join('') + (ss.length > 3 ? '<div class="x">＋' + (ss.length - 3) + '</div>' : '')) +
-      (cl && !cl.all ? '<div class="ev">' + kpEsc(cl.title) + '</div>' : '') + ev.slice(0, 1).map(x => '<div class="ev">📌 ' + kpEsc(x.title) + '</div>').join('') + '</div>';
-  }
-  return h + '</div>';
+  const ym = ktS.month, first = ym + '-01', [y, m] = ym.split('-').map(Number), weeks = [];
+  for (let st = ktMon(first); st.slice(0, 7) <= ym; st = ktAdd(st, 7)) weeks.push([0, 1, 2, 3, 4, 5, 6].map(i => { const d = ktAdd(st, i); return d.slice(0, 7) === ym ? d : null; }));
+  return '<div class="kt-nav"><button class="btn o s" onclick="ktMonthGo(-1)">◀</button><b>' + y + '年' + m + '月</b><button class="btn o s" onclick="ktMonthGo(1)">▶</button>' + (ym !== getTodayJST().slice(0, 7) ? '<button class="btn o s" onclick="ktMonthGo(0)">今月</button>' : '') + '</div>' + ktGridHtml(weeks);
 }
 function ktRender() {
   ktCss();
@@ -2619,14 +2748,14 @@ function ktRender() {
   let h = moHead('🗓 時間割（高卒）', '') + '<div class="mo-bd">';
   if (koMe() && ktS.mineIds.size) h += '<div class="tabs s"><button class="' + (ktS.mine ? 'on' : '') + '" onclick="ktMine(true)">' + (currentParent ? 'お子さまの授業' : 'わたしの授業') + '</button><button class="' + (!ktS.mine ? 'on' : '') + '" onclick="ktMine(false)">高卒の授業全部</button></div>';
   else if (koMe()) h += '<div class="sm mut" style="margin-bottom:8px">受講している授業の登録がまだなので、高卒の授業を全部出しています。</div>';
-  h += '<div class="tabs kt-tabs">' + tb('day', '今日の流れ', 'tday') + tb('two', '2週間') + tb('month', '月') + '</div>';
+  h += '<div class="tabs kt-tabs">' + tb('day', '今日の流れ', 'tday') + tb('two', '週') + tb('month', '月') + '</div>';
   h += '<div class="kt-lay" data-tab="' + ktS.tab + '"><div class="pn pn-two">' + ktTwoHtml() + '</div><div class="pn pn-month">' + (ktS.tab === 'month' ? ktMonthHtml() : '') + '</div><div class="pn pn-day"><div class="card">' + ktDayHtml() + '</div><div id="kt-news"></div></div></div>';
   h += '<div class="sm mut" style="margin-top:12px;line-height:1.6">毎日の流れ（9:00 入室・9:30 朝テスト・自習・' + ktShow(KT_CLOSE) + ' 閉館）はどの日も同じです。授業はアプリに登録された高卒の授業、休館は fit のカレンダーから出しています。</div></div>';
   moShow(h, true);
   kwMini();
 }
 async function ktDayGo(d) { ktS.day = d; showLoading('読み込み中...'); try { await ktEnsure(d, d); } catch (e) {} hideLoading(); if (!ktWide()) ktS.tab = 'day'; ktRender(); if (!ktWide()) window.scrollTo(0, 0); }
-async function ktTwoGo(n) { ktS.start = n ? ktAdd(ktS.start, n) : getTodayJST(); showLoading('読み込み中...'); try { await ktEnsure(ktS.start, ktAdd(ktS.start, 13)); } catch (e) {} hideLoading(); ktRender(); }
+async function ktTwoGo(n) { ktS.start = n ? ktAdd(ktS.start, n) : ktMon(getTodayJST()); showLoading('読み込み中...'); try { await ktEnsure(ktS.start, ktAdd(ktS.start, 13)); } catch (e) {} hideLoading(); ktRender(); }
 async function ktMonthGo(n) {
   let [y, m] = ktS.month.split('-').map(Number);
   if (!n) { ktS.month = getTodayJST().slice(0, 7); } else { m += n; if (m < 1) { m = 12; y--; } if (m > 12) { m = 1; y++; } ktS.month = y + '-' + String(m).padStart(2, '0'); }
@@ -2644,8 +2773,10 @@ async function ktTodayLine() {
 }
 async function openKtTimetableData() {
   const t = getTodayJST();
-  ktS = { tab: 'day', day: t, start: t, month: t.slice(0, 7), classes: {}, sess: {}, ev: {}, months: new Set(), mineIds: new Set(), mine: false, tnames: {} };
-  const cms = (await sbGet('class_master', 'name=like.*' + encodeURIComponent('卒') + '*&select=id,name,teacher_staff_id,color,default_room,is_active') || []).filter(c => ktIsSotsu(c.name) && c.is_active !== false);
+  ktS = { tab: 'day', day: t, start: ktMon(t), month: t.slice(0, 7), classes: {}, sess: {}, ev: {}, months: new Set(), mineIds: new Set(), mine: false, tnames: {}, seq: {}, ovr: [] };
+  // ko18: 月間時間割の「高卒」と同じ授業（高卒の授業＋共テ対策＋ハイレベル国語）。表示も月間時間割と同じで is_active は見ない（登録された回は出す）
+  const cms = (await sbGetAll('class_master', 'select=id,name,subject,division,category,teacher_staff_id,color,default_room,is_active') || []).filter(ktIsSotsuClass);
+  try { ktS.ovr = await sbGet('period_time_overrides', 'select=start_date,end_date,weekdays,period,start_time,end_time') || []; } catch (e) { ktS.ovr = []; }
   cms.forEach(c => { ktS.classes[c.id] = c; });
   if (koMe()) {
     try { (await sbGet('class_enrollments', 'student_id=eq.' + koMe().id + '&ended_on=is.null&select=class_master_id') || []).forEach(e => { if (ktS.classes[e.class_master_id]) ktS.mineIds.add(e.class_master_id); }); } catch (e) {}
