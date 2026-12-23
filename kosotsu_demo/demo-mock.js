@@ -4,7 +4,7 @@
   'use strict';
   var SB = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
   var realFetch = window.fetch.bind(window);
-  var DB_KEY = 'fit_demo_db_v2';
+  var DB_KEY = 'fit_demo_db_v3';
   var FB = '6b1d0c3e-0000-4000-8000-000000000b20';
   var G1 = '6b1d0c3e-0000-4000-8000-000000000c01', G2 = '6b1d0c3e-0000-4000-8000-000000000c02';
   var SET_K = '6b1d0c3e-4a2f-4e8b-9c51-202612190a01', SET_B = '6b1d0c3e-4a2f-4e8b-9c51-202612190a02';
@@ -97,6 +97,24 @@
     d.checkins = [{ id: 'ci0', student_id: 'u1', checkin_date: today, created_at: today + 'T23:51:00Z', checkout_time: null }, { id: 'ci1', student_id: 'u2', checkin_date: today, created_at: today + 'T23:40:00Z', checkout_time: null }, { id: 'ci2', student_id: 'u3', checkin_date: today, created_at: add(today, -1) + 'T23:52:00Z', checkout_time: null }, { id: 'ci3', student_id: 'u4', checkin_date: today, created_at: add(today, -1) + 'T23:58:00Z', checkout_time: null }];
     d.checkins.forEach(function (c) { c.created_at = add(today, -1) + c.created_at.slice(10); });
     d.kosotsu_contacts = [{ id: 'k1', student_id: 'u5', contact_date: today, kind: 'absent', reason: '発熱のため', sender: 'parent', created_at: add(today, -1) + 'T22:00:00Z' }, { id: 'k2', student_id: 'u6', contact_date: today, kind: 'late', reason: '通院のため', at_time: '11:00', sender: 'student', created_at: add(today, -1) + 'T23:30:00Z' }];
+    // 4週間分の入退室（金曜は休み）。たまに遅刻・欠席の連絡
+    ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'].forEach(function (sid, si) {
+      for (var j2 = -27; j2 <= -1; j2++) {
+        var dd2 = add(today, j2), ww = wd(dd2); if (ww === 5) continue;
+        var r2 = rnd();
+        if (r2 < 0.05) { d.kosotsu_contacts.push({ id: uid(), student_id: sid, contact_date: dd2, kind: 'absent', reason: ['体調不良のため', '通院のため', '発熱のため'][ri(0, 2)], sender: rnd() < 0.8 ? 'parent' : 'student', created_at: add(dd2, -1) + 'T22:30:00Z' }); continue; }
+        var late2 = r2 > 0.93, inMin = late2 ? ri(560, 640) : ri(505, 538), outMin = ri(1170, 1285);
+        if (late2) d.kosotsu_contacts.push({ id: uid(), student_id: sid, contact_date: dd2, kind: 'late', reason: '電車が遅れたため', at_time: '10:00', sender: si === 0 && j2 === -6 ? 'student' : 'parent', created_at: add(dd2, -1) + 'T23:40:00Z' });
+        var hm = function (m) { var x = m - 540; var t = new Date(Date.parse(dd2 + 'T00:00:00Z') + x * 60000); return t.toISOString(); };
+        d.checkins.push({ id: uid(), student_id: sid, checkin_date: dd2, created_at: hm(inMin), checkout_time: hm(outMin), stay_minutes: outMin - inMin });
+      }
+    });
+    // 昨年の共テ（生徒情報シートから入れたもの）と今年の自己採点（見本）
+    d.student_exams = []; d.student_exam_scores = [];
+    [['u1', [58, 62, 48, 41, 118, 52, 47, 61, 70]], ['u2', [71, 66, 63, 55, 132, 60, 58, 70, 74]], ['u3', [49, 55, 39, 33, 101, 41, 40, 52, 61]]].forEach(function (x, i) {
+      var id = 'se' + i; d.student_exams.push({ id: id, student_id: x[0], exam_type: 'kyotsu', exam_name: '2026年 共通テスト（自己採点・前年度）', exam_date: '2026-01-18', status: 'saved', created_at: '2026-04-10' });
+      ['リーディング', 'リスニング', '数学I・A', '数学II・B・C', '国語', '物理', '化学', '地理探究', '情報I'].forEach(function (sub, k) { d.student_exam_scores.push({ id: uid(), exam_id: id, subject: sub, score: x[1][k], sort_order: k }); });
+    });
     d.kosotsu_notices = []; d.kosotsu_notice_settings = [{ key: 'main', value: { deadline: '09:00' } }];
 
     // 学習計画
@@ -118,7 +136,9 @@
       d.moshi_prefs.push({ id: uid(), result_id: x[1], exam_id: x[0], student_id: 'u1', rank: 1, label: '見本大学 工学部（前）', judgment: x[4][0] }, { id: uid(), result_id: x[1], exam_id: x[0], student_id: 'u1', rank: 2, label: '見本県立大学 理学部（前）', judgment: x[4][1] });
     });
     d.kosotsu_selfscores = [];
-    d.student_exams = []; d.student_exam_scores = [];
+    [['u1', [72, 74, 61, 55, 135, 64, 60, 70, 78]], ['u2', [80, 72, 70, 66, 140, 71, 66, 75, 82]]].forEach(function (x) {
+      [['リーディング', 100], ['リスニング', 100], ['数学ⅠA', 100], ['数学ⅡBC', 100], ['国語', 200], ['物理', 100], ['化学', 100], ['地理総合，地理探究', 100], ['情報Ⅰ', 100]].forEach(function (s2, k) { d.kosotsu_selfscores.push({ id: uid(), student_id: x[0], exam_year: 2027, subject: s2[0], score: x[1][k], max_score: s2[1], entered_by: 'student', updated_at: today + 'T03:00:00Z' }); });
+    });
     d.kosotsu_report_rounds = [{ id: 'rd1', school_year: 2026, name: '12月の報告', until_date: null, created_at: add(today, -10) }];
     d.kosotsu_report_comments = [{ id: 'c1', round_id: 'rd1', student_id: 'u1', done: true, life_now: '毎日9時前に入室できています。', life_plan: 'この調子で。', study_now: '英単語の点が安定してきました。', study_plan: '数学の計算を毎日。' }];
     d.kosotsu_report_letters = []; d.kosotsu_report_mails = []; d.kosotsu_parent_emails = [];
