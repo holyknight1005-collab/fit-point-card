@@ -4,7 +4,7 @@
   'use strict';
   var SB = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
   var realFetch = window.fetch.bind(window);
-  var DB_KEY = 'fit_demo_db_v5';
+  var DB_KEY = 'fit_demo_db_v6';
   var FB = '6b1d0c3e-0000-4000-8000-000000000b20';
   var G1 = '6b1d0c3e-0000-4000-8000-000000000c01', G2 = '6b1d0c3e-0000-4000-8000-000000000c02';
   var SET_K = '6b1d0c3e-4a2f-4e8b-9c51-202612190a01', SET_B = '6b1d0c3e-4a2f-4e8b-9c51-202612190a02';
@@ -179,6 +179,7 @@
         if (isToday) return;
         g.mem.forEach(function (sid) {
           if (rnd() < 0.07) return;
+          if (sid === 'u1' && j >= -2) return;   // 見本：太郎は前の日の単語テストをまだ受けていない（あとから受ける）
           var base = g.lv[sid] + (j + 27) * 0.002, sc = Math.max(20, Math.min(50, Math.round(50 * (base + (rnd() - 0.5) * 0.14))));
           d.asa_results.push({ id: uid(), delivery_id: id, student_id: sid, score: sc, total: 50, passed: sc >= 45, started_at: dd + 'T00:30:00Z', finished_at: dd + 'T00:35:00Z', duration_sec: ri(200, 300), wrong: { _fill: [lo, hi, 50 - sc] } });
         });
@@ -337,7 +338,8 @@
         if (good) score++; else if (d.subject !== 'calc') wrong.push({ id: q.id, no: it.no, en: it.en, ja: it.ja, dir: q.dir, ans: v2 == null ? '' : String(v2) });
       });
       var total = qs.length, dur = Math.max(1, Math.round((Date.now() - new Date(p.started_at).getTime()) / 1000));
-      var row = Object.assign({ id: uid(), delivery_id: d.id, score: score, total: total, passed: d.pass_score != null ? score >= d.pass_score : null, started_at: p.started_at, finished_at: nowIso(), duration_sec: dur, wrong: d.subject === 'calc' ? [] : wrong, solve_sec: ans.solve_sec || null }, w);
+      var lt = (function () { var t = new Date(Date.now() + 9 * 3600e3).toISOString(); return t.slice(0, 10) > d.test_date || (t.slice(0, 10) === d.test_date && t.slice(11, 16) > String(d.end_time || '23:59').slice(0, 5)); })();
+      var row = Object.assign({ id: uid(), taken_later: lt, delivery_id: d.id, score: score, total: total, passed: d.pass_score != null ? score >= d.pass_score : null, started_at: p.started_at, finished_at: nowIso(), duration_sec: dur, wrong: d.subject === 'calc' ? [] : wrong, solve_sec: ans.solve_sec || null }, w);
       db.asa_results.push(row); delete PEND[key]; save();
       return row;
     }
