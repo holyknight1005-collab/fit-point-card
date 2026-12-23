@@ -356,7 +356,9 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「保護者・生徒情報管理」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261223kd58';   // kd58：同じ子が2人になるのを入口で止める（登録の申請の承認で、名簿の似た名前の子と「同じ子／別の子」をえらぶ・家庭の登録と保護者アカウント連携で、似た名前の子がいれば知らせる・消せないとき「同じ子とまとめる」へ案内。SQL su2）
+const KD_VERSION = '20261223kd59';   // kd59：振替を申請する画面で、日程の続きがあることが分かるように（「えらべる回：◯回」・「▼ 続きの日程を見る（あと◯回）」）・まだ受講申請していない月の案内を休会と分けた（SQL なし）
+// kd58 のメモ ↓
+//   // kd58：同じ子が2人になるのを入口で止める（登録の申請の承認で、名簿の似た名前の子と「同じ子／別の子」をえらぶ・家庭の登録と保護者アカウント連携で、似た名前の子がいれば知らせる・消せないとき「同じ子とまとめる」へ案内。SQL su2）
 // kd57 のメモ ↓
 //   // kd57：教室の生徒の画面に「👨‍👩‍👧 兄弟姉妹とつなぐ」（保護者が1人しか登録していないとき、スタッフが同じ保護者のアカウントにつなぐ・外す）・同じ名前のくらべ方で﨑と崎、髙と高などを同じ字とみる（SQL なし）
 // kd56 のメモ ↓
@@ -3357,7 +3359,18 @@ function kcMakeupCands(ctx) {
   const okMonth = ym => ctx.staff || (ctx.choices || []).some(ch => ch.child_id === ctx.credit.child_id && ch.cycle_month === ym && (ch.course === 'm4' || ch.course === 'm2') && grp === kcGroupOf(((ctx.enrAll || []).concat([ctx.enr]).find(e => e.id === ch.enrollment_id) || {}).room_id, ctx.rooms));
   const all = (ctx.ses || []).filter(s => s.status === 'open' && grp && kcGroupOf(cls(s.class_id).room_id, ctx.rooms) === grp && kcSesStart(s) - (ctx.staff ? 0 : 3600000) > now && s.held_date <= ctx.credit.use_by && !mine.has(s.id))
     .sort((a, b) => kcSesStart(a) - kcSesStart(b));
-  return { ok: all.filter(s => okMonth(s.cycle_month)), paused: [...new Set(all.filter(s => !okMonth(s.cycle_month)).map(s => s.cycle_month))] };
+  const ng = [...new Set(all.filter(s => !okMonth(s.cycle_month)).map(s => s.cycle_month))];
+  const rest = ym => (ctx.choices || []).some(ch => ch.child_id === ctx.credit.child_id && ch.enrollment_id === ctx.enr.id && ch.cycle_month === ym);   // 申請はあるが月4・月2ではない＝休会
+  return { ok: all.filter(s => okMonth(s.cycle_month)), paused: ng.filter(rest), noreq: ng.filter(ym => !rest(ym)) };   // kd59：休会の月と、まだ申請していない月を分ける
+}
+// kd59：日程の一覧の下に続きがあることを知らせる（スマホではスクロールの棒が出ないため、見えている分で終わりに見えていた）
+function kcMoreWire() {
+  const box = $('#km-list'), btn = $('#km-more'); if (!box || !btn) return;
+  const upd = () => {
+    const end = box.getBoundingClientRect().bottom, n = [...box.querySelectorAll('label')].filter(l => l.getBoundingClientRect().bottom > end + 4).length;
+    btn.style.visibility = n ? 'visible' : 'hidden'; if (n) btn.textContent = '▼ 続きの日程を見る（あと' + n + '回）';
+  };
+  box.onscroll = upd; btn.onclick = () => box.scrollBy({ top: box.clientHeight * 0.8, behavior: 'smooth' }); upd();
 }
 // 振替の申請・提案の画面（保護者・スタッフ共通）。ctx に kid, offer（スタッフの別の日の提案）, cap（回→{low,cap} 水泳の定員）, done
 function kcMakeupForm(ctx) {
@@ -3371,11 +3384,15 @@ function kcMakeupForm(ctx) {
   openOv('<div class="modal-h"><b>🎫 ' + title + '</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
     '<div class="row"><b>' + esc(ctx.kid || '') + '</b>' + kcRoomChip(room(ctx.enr.room_id)) + '</div>' +
     (ctx.offer ? (ctx.credit.wish ? '<div class="muted">保護者の希望：' + esc(ctx.credit.wish) + '</div>' : '') : '<div class="muted">振替の申請も、振替に行くのも ' + esc(dateLabel(ctx.credit.use_by)) + ' まで。' + (ctx.staff ? 'スタッフが入れた振替は、そのまま確定します。' : '申請のあと、fit kids が確認して決めます。') + '</div>') +
-    '<div style="max-height:46vh;overflow:auto;margin-top:8px">' + (rows || '<div class="muted">いま えらべる回がありません。</div>') + '</div>' +
-    (c0.paused.length ? '<div class="muted" style="margin-top:6px">' + c0.paused.map(kcMonthLabel).join('・') + 'は休会（または申請がない）ので、振替だけの参加はできません。</div>' : '') +
+    (c0.ok.length ? '<div style="margin-top:8px;font-weight:700">えらべる回：' + c0.ok.length + '回（' + esc(dateLabel(c0.ok[0].held_date) + '〜' + dateLabel(c0.ok[c0.ok.length - 1].held_date)) + '）</div>' : '') +
+    '<div id="km-list" style="max-height:46vh;overflow:auto;margin-top:4px">' + (rows || '<div class="muted">いま えらべる回がありません。</div>') + '</div>' +
+    (rows ? '<button type="button" class="btn ghost sm" id="km-more" style="width:100%;margin-top:6px;visibility:hidden">▼ 続きの日程を見る</button>' : '') +
+    (c0.noreq.length ? '<div class="muted" style="margin-top:6px">' + c0.noreq.map(kcMonthLabel).join('・') + 'の日程は、その月の受講申請をしたあとにえらべます。</div>' : '') +
+    (c0.paused.length ? '<div class="muted" style="margin-top:6px">' + c0.paused.map(kcMonthLabel).join('・') + 'は休会なので、振替だけの参加はできません。</div>' : '') +
     (ctx.offer ? '' : '<label class="row" style="margin-top:10px"><input type="radio" name="km-s" value="" style="width:20px;height:20px"><span>日をえらばずに、希望を書いて申請する（まだ日程が出ていない月に行きたいとき）</span></label>' +
       '<input class="in" id="km-wish" placeholder="例：2月の日曜の午前に行きたいです">') +
     '<div class="msg bad" id="km-msg" style="display:none"></div><div class="row" style="margin-top:14px"><button class="btn ghost" onclick="closeOv()">やめる</button><button class="btn" id="km-go">' + (ctx.offer ? '提案する' : ctx.staff ? '振替を入れる' : '申請する') + '</button></div>');
+  kcMoreWire();
   const wish = $('#km-wish'); if (wish) wish.oninput = () => { const r = document.querySelector('input[name="km-s"][value=""]'); if (r) r.checked = true; };
   $('#km-go').onclick = async () => {
     const pick = document.querySelector('input[name="km-s"]:checked'); if (!pick) return showMsg('km-msg', '回をえらんでください');
