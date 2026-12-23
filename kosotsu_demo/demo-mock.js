@@ -4,7 +4,7 @@
   'use strict';
   var SB = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
   var realFetch = window.fetch.bind(window);
-  var DB_KEY = 'fit_demo_db_v6';
+  var DB_KEY = 'fit_demo_db_v7';
   var FB = '6b1d0c3e-0000-4000-8000-000000000b20';
   var G1 = '6b1d0c3e-0000-4000-8000-000000000c01', G2 = '6b1d0c3e-0000-4000-8000-000000000c02';
   var SET_K = '6b1d0c3e-4a2f-4e8b-9c51-202612190a01', SET_B = '6b1d0c3e-4a2f-4e8b-9c51-202612190a02';
@@ -186,13 +186,13 @@
       });
       if (w2 === 2 || w2 === 4 || isToday) {
         var cid = uid(), items = []; for (var q = 0; q < 20; q++) items.push(q < 10 ? { op: '+', a: ri(1000, 9999), b: ri(1000, 9999) } : { op: '×', a: ri(100, 999), b: ri(10, 99) });
-        d.asa_deliveries.push({ id: cid, test_date: dd, start_time: st, end_time: en, subject: 'calc', num_q: 20, calc_answer: 'self', calc_spec: [{ op: '+', d1: 4, d2: 4, n: 10 }, { op: '×', d1: 3, d2: 2, n: 10 }], calc_items: items, time_limit_sec: 150, pass_score: 16, mode: 'app', is_trial: false, target_ids: [], created_at: dd + 'T00:00:00Z' });
+        d.asa_deliveries.push({ id: cid, test_date: dd, start_time: st, end_time: en, subject: 'calc', num_q: 20, calc_answer: 'self', calc_spec: [{ op: '+', d1: 4, d2: 4, n: 10 }, { op: '×', d1: 3, d2: 2, n: 10 }], calc_items: items, time_limit_sec: 150, pass_score: 16, mode: 'app', is_trial: false, target_ids: null, created_at: dd + 'T00:00:00Z' });
         if (!isToday) ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'].forEach(function (sid, x) { if (rnd() < 0.08) return; var sc = Math.max(8, Math.min(20, 13 + x % 3 + ck % 4 + ri(-2, 2))); d.asa_results.push({ id: uid(), delivery_id: cid, student_id: sid, score: sc, total: 20, passed: sc >= 16, started_at: dd + 'T00:20:00Z', finished_at: dd + 'T00:23:00Z', solve_sec: ri(110, 150), wrong: [], paper_check: ck % 3 === 0 && x === 0 ? 'ok' : null }); });
         ck++;
       }
       if (w2 === 3) {
         var kid = uid(), klo = kk, khi = kk + 19; kk += 20;
-        d.asa_deliveries.push({ id: kid, test_date: dd, start_time: st, end_time: en, subject: 'set', set_id: SET_K, q_type: 'self', range_lo: klo, range_hi: khi, num_q: 20, time_limit_sec: 480, pass_score: 16, mode: 'app', is_trial: false, target_ids: [], plan_id: null, created_at: dd + 'T00:00:00Z' });
+        d.asa_deliveries.push({ id: kid, test_date: dd, start_time: st, end_time: en, subject: 'set', set_id: SET_K, q_type: 'self', range_lo: klo, range_hi: khi, num_q: 20, time_limit_sec: 480, pass_score: 16, mode: 'app', is_trial: false, target_ids: null, plan_id: null, created_at: dd + 'T00:00:00Z' });
         if (!isToday) ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'].forEach(function (sid) { if (rnd() < 0.08) return; var sc = ri(12, 20); d.asa_results.push({ id: uid(), delivery_id: kid, student_id: sid, score: sc, total: 20, passed: sc >= 16, started_at: dd + 'T00:20:00Z', finished_at: dd + 'T00:28:00Z', wrong: [] }); });
       }
     }
