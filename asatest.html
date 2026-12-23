@@ -157,6 +157,7 @@ u.kk{text-decoration-thickness:2px;text-underline-offset:4px;font-weight:900;col
 <div id="screen-home" class="screen">
   <div class="top"><div><div class="ttl">fit単語テスト</div><div class="sub" id="home-name"></div></div><div><button id="home-back-staff" style="display:none" onclick="openStaff()">スタッフの画面</button> <a class="lnk" href="kosotsu.html">🎓 高卒部</a> <a class="lnk" href="app.html">fitアプリへ</a></div></div>
   <div id="today-wrap"></div>
+  <div id="review-wrap"></div>
   <div class="sec">練習の課題（いつでも・何回でも）</div>
   <div id="assign-wrap"></div>
   <div class="sec">じぶんで練習（どの問題でも・何回でも）</div>
@@ -718,6 +719,7 @@ async function goHome(){
   clearInterval(homeTimer);
   try{ await loadBooks(); }catch(e){}
   await Promise.all([renderToday(), renderAssignments(), renderWeek()]);
+  renderReview();   // asa11
   renderFree();
   homeTimer=setInterval(()=>{ if($('screen-home').classList.contains('active')) drawToday(); },15000);
 }
@@ -855,6 +857,64 @@ async function startFree(src, lo, hi){
   hideLoading();
 }
 
+/* ==== asa11：🔁 今日の復習（朝テストでまちがえた単語・問題を、覚えるまで間をあけてくり返す） ====
+   ・まちがえた語は asa_memory を「はじめから」（level 0・すぐ）にもどす（朝テストより後に練習していればそのまま）
+   ・練習で正解するたびに間がのびる（10分→1日→3日）。4回正解（level 4）で「覚えた」＝復習から外れる。まちがえると level 0
+   ・計算と、裏紙に書く問題（漢字書き取りの self）は入れない */
+const REVIEW_DAYS=60, REVIEW_DONE_LV=4;
+let REV={items:[], due:[]};
+async function reviewLoad(){
+  const since=new Date(Date.now()-REVIEW_DAYS*86400000).toISOString();
+  const rs=await sbGetAll('asa_results',myResFilter()+'&finished_at=gte.'+since+'&select=delivery_id,wrong,finished_at&order=finished_at.asc');
+  const hit=rs.filter(r=>Array.isArray(r.wrong)&&r.wrong.length);
+  if(!hit.length) return {items:[], due:[]};
+  const dids=[...new Set(hit.map(r=>r.delivery_id))], ds={};
+  for(let i=0;i<dids.length;i+=80) (await sbGet('asa_deliveries','id=in.('+dids.slice(i,i+80).join(',')+')&select=id,subject,book_id,set_id,q_type')).forEach(d=>ds[d.id]=d);
+  const items={};
+  hit.forEach(r=>{ const d=ds[r.delivery_id]; if(!d || d.subject==='calc' || d.q_type==='self') return; const src=d.set_id||d.book_id; if(!src) return;
+    r.wrong.forEach(x=>{ if(!x||!x.id||x.dir==='self') return; items[x.id]={id:x.id,no:x.no,src,at:r.finished_at}; }); });
+  await loadMemory();
+  const now=new Date(), fix=[];
+  Object.values(items).forEach(it=>{ const m=MEM[it.id];
+    if(!m || !m.last_at || new Date(m.last_at)<new Date(it.at)){   // 朝テストのあとに練習していない → はじめから
+      const nm={item_id:it.id,level:0,right_count:m?m.right_count:0,wrong_count:(m?m.wrong_count:0)+1,due_at:it.at,last_at:it.at}; MEM[it.id]=nm; fix.push(nm); } });
+  if(fix.length){ const rows=fix.map(m=>{ const r=Object.assign({},m); if(me.kind==='student') r.student_id=me.id; else r.staff_id=me.staff_id; return r; });
+    try{ for(let i=0;i<rows.length;i+=200) await sbPost('asa_memory', rows.slice(i,i+200), 'on_conflict='+(me.kind==='student'?'student_id':'staff_id')+',item_id', 'resolution=merge-duplicates,return=minimal'); }catch(e){} }
+  const all=Object.values(items);
+  return {items:all, due:all.filter(it=>{ const m=MEM[it.id]; return m && m.level<REVIEW_DONE_LV && new Date(m.due_at)<=now; })};
+}
+async function renderReview(){
+  const wrap=$('review-wrap'); if(!wrap) return;
+  try{ REV=await reviewLoad(); }catch(e){ wrap.innerHTML=''; return; }
+  if(!REV.items.length){ wrap.innerHTML=''; return; }
+  const done=REV.items.filter(it=>(MEM[it.id]||{}).level>=REVIEW_DONE_LV).length, left=REV.items.length-done;
+  const next=REV.items.filter(it=>{ const m=MEM[it.id]; return m && m.level<REVIEW_DONE_LV && new Date(m.due_at)>new Date(); }).map(it=>new Date(MEM[it.id].due_at)).sort((a,b)=>a-b)[0];
+  const pct=Math.round(done*100/REV.items.length);
+  wrap.innerHTML='<div class="card'+(REV.due.length?' hl':'')+'"><div class="eyebrow">🔁 今日の復習（朝テストでまちがえたもの）</div>'+
+    '<div style="display:flex;align-items:center;gap:12px;margin-top:4px"><div class="ring" style="background:conic-gradient(var(--ok) 0 '+pct+'%,#F4ECE0 0)"><div>'+pct+'%</div></div><div style="flex:1">'+
+    (REV.due.length?'<div class="big" style="font-size:17px">今 <b>'+REV.due.length+'</b> こ 復習できます</div>':'<div class="big" style="font-size:15px">今の復習は終わりました 👏</div>')+
+    '<div class="mute">まちがえた '+REV.items.length+' こ ・ 覚えた '+done+' ・ のこり '+left+(next&&!REV.due.length?' ・ 次は '+(next.getMonth()+1)+'/'+next.getDate()+' '+String(next.getHours()).padStart(2,'0')+':'+String(next.getMinutes()).padStart(2,'0')+'ごろ':'')+'</div></div></div>'+
+    (REV.due.length?'<button class="btn" onclick="startReview()">🔁 復習する（10こずつ）</button>':'')+
+    '<div class="mute" style="font-size:12px;margin-top:6px">正解するたびに次までの間がのびて（10分→1日→3日）、4回正解すると「覚えた」になります。まちがえると、はじめからです。</div></div>';
+}
+async function startReview(){
+  if(!REV.due.length) return;
+  showLoading('準備中...');
+  try{
+    const bySrc={}; REV.due.forEach(it=>(bySrc[it.src]=bySrc[it.src]||[]).push(it));
+    let first=null; const words=[];
+    for(const src in bySrc){
+      const its=bySrc[src], nos=its.map(x=>x.no).filter(n=>n!=null);
+      const c=await ensureNeighbors(src, Math.min(...nos), Math.max(...nos)); if(!first) first=c;
+      its.forEach(x=>{ const w=c.byId[x.id]; if(w){ w._c=c; words.push(w); } });
+    }
+    if(!words.length){ hideLoading(); toast('問題が見つかりませんでした'); return; }
+    PR={title:'今日の復習', c:first, words, assignId:null, dirty:{}, right:0, total:0, review:true};
+    nextRound();
+  }catch(e){ toast(errText(e)); }
+  hideLoading();
+}
+
 /* ==== 練習 ==== */
 let PR=null;   // {title, c, words:[], queue:[], i, right, total, wrongIds:Set, dirty:{}, assignId}
 function pickDir(m, w){ if(w && w.set) return 'en2ja'; if(!m||m.level<2) return Math.random()<0.75?'en2ja':'ja2en'; return Math.random()<0.5?'en2ja':'ja2en'; }
@@ -878,7 +938,7 @@ function buildQueue(words, n){
   later.sort((a,b)=>new Date(MEM[a.id].due_at)-new Date(MEM[b.id].due_at));
   const picked=due.slice(0,n);
   if(picked.length<n) picked.push(...fresh.slice(0,n-picked.length));
-  if(picked.length<n) picked.push(...later.slice(0,n-picked.length));
+  if(picked.length<n && !(PR && PR.review)) picked.push(...later.slice(0,n-picked.length));   // asa11：復習は時間が来たものだけ
   return shuffle(picked).map(w=>({w, dir:pickDir(MEM[w.id], w), again:false}));
 }
 async function startPractice(assignId, onlyIds){
@@ -912,7 +972,7 @@ function drawPractice(){
   $('pr-sub').textContent='No.'+w.no;
   $('pr-prompt').textContent=promptOf(w, it.dir);
   showWord($('pr-word'), w, it.dir);
-  const opts=makeOptions(PR.c, w, it.dir);
+  const opts=makeOptions(w._c||PR.c, w, it.dir);   // asa11：復習は本がまざるので、その語の本から選択肢
   $('pr-opts').innerHTML=opts.map((o,k)=>'<button class="opt" data-v="'+esc(o)+'">'+'①②③④⑤'[k]+' '+esc(o)+'</button>').join('');
   $('pr-fb').innerHTML='';
   $('pr-opts').querySelectorAll('.opt').forEach(b=>b.onclick=()=>answerPractice(b));
