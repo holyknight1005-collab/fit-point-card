@@ -4,7 +4,7 @@
   'use strict';
   var SB = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
   var realFetch = window.fetch.bind(window);
-  var DB_KEY = 'fit_demo_db_v3';
+  var DB_KEY = 'fit_demo_db_v4';
   var FB = '6b1d0c3e-0000-4000-8000-000000000b20';
   var G1 = '6b1d0c3e-0000-4000-8000-000000000c01', G2 = '6b1d0c3e-0000-4000-8000-000000000c02';
   var SET_K = '6b1d0c3e-4a2f-4e8b-9c51-202612190a01', SET_B = '6b1d0c3e-4a2f-4e8b-9c51-202612190a02';
@@ -141,6 +141,10 @@
     });
     d.kosotsu_report_rounds = [{ id: 'rd1', school_year: 2026, name: '12月の報告', until_date: null, created_at: add(today, -10) }];
     d.kosotsu_report_comments = [{ id: 'c1', round_id: 'rd1', student_id: 'u1', done: true, life_now: '毎日9時前に入室できています。', life_plan: 'この調子で。', study_now: '英単語の点が安定してきました。', study_plan: '数学の計算を毎日。' }];
+    d.student_interviews = [
+      { id: 'iv1', student_id: 'u1', interview_date: add(today, -14), interviewer: 's1', note: '英単語は朝テストで9割に近づいてきた。数学の計算ミスが多いので、毎日の計算テストを大事にする。生活リズムはよい。', student_note: '数学は計算をていねいに。英単語はこの調子で。', share_to_parent: true, current_worry: '数学の点が安定しない', career: '見本大学 工学部（前期）が第1志望', study_advice: '共テ対策問題集ⅠAを1日2題、間違えた所はノートに', small_goal: '次の模試で数学ⅠA 60点', created_at: add(today, -14) + 'T08:00:00Z' },
+      { id: 'iv2', student_id: 'u1', interview_date: add(today, -45), interviewer: 's2', note: '入塾後はじめての面談。朝の入室は毎日できている。英語の長文に時間がかかる。', student_note: null, share_to_parent: false, current_worry: '長文を読むのが遅い', career: '理系・国公立', study_advice: '毎日1題、時間を計って長文', small_goal: '朝テスト 毎回40点以上', created_at: add(today, -45) + 'T08:00:00Z' },
+      { id: 'iv3', student_id: 'u2', interview_date: add(today, -10), interviewer: 's1', note: '模試の判定が上がってきた。体調に気をつける。', student_note: null, share_to_parent: false, current_worry: '', career: '見本県立大学', study_advice: '', small_goal: '', created_at: add(today, -10) + 'T08:00:00Z' }];
     d.kosotsu_report_letters = []; d.kosotsu_report_mails = []; d.kosotsu_parent_emails = [];
 
     // 朝テスト
