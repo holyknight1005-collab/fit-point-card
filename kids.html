@@ -356,7 +356,9 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「保護者・生徒情報管理」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261222kd57';   // kd57：教室の生徒の画面に「👨‍👩‍👧 兄弟姉妹とつなぐ」（保護者が1人しか登録していないとき、スタッフが同じ保護者のアカウントにつなぐ・外す）・同じ名前のくらべ方で﨑と崎、髙と高などを同じ字とみる（SQL なし）
+const KD_VERSION = '20261223kd58';   // kd58：同じ子が2人になるのを入口で止める（登録の申請の承認で、名簿の似た名前の子と「同じ子／別の子」をえらぶ・家庭の登録と保護者アカウント連携で、似た名前の子がいれば知らせる・消せないとき「同じ子とまとめる」へ案内。SQL su2）
+// kd57 のメモ ↓
+//   // kd57：教室の生徒の画面に「👨‍👩‍👧 兄弟姉妹とつなぐ」（保護者が1人しか登録していないとき、スタッフが同じ保護者のアカウントにつなぐ・外す）・同じ名前のくらべ方で﨑と崎、髙と高などを同じ字とみる（SQL なし）
 // kd56 のメモ ↓
 //   // kd56：月2回の申請を1回ずつ確定（いつもの回は先に確定・ちがう曜日の回は「🕒 後日決める回」へ）・振替権利の追加付与に名前検索と「まとめて何回分」（SQL kc11・pe-line pl8）
 // kd55：「📖 教室の使い方」に「⏳ 受講申請を確定する」のページ（SQL なし）
@@ -1895,6 +1897,28 @@ function readKid(i) {
   const v = id => (document.getElementById(id + '-' + i) || {}).value || '';
   return { name: v('kf-name').trim(), kana: v('kf-kana').trim() || null, grade: v('kf-grade') || null, school: v('kf-school').trim() || null };
 }
+// ----- kd58：似た名前の子をさがす（同じ子が2人になるのを、登録の前に気づけるように）-----
+// 名前（空白・﨑/崎などの字のちがいをのぞく）か、ふりがなが同じ子。戻り値は list と同じ順に [[{ id,name,grade,school,parent_id, par, rooms }]]
+async function kidSimilar(list, skipIds) {
+  const all = await api('kids_children?select=id,name,kana,grade,school,parent_id&order=created_at') || [];
+  const out = list.map(k => { const key = kcNameKey(k.name), kana = famNorm(k.kana); return all.filter(x => (skipIds || []).indexOf(x.id) < 0 && ((key && kcNameKey(x.name) === key) || (kana && famNorm(x.kana) === kana))); });
+  const hit = [...new Set(out.flat())]; if (!hit.length) return out;
+  const pids = [...new Set(hit.map(x => x.parent_id).filter(Boolean))], pars = {};
+  if (pids.length) (await api('parent_accounts?id=in.(' + pids.join(',') + ')&select=id,name,login_id') || []).forEach(p => { pars[p.id] = p; });
+  let enr = []; try { enr = await api('kc_enrollments?child_id=in.(' + hit.map(x => x.id).join(',') + ')&status=neq.left&select=child_id,room_id,course') || []; } catch (e) { /* 教室の表が読めない人もいる */ }
+  const rooms = KC.rooms && KC.rooms.length ? KC.rooms : FAMKC.rooms;
+  hit.forEach(x => { x.par = x.parent_id ? pars[x.parent_id] || { id: x.parent_id, name: '保護者', login_id: '' } : null; x.rooms = enr.filter(e => e.child_id === x.id).map(e => ((rooms.find(r => r.id === e.room_id) || {}).name || '教室') + (e.course ? ' ' + KC_COURSE[e.course] : '')).join('・'); });
+  return out;
+}
+const kidSimLine = x => '<b>' + esc(x.name || '') + '</b> ' + (x.grade ? '<span class="chip">' + esc(x.grade) + '</span> ' : '') + '<span class="muted">' + esc([x.school, x.rooms].filter(Boolean).join('・')) + '<br>' + (x.par ? '👪 ' + kcParLabel(x.par) : '保護者 未登録') + '</span>';
+// 登録の前に1回だけ止めて知らせる。もう一度押したら（同じ名前のままなら）進む。戻り値 true＝止めた
+async function kidSimStop(btn, msgId, list) {
+  const key = list.map(k => k.name + '/' + (k.kana || '')).join('|'); if (btn.dataset.sim === key) return false;
+  const hit = [...new Set((await kidSimilar(list)).flat())]; if (!hit.length) return false;
+  btn.dataset.sim = key; showMsg(msgId, ' ');
+  document.getElementById(msgId).innerHTML = '⚠ 似た名前の子が、もう登録されています。<div style="margin:6px 0">' + hit.map(kidSimLine).join('<br>') + '</div>同じお子さまなら、ここでは登録しないで、「🏊 教室」の名簿でその子を押して「👪 保護者アカウント連携」か「👨‍👩‍👧 兄弟姉妹とつなぐ」を使ってください。別のお子さまなら、もう一度ボタンを押すと登録します。';
+  return true;
+}
 function openFamForm() {
   let n = 1;
   openOv('<div class="modal-h"><b>＋ 家庭を登録</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
@@ -1913,7 +1937,7 @@ function openFamForm() {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) return showMsg('ff-msg', 'メールアドレスを正しく入れてください');
     if (!kids.length) return showMsg('ff-msg', 'お子さまの名前を入れてください');
     const send = $('#ff-send').checked, btn = $('#ff-go'); busy(btn, true, '登録しています…');
-    try { const r = await makeFamily(name, mail, kids, send); busy(btn, false); await paneFam(); showMade(r, name, mail, send); }
+    try { if (await kidSimStop(btn, 'ff-msg', kids)) return busy(btn, false); const r = await makeFamily(name, mail, kids, send); busy(btn, false); await paneFam(); showMade(r, name, mail, send); }
     catch (e) { busy(btn, false); showMsg('ff-msg', '登録できませんでした：' + e.message); }
   };
 }
@@ -1950,32 +1974,64 @@ function signupAct(act, id) {
   const ok = act === 'ok';
   openOv('<div class="modal-h"><b>' + (ok ? 'この申請を承認しますか？' : 'この申請を見送りますか？') + '</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
     '<div><b>' + esc(su.parent_name) + '</b> さま</div><div class="mail">' + esc(su.email) + '</div>' +
-    '<div class="muted" style="margin-top:8px">' + (ok ? '保護者とお子さまを登録して、6桁のパスワードをメールで送ります。' + (suHasChoice(su) ? 'お子さまは、えらんだレッスン（個別の印・教室の名簿とクラス）に入ります。教室の名簿に同じ名前の子（保護者 未登録）がいれば、新しく作らずにその子とつなぎます。' : '') + 'fit kids に通っているご家庭か、確かめてから押してください。' : '一覧から消えます。保護者にはお知らせは届きません。') + '</div>' +
-    '<div class="msg bad" id="sa-msg" style="display:none"></div><div class="row" style="margin-top:14px"><button class="btn ghost" onclick="closeOv()">やめる</button><button class="btn" id="sa-go">' + (ok ? '承認する' : '見送る') + '</button></div>');
+    '<div class="muted" style="margin-top:8px">' + (ok ? '保護者とお子さまを登録して、6桁のパスワードをメールで送ります。' + (suHasChoice(su) ? 'お子さまは、えらんだレッスン（個別の印・教室の名簿とクラス）に入ります。' : '') + 'fit kids に通っているご家庭か、確かめてから押してください。' : '一覧から消えます。保護者にはお知らせは届きません。') + '</div>' +
+    (ok ? '<div id="sa-sim"></div>' : '') + '<div class="msg bad" id="sa-msg" style="display:none"></div><div class="row" style="margin-top:14px"><button class="btn ghost" onclick="closeOv()">やめる</button><button class="btn" id="sa-go">' + (ok ? '承認する' : '見送る') + '</button></div>');
+  // kd58：名簿に似た名前の子がいれば「同じ子／別の子」をえらんでから承認する
+  const kids = Array.isArray(su.children) ? su.children : [];
+  let sim = null;   // null＝まだ調べていない
+  if (ok) {
+    const b = $('#sa-go'); busy(b, true, '名簿を確かめています…');
+    kidSimilar(kids).then(got => {
+      if ($('#sa-go') !== b) return;   // もう閉じた
+      const mail = String(su.email || '').toLowerCase();
+      // もうこの保護者の子（同じ名前）なら、聞かなくてもその子に入る
+      sim = got.map((xs, i) => xs.some(x => x.par && String(x.par.login_id).toLowerCase() === mail && kcNameKey(x.name) === kcNameKey(kids[i].name)) ? [] : xs);
+      $('#sa-sim').innerHTML = sim.map((xs, i) => {
+        if (!xs.length) return '';
+        const pre = xs.length === 1 && !xs[0].par && kcNameKey(xs[0].name) === kcNameKey(kids[i].name) ? xs[0].id : '';
+        const opt = (v, html) => '<label class="row" style="gap:8px;align-items:flex-start;flex-wrap:nowrap;margin-top:10px;cursor:pointer"><input type="radio" name="sa-m' + i + '" value="' + esc(v) + '"' + (v === pre ? ' checked' : '') + ' style="width:20px;height:20px;flex:none;margin-top:2px"><span>' + html + '</span></label>';
+        return '<div class="fam" style="margin:12px 0 0;border-color:var(--sun);border-width:2px"><b>⚠ 「' + esc(kids[i].name) + '」' + (kids[i].grade ? '（' + esc(kids[i].grade) + '）' : '') + 'と似た名前の子がいます</b>' +
+          xs.map(x => opt(x.id, '<b>同じ子</b>：' + kidSimLine(x) + (x.par ? '<br><span class="muted">今の保護者から、この申請の保護者に移します。</span>' : ''))).join('') + opt('new', '<b>別の子</b>（新しく登録する）') +
+          (xs.some(x => x.par) ? '<div class="muted" style="margin-top:8px">もう保護者がいる子です。同じご家庭がもう一度申請したのなら、承認しないで「見送る」にして、今の保護者に「🔑 パスワード再発行」をする方法もあります。</div>' : '') + '</div>';
+      }).join('');
+      busy(b, false);
+    }).catch(e => { if ($('#sa-go') === b) { b.textContent = '承認する'; showMsg('sa-msg', '名簿を確かめられませんでした。開き直してください：' + e.message); } });
+  }
   $('#sa-go').onclick = async () => {
-    const b = $('#sa-go'); busy(b, true);
+    const b = $('#sa-go'); let match = null;
+    if (ok) {
+      match = sim.map((xs, i) => { if (!xs.length) return null; const r = $('#ov').querySelector('input[name=sa-m' + i + ']:checked'); return r ? r.value : ''; });
+      if (match.indexOf('') >= 0) return showMsg('sa-msg', '似た名前の子が「同じ子」か「別の子」か、えらんでください');
+      const picked = match.filter(m => m && m !== 'new');
+      if (new Set(picked).size !== picked.length) return showMsg('sa-msg', '2人のお子さまに、同じ子をえらんでいます');
+    }
+    busy(b, true);
     try {
       let r = null;
-      if (ok) r = suHasChoice(su) ? await makeFamilySignup(su) : await makeFamily(su.parent_name, su.email, Array.isArray(su.children) ? su.children : [], true);
+      for (let i = 0; ok && i < match.length; i++) {
+        const x = sim[i].find(y => y.id === match[i]);
+        if (x && x.par && String(x.par.login_id).toLowerCase() !== String(su.email || '').toLowerCase() && await kcHasPeReq(x.id)) { busy(b, false); return showMsg('sa-msg', x.name + ' は個別レッスンの申請・予約があるので、ほかの保護者に移せません。「見送る」にして、今の保護者にパスワード再発行をしてください。'); }
+      }
+      if (ok) r = suHasChoice(su) || match.some(m => m && m !== 'new') ? await makeFamilySignup(su, match) : await makeFamily(su.parent_name, su.email, Array.isArray(su.children) ? su.children : [], true);
       await apiPatch('kids_signups', 'id=eq.' + encodeURIComponent(id), { status: ok ? 'approved' : 'rejected', parent_id: r ? r.parent.id : null, decided_by: ME.row.id, decided_at: new Date().toISOString() });
       closeOv(); await paneFam();
       if (r) { showMade(r, su.parent_name, su.email, true); if (r.placed) suPlacedNote(r.placed); }
-    } catch (e) { busy(b, false); showMsg('sa-msg', 'うまくいきませんでした：' + e.message); }
+    } catch (e) { busy(b, false); showMsg('sa-msg', 'うまくいきませんでした：' + e.message.replace(/^fit: /, '') + (/PGRST202|p_match/.test(e.message) ? '（SQL su2 がまだかもしれません）' : '')); }
   };
 }
 const suHasChoice = su => (Array.isArray(su.children) ? su.children : []).some(k => k && 'pe' in k);
 // kd45：レッスンをえらんだ申請の承認。保護者はこれまでどおり（なければ作って6桁）、お子さまはサーバーで登録して教室の名簿に入れる（SQL su1）
-async function makeFamilySignup(su) {
+async function makeFamilySignup(su, match) {
   const parent = await rpc('kids_parent_upsert', { p_mail: su.email, p_name: su.parent_name }), isNew = !!(parent && parent.is_new);
   if (!parent || !parent.id) throw new Error('保護者を登録できませんでした');
-  const placed = await rpc('pe_signup_kids', { p_signup: su.id, p_parent: parent.id });
+  const placed = await rpc('pe_signup_kids', { p_signup: su.id, p_parent: parent.id, p_match: match || null });
   const issue = isNew ? await pwCall('issue', { parent_id: parent.id, send_mail: true }, true) : null;
   return { parent: parent, isNew: isNew, issue: issue, placed: Array.isArray(placed) ? placed : [] };
 }
 function suPlacedNote(list) {
   if (!list.length) return;
   const box = $('#ov') && $('#ov').querySelector('.btn.wide'); if (!box) return;
-  box.insertAdjacentHTML('beforebegin', '<div class="msg info" style="display:block;text-align:left">' + list.map(x => '<div><b>' + esc(x.name) + '</b>：' + [x.pe ? '個別レッスン' : '', (x.rooms || []).length ? (x.rooms || []).join('・') + ' の名簿' : ''].filter(Boolean).join('・') + (x.linked ? '（名簿にいた子とつなぎました）' : '') + '</div>').join('') + '</div>');
+  box.insertAdjacentHTML('beforebegin', '<div class="msg info" style="display:block;text-align:left">' + list.map(x => '<div><b>' + esc(x.name) + '</b>：' + [x.pe ? '個別レッスン' : '', (x.rooms || []).length ? (x.rooms || []).join('・') + ' の名簿' : ''].filter(Boolean).join('・') + (x.linked ? '（登録ずみの子とつなぎました）' : '') + '</div>').join('') + '</div>');
 }
 function openKidForm(parent, kid) {
   openOv('<div class="modal-h"><b>' + (kid ? 'お子さまの登録を直す' : '＋ 兄弟姉妹を追加登録') + '</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
@@ -1988,6 +2044,7 @@ function openKidForm(parent, kid) {
     if ($('#kf-coach')) k.coach_staff = $('#kf-coach').value || null;   // kd22
     const btn = $('#kf-go'); busy(btn, true);
     try {
+      if (!kid && await kidSimStop(btn, 'kf-msg', [k])) return busy(btn, false);   // kd58
       if (kid) await apiPatch('kids_children', 'id=eq.' + encodeURIComponent(kid.id), Object.assign({ is_active: $('#kf-active').checked, updated_at: new Date().toISOString() }, k));
       else await apiPost('kids_children', Object.assign({ parent_id: parent.id, created_by: ME.row.id }, k));
       closeOv(); await paneFam();
@@ -3006,16 +3063,28 @@ function kcParentForm(k, sib) {
   openOv('<div class="modal-h"><b>👪 ' + esc(k.name || '') + (sib ? '・' + esc(sib.name || '') : '') + ' の保護者アカウント連携</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
     (sib ? '<div class="msg info" style="display:block;margin-top:0;margin-bottom:8px">2人とも、まだ保護者のアカウントがありません。ここで登録すると、2人とも同じ保護者につながります。</div>' : '') +
     '<div class="muted">保護者が、アプリで教室の日程を見たり、月の申請を出したりできるようになります。個別レッスンの画面には出ません。</div>' +
-    '<label class="lbl" for="kp-name">保護者のお名前</label><input class="in" id="kp-name" placeholder="例：石田 花子">' +
+    '<div id="kp-sim" style="margin-top:10px"></div><label class="lbl" for="kp-name">保護者のお名前</label><input class="in" id="kp-name" placeholder="例：石田 花子">' +
     '<label class="lbl" for="kp-mail">メールアドレス（ログインID になります）</label><input class="in" id="kp-mail" type="email" autocapitalize="off" spellcheck="false">' +
     '<label class="row" style="margin-top:14px"><input type="checkbox" id="kp-send" checked style="width:20px;height:20px"><span>ログイン情報（6桁のパスワード）をメールで送る</span></label>' +
     '<div class="muted">きょうだいがもう登録されている保護者なら、同じメールを入れてください（新しくは作りません）。</div>' +
     '<div class="msg bad" id="kp-msg" style="display:none"></div><button class="btn wide" id="kp-go" style="margin-top:14px">つなぐ</button>');
+  // kd58：同じ名前の子に、もう保護者がいれば知らせる（アカウントが2つにならないように）
+  let had = [];
+  $('#kp-go').disabled = true;
+  kidSimilar(sib ? [k, sib] : [k], sib ? [k.id, sib.id] : [k.id]).then(got => {
+    const box = $('#kp-sim'); if (!box) return;
+    had = [...new Set(got.flat())].filter(x => x.par); $('#kp-go').disabled = false;
+    if (!had.length) return;
+    box.innerHTML = '<div class="msg bad" style="display:block;margin-top:0;margin-bottom:10px">⚠ 似た名前の子に、もう保護者のアカウントがあります。<div style="margin:6px 0">' + had.map(kidSimLine).join('<br>') + '</div>同じお子さまなら、新しくつなぐ前に「まとめる」で1人にしてください。保護者もつながります。<div style="margin-top:8px"><button class="btn ghost sm" id="kp-mg">🔗 同じ子とまとめる</button></div></div>';
+    const who = sib && had.some(x => kcNameKey(x.name) === kcNameKey(sib.name)) && !had.some(x => kcNameKey(x.name) === kcNameKey(k.name)) ? sib : k;
+    $('#kp-mg').onclick = () => kcMergeForm(who);
+  }).catch(() => { if ($('#kp-go')) $('#kp-go').disabled = false; });   // 調べられなくても、これまでどおりつなげる
   $('#kp-go').onclick = async () => {
     const name = ($('#kp-name').value || '').trim(), mail = ($('#kp-mail').value || '').trim().toLowerCase(), send = $('#kp-send').checked;
     if (!name) return showMsg('kp-msg', '保護者のお名前を入れてください');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) return showMsg('kp-msg', 'メールアドレスを正しく入れてください');
-    const b = $('#kp-go'); busy(b, true, 'つないでいます…');
+    const b = $('#kp-go');
+    if (had.some(x => String(x.par.login_id).toLowerCase() !== mail) && b.dataset.sim !== mail) { b.dataset.sim = mail; return showMsg('kp-msg', '上の「' + had.map(x => x.name).join('・') + '」とは別のお子さまですか？ 別のお子さまなら、もう一度「つなぐ」を押してください。'); } busy(b, true, 'つないでいます…');
     try {
       const parent = await rpc('kids_parent_upsert', { p_mail: mail, p_name: name }), isNew = !!(parent && parent.is_new);   // kd37
       if (!parent || !parent.id) throw new Error('保護者を登録できませんでした');
@@ -3730,12 +3799,18 @@ function kcDeleteKid(k) {
   openOv('<div class="modal-h"><b>🗑 ' + esc(k.name || '') + ' を消す</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
     '<div class="muted">まちがえて登録した子を消します（' + (kcKidRooms(k.id) || '教室なし') + '）。申請・出席・振替の権利・個別レッスンの申請がある子は消せません。通わなくなった子は「退会」にしてください。もとに戻せません。</div>' +
     '<div class="msg bad" id="kx-msg" style="display:none"></div><div class="row" style="margin-top:14px"><button class="btn ghost" onclick="closeOv()">やめる</button><button class="btn" id="kx-go" style="background:var(--red)">消す</button></div>');
+  // kd58：同じ名前の子がいるときは、消す・退会ではなく「まとめる」へ
+  const dup = kcSameName(k);
+  if (dup.length) {
+    $('#kx-msg').insertAdjacentHTML('beforebegin', '<div class="msg info" style="display:block">同じ名前の子がいます（' + dup.map(x => esc(x.name || '')).join('・') + '）。同じお子さまが2人になっているときは、消したり「退会」にしたりしないで、1人にまとめてください。申請や出席は、残す方に移ります。<div style="margin-top:8px"><button class="btn sm" id="kx-mg">🔗 同じ子とまとめる</button></div></div>');
+    $('#kx-mg').onclick = () => kcMergeForm(k);
+  }
   $('#kx-go').onclick = async () => {
     const btn = $('#kx-go');
     if (!confirmTwice(btn)) return showMsg('kx-msg', '本当に消すときは、もう一度「消す」を押してください。');
     busy(btn, true);
     try { await rpc('kc_child_delete', { p_id: k.id }); closeOv(); await paneCls(); }
-    catch (er) { busy(btn, false); btn.dataset.again = ''; showMsg('kx-msg', '消せませんでした：' + er.message.replace(/^fit: /, '') + (/function|kc_child_delete/.test(er.message) ? '（SQL km1 がまだかもしれません）' : '')); }
+    catch (er) { busy(btn, false); btn.dataset.again = ''; showMsg('kx-msg', '消せませんでした：' + (dup.length && /退会/.test(er.message) ? '申請や出席の記録があります。上の「同じ子とまとめる」を使ってください' : er.message.replace(/^fit: /, '')) + (/function|kc_child_delete/.test(er.message) ? '（SQL km1 がまだかもしれません）' : '')); }
   };
 }
 function kcKidForm(k) {
