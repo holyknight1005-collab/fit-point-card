@@ -138,6 +138,11 @@ summary .sp{flex:1}
   <div id="unit-body"></div>
 </div>
 
+<div id="screen-item" class="screen">
+  <div class="top"><div><div class="ttl" id="item-ttl"></div><div class="sub" id="item-sub"></div></div><div class="nav"><button onclick="openUnit(curUnit)">← もどる</button></div></div>
+  <div id="item-body"></div>
+</div>
+
 <!-- ===== 解く・公式チェック ===== -->
 <div id="screen-run" class="screen">
   <div class="top"><div><div class="ttl" id="run-ttl"></div><div class="sub" id="run-sub"></div></div><div class="nav"><button onclick="runQuit()">やめる</button></div></div>
@@ -370,7 +375,7 @@ async function sbRpc(fn, body){
 }
 
 /* ==== 小さな道具 ==== */
-const KIHON_VERSION='20261223kh1';
+const KIHON_VERSION='20261223kh2';
 const $=id=>document.getElementById(id);
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
 function showLoading(t){ $('loading-text').textContent=t||'読み込み中...'; $('loading').classList.remove('hidden'); }
@@ -389,7 +394,7 @@ function noTable(e){ const m=String(e&&e.message||e); return m.indexOf('kihon_')
 function tex(s){
   return String(s||'').split('$').map((u,i)=>{
     if(i%2===0) return esc(u).replace(/\n/g,'<br>');
-    try{ return katex.renderToString(u,{throwOnError:false,strict:false}); }catch(e){ return esc(u); }
+    try{ return katex.renderToString(u.replace(/,\\ /g,',\\allowbreak\\ '),{throwOnError:false,strict:false}); }catch(e){ return esc(u); }
   }).join('');
 }
 
@@ -401,6 +406,13 @@ async function loadData(){
   const j=await r.json();
   j.units.forEach(u=>{ UNIT[u.id]=u; u.items.forEach(it=>{ it.u=u; ITEM[it.c]=it; }); });
   D=j; return D;
+}
+// 数字を変えた問題（1問につき10問）。単元ごとのファイル kihon_more/単元.json を、使うときだけ読む
+const MORE={};
+async function loadMore(c){
+  const u=ITEM[c].u.id;
+  if(!MORE[u]){ const r=await fetch('kihon_more/'+u+'.json?v='+KIHON_VERSION); if(!r.ok) throw new Error('more '+r.status); MORE[u]=(await r.json()).m; }
+  return MORE[u][c]||[];
 }
 const SUBJ=['数Ⅰ','数A','数Ⅱ','数B','数C'];
 const allItems=()=>Object.keys(ITEM);
@@ -519,7 +531,7 @@ function drawHome(msg){
   if(due.length) h+='<div class="big">'+due.length+'個</div><div class="mute">△ と × だった動作が、数字ちがいの問題で出ます</div><button class="btn" onclick="runReview()">復習をはじめる</button>';
   else h+='<div class="big">今はありません</div><div class="mute">'+(waiting?'あと '+waiting+'個が、10分後・1日後・3日後にもどってきます':'△ と × をつけた動作が、時間をあけてもどってきます')+'</div>';
   h+='</div><div class="card"><div class="eyebrow">見ずにできた動作</div><div class="big">'+nOk+' <span class="mute">/ '+all.length+'</span></div><div class="bar" style="margin:8px 0 0"><i style="width:'+(nOk/all.length*100)+'%"></i></div></div></div>';
-  h+='<div class="sec">単元をえらぶ</div><div class="tabs">'+SUBJ.map(s=>'<button class="'+(s===sub?'on':'')+'" onclick="setSub(\''+s+'\')">'+s+'</button>').join('')+'</div>'+LEGEND+'<div class="units">';
+  h+='<div class="sec">単元を選ぶ</div><div class="tabs">'+SUBJ.map(s=>'<button class="'+(s===sub?'on':'')+'" onclick="setSub(\''+s+'\')">'+s+'</button>').join('')+'</div>'+LEGEND+'<div class="units">';
   D.units.filter(u=>u.s===sub).forEach(u=>{
     const k=u.items.filter(i=>mk(i.c)==='o').length;
     h+='<div class="card unit" style="margin:0"><div class="uh"><b>'+esc(u.u)+'</b><span class="mute">'+k+' / '+u.items.length+'</span></div>'+squares(u.items,mk)+
@@ -538,7 +550,7 @@ function openUnit(id){
   const rest=u.items.filter(i=>mk(i.c)!=='o');
   $('unit-body').innerHTML='<div class="narrow"><button class="btn" onclick="runUnit(false)">'+(rest.length&&rest.length<u.items.length?'○ でないものだけ解く（'+rest.length+'問）':'はじめから順に解く（'+u.items.length+'問）')+'</button>'+
     (rest.length&&rest.length<u.items.length?'<button class="btn g" onclick="runUnit(true)">全部解く（'+u.items.length+'問）</button>':'')+
-    '<div class="sec">1つだけ解く</div><div class="card">'+u.items.map(i=>'<button class="it" onclick="runOne(\''+i.c+'\')"><span class="sq">'+sq(mk(i.c))+'</span><b>'+esc(i.n)+'</b><span class="go">解く</span></button>').join('')+'</div></div>';
+    '<div class="sec">動作を選んで練習する（数字を変えて10問ずつ）</div><div class="card">'+u.items.map(i=>'<button class="it" onclick="openItem(\''+i.c+'\')"><span class="sq">'+sq(mk(i.c))+'</span><b>'+esc(i.n)+'</b><span class="go">'+(drillN(i.c)||'選ぶ')+'</span></button>').join('')+'</div></div>';
 }
 
 /* ==== 解く ==== */
@@ -548,10 +560,10 @@ function runStart(mode,codes,title,back){
   RUN={mode,codes,k:0,marks:{},title,back,showF:false,showA:false}; showScreen('screen-run'); runDraw();
 }
 function runUnit(all){ const u=UNIT[curUnit]; const rest=u.items.filter(i=>mk(i.c)!=='o'); const list=(all||!rest.length?u.items:rest); runStart('solve',list.map(i=>i.c),u.s+' '+u.u,()=>openUnit(u.id)); }
-function runOne(c){ runStart('solve',[c],ITEM[c].u.s+' '+ITEM[c].u.u,()=>openUnit(ITEM[c].u.id)); }
+function runOne(c){ runStart('solve',[c],ITEM[c].u.s+' '+ITEM[c].u.u,()=>openItem(c)); }
 function runReview(){ runStart('solve',dueCodes().slice(0,20),'今日の復習',goHome); }
 function runFormula(id){ const u=UNIT[id]; runStart('formula',u.items.map(i=>i.c),'公式チェック：'+u.u,goHome); }
-function runQuit(){ if(RUN && RUN.k>0 && RUN.k<RUN.codes.length) return runDone(); const b=RUN&&RUN.back; RUN=null; (b||goHome)(); }
+function runQuit(){ if(RUN && RUN.mode==='drill') return drillQuit(); if(RUN && RUN.k>0 && RUN.k<RUN.codes.length) return runDone(); const b=RUN&&RUN.back; RUN=null; (b||goHome)(); }
 function probOf(c){ const it=ITEM[c]; return it.p[((MEM[c]&&MEM[c].tries)||0)%it.p.length]; }
 function runDraw(){
   const c=RUN.codes[RUN.k], it=ITEM[c];
@@ -592,6 +604,48 @@ function runDone(){
 }
 function runAgain(){ const r=RUN, bad=r.codes.filter(c=>r.marks[c]&&r.marks[c]!=='o'); runStart(r.mode,bad,r.title,r.back); }
 function runBack(){ const b=RUN.back; RUN=null; b(); }
+
+/* ==== 数字を変えて10問 ==== */
+// 1つの動作に問題の型が3つ、型ごとに数字ちがいが10問。点はこの端末にだけ残す（動作の ○△× は変えない）
+const dKey=()=>'kihon_drill_'+(me.kind==='staff'?me.staff_id:me.id);
+function drillGet(){ try{ return JSON.parse(localStorage.getItem(dKey())||'{}'); }catch(e){ return {}; } }
+function drillSave(c,i,score){ const d=drillGet(); d[c+'-'+i]=[score,todayJST()]; try{ localStorage.setItem(dKey(),JSON.stringify(d)); }catch(e){} }
+function drillN(c){ const d=drillGet(), k=[0,1,2].filter(i=>d[c+'-'+i]).length; return k?'10問 '+k+'/3':''; }
+function openItem(c){
+  const it=ITEM[c], d=drillGet(); curUnit=it.u.id; showScreen('screen-item');
+  $('item-ttl').textContent=it.n; $('item-sub').textContent=it.u.s+' '+it.u.u;
+  $('item-body').innerHTML='<div class="narrow"><details class="card fm" style="padding:4px 14px"><summary>公式を見る</summary><div class="m">'+tex(it.f)+'</div></details>'+
+    '<div class="sec">数字を変えて10問</div>'+it.p.map((p,i)=>{ const r=d[c+'-'+i]; return '<div class="card"><div class="lab">問題 '+(i+1)+(r?'<span class="mute" style="float:right">前回 '+r[0]+' / 10（'+md(r[1])+'）</span>':'')+'</div><div class="m">'+tex(p[0])+'</div><button class="btn" onclick="drillStart(\''+c+'\','+i+')">この問題を数字を変えて10問</button></div>'; }).join('')+
+    '<button class="btn g" onclick="runOne(\''+c+'\')">1問だけ解いて ○△× をつける</button></div>';
+}
+async function drillStart(c,i){
+  showLoading(); let L; try{ L=(await loadMore(c))[i]; }catch(e){} hideLoading();
+  if(!L||!L.length) return toast('問題を読み込めませんでした。電波の良い場所でもう一度お試しください');
+  drillRun(c,i,L.map((_,k)=>k),L,true);
+}
+function drillRun(c,i,list,L,save){ RUN={mode:'drill',c,i,L,list,k:0,marks:{},save,showF:false,showA:false}; showScreen('screen-run'); drillDraw(); window.scrollTo(0,0); }
+function drillDraw(){
+  const r=RUN, it=ITEM[r.c], p=r.L[r.list[r.k]];
+  $('run-ttl').textContent=it.n; $('run-sub').textContent='数字を変えて '+(r.k+1)+' / '+r.list.length; $('run-bar').style.width=(r.k/r.list.length*100)+'%';
+  $('run-body').innerHTML='<div class="duo"><div class="card pq"><div class="lab">('+(r.k+1)+')</div><div class="m">'+tex(p[0])+'</div>'+
+      (r.showA?'<div class="ans"><div class="lab">答え</div><div class="m">'+tex(p[1])+'</div></div><div class="mk3 two"><button class="o" onclick="drillMark(\'o\')"><em>○</em>できた</button><button class="x" onclick="drillMark(\'x\')"><em>×</em>できなかった</button></div>'
+        :'<div class="btns"><button class="btn" onclick="drillShow(\'A\')">答えを見る</button></div>')+'</div>'+
+    '<div class="card fm pf"><div class="lab">公式</div>'+(r.showF?'<div class="m">'+tex(it.f)+'</div>':'<button class="btn g" style="margin-top:0" onclick="drillShow(\'F\')">公式を見る</button>')+'</div></div>';
+}
+function drillShow(w){ RUN['show'+w]=true; const y=window.scrollY; drillDraw(); window.scrollTo(0,y); }
+function drillMark(v){ RUN.marks[RUN.list[RUN.k]]=v; RUN.k++; RUN.showF=RUN.showA=false; if(RUN.k>=RUN.list.length) return drillDone(); drillDraw(); window.scrollTo(0,0); }
+function drillQuit(){ if(RUN.k>0 && RUN.k<RUN.list.length && !confirm('途中でやめると、点は残りません。やめますか？')) return; const c=RUN.c; RUN=null; openItem(c); }
+function drillDone(){
+  const r=RUN, ok=r.list.filter(k=>r.marks[k]==='o').length, bad=r.list.filter(k=>r.marks[k]!=='o');
+  if(r.save) drillSave(r.c,r.i,ok);
+  $('run-bar').style.width='100%'; $('run-sub').textContent='おわり';
+  $('run-body').innerHTML='<div class="narrow"><div class="card"><div class="score">'+ok+'<small> / '+r.list.length+'</small></div><div class="mute" style="text-align:center">'+(bad.length?'× の問題は、下で答えを確かめられます':'全問できました')+'</div></div>'+
+    (bad.length?'<button class="btn" onclick="drillAgain()">× の'+bad.length+'問をもう一度</button>':(r.i<2?'<button class="btn" onclick="drillStart(\''+r.c+'\','+(r.i+1)+')">次の問題（問題 '+(r.i+2)+'）の10問へ</button>':''))+
+    '<button class="btn g" onclick="drillQuit()">もどる</button>'+
+    (bad.length?'<div class="sec">× の問題</div><div class="card">'+bad.map(k=>'<div class="bk"><div class="lab">('+(k+1)+')</div><div class="m">'+tex(r.L[k][0])+'</div><div class="m" style="color:#A3341F">'+tex(r.L[k][1])+'</div></div>').join('')+'</div>':'')+'</div>';
+  window.scrollTo(0,0);
+}
+function drillAgain(){ const r=RUN; drillRun(r.c,r.i,r.list.filter(k=>r.marks[k]!=='o'),r.L,false); }
 
 /* ==== 確認テスト（生徒） ==== */
 let TS=null;   // {t, start, phase:'solve'|'mark', marks, timer}
@@ -707,10 +761,15 @@ async function drawStuck(){
     (L.length?'<div class="mute" style="margin:0 2px 8px">△ と × の人が多い順です。次の授業の最初に使えます。押すと公式と問題が出ます。</div><div class="card">'+L.map(r=>{ const it=ITEM[r.code], n=r.o+r.t+r.x||1; return '<details><summary><span class="sp">'+esc(it.n)+'<br><span class="mute">'+it.u.s+' '+esc(it.u.u)+(r.fx?' ・ 公式を書けない '+r.fx+'人':'')+'</span></span><span class="mute">△'+r.t+' ×'+r.x+'</span><span class="sb"><i class="o" style="width:'+r.o/n*100+'%"></i><i class="t" style="width:'+r.t/n*100+'%"></i><i class="x" style="width:'+r.x/n*100+'%"></i></span></summary>'+bookItem(it,true)+'</details>'; }).join('')+'</div>'
       :'<div class="card mute">△ や × の記録は、まだありません。</div>');
 }
-function bookItem(it,noName){ return '<div class="bk">'+(noName?'':'<div class="nm" style="font-size:16px">'+esc(it.n)+'</div>')+'<div class="two-col"><div class="card fm" style="box-shadow:none"><div class="m">'+tex(it.f)+'</div></div><ol>'+it.p.map(p=>'<li><div class="m">'+tex(p[0])+'</div><div class="m" style="color:#A3341F">'+tex(p[1])+'</div></li>').join('')+'</ol></div></div>'; }
+function bookItem(it,noName){ return '<div class="bk">'+(noName?'':'<div class="nm" style="font-size:16px">'+esc(it.n)+'</div>')+'<div class="two-col"><div class="card fm" style="box-shadow:none"><div class="m">'+tex(it.f)+'</div></div><ol>'+it.p.map(p=>'<li><div class="m">'+tex(p[0])+'</div><div class="m" style="color:#A3341F">'+tex(p[1])+'</div></li>').join('')+'</ol></div><details ontoggle="bookMore(this,\''+it.c+'\')"><summary>数字を変えた問題と答え（10問ずつ）</summary><div></div></details></div>'; }
+async function bookMore(el,c){
+  const b=el.lastElementChild; if(!el.open||b.innerHTML) return; b.innerHTML='<div class="mute">読み込み中...</div>';
+  try{ const P=await loadMore(c); b.innerHTML=P.map((L,i)=>'<div class="sec">問題 '+(i+1)+' の数字ちがい</div><ol class="two-col">'+L.map(p=>'<li><div class="m">'+tex(p[0])+'</div><div class="m" style="color:#A3341F">'+tex(p[1])+'</div></li>').join('')+'</ol>').join(''); }
+  catch(e){ b.innerHTML=''; el.open=false; toast('問題を読み込めませんでした'); }
+}
 function drawBook(){
   const u=UNIT[ST.bookU];
-  $('staff-body').innerHTML='<div class="f"><label>単元</label><select class="inp sm" onchange="ST.bookU=this.value;drawBook()">'+D.units.map(x=>'<option value="'+x.id+'"'+(x.id===ST.bookU?' selected':'')+'>'+x.s+' '+esc(x.u)+'（'+x.items.length+'）</option>').join('')+'</select><span class="mute">全部で '+allItems().length+'動作・'+allItems().reduce((a,c)=>a+ITEM[c].p.length,0)+'問</span></div><div class="card">'+u.items.map(i=>bookItem(i)).join('')+'</div>';
+  $('staff-body').innerHTML='<div class="f"><label>単元</label><select class="inp sm" onchange="ST.bookU=this.value;drawBook()">'+D.units.map(x=>'<option value="'+x.id+'"'+(x.id===ST.bookU?' selected':'')+'>'+x.s+' '+esc(x.u)+'（'+x.items.length+'）</option>').join('')+'</select><span class="mute">全部で '+allItems().length+'動作・'+allItems().reduce((a,c)=>a+ITEM[c].p.length,0)+'問（ほかに数字ちがい 5,970問）</span></div><div class="card">'+u.items.map(i=>bookItem(i)).join('')+'</div>';
 }
 /* 確認テスト（スタッフ） */
 async function drawTests(){
