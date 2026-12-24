@@ -4,10 +4,10 @@
   'use strict';
   var SB = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
   var realFetch = window.fetch.bind(window);
-  var DB_KEY = 'fit_demo_db_v7';
+  var DB_KEY = 'fit_demo_db_v8';
   var FB = '6b1d0c3e-0000-4000-8000-000000000b20';
   var G1 = '6b1d0c3e-0000-4000-8000-000000000c01', G2 = '6b1d0c3e-0000-4000-8000-000000000c02';
-  var SET_K = '6b1d0c3e-4a2f-4e8b-9c51-202612190a01', SET_B = '6b1d0c3e-4a2f-4e8b-9c51-202612190a02';
+  var SET_K = '6b1d0c3e-4a2f-4e8b-9c51-202612190a01', SET_B = '6b1d0c3e-4a2f-4e8b-9c51-202612190a02', SET_E = '6b1d0c3e-4a2f-4e8b-9c51-202612240a03';
 
   // ---- どの役で見ているか（window.name → localStorage の順）
   var ROLES = { student: ['student', 'u1'], parent: ['parent', 'pa1'], staff: ['staff', 'st1'] };
@@ -44,13 +44,14 @@
   function ri(a, b) { return a + Math.floor(rnd() * (b - a + 1)); }
 
   // ---- 単語・問題セット（words.json）
-  var W = { words: [], kanji: [], kobun: [] };
+  var W = { words: [], kanji: [], kobun: [], bunpo: [] };
   var wordsReady = realFetch('words.json').then(function (r) { return r.json(); }).then(function (j) { W = j; buildItems(); }).catch(function () {});
   var ITEM = {};   // id → {en, ja, no}
   function buildItems() {
     db.eitango_words = W.words.map(function (w) { var o = { id: 'w' + w[0], book_id: FB, no: w[0], en: w[1], ja: w[2], stage: w[3], note: null }; ITEM[o.id] = o; return o; });
     db.asa_items = W.kanji.map(function (k) { var o = { id: 'k' + k[0], set_id: SET_K, no: k[0], question: k[1], answer: k[2], choices: [], explain: null, unit: null }; ITEM[o.id] = { en: o.question, ja: o.answer, no: o.no }; return o; })
-      .concat(W.kobun.map(function (k) { var o = { id: 'b' + k[0], set_id: SET_B, no: k[0], question: k[1], answer: k[2], choices: [], explain: null, unit: null }; ITEM[o.id] = { en: o.question, ja: o.answer, no: o.no }; return o; }));
+      .concat(W.kobun.map(function (k) { var o = { id: 'b' + k[0], set_id: SET_B, no: k[0], question: k[1], answer: k[2], choices: [], explain: null, unit: null }; ITEM[o.id] = { en: o.question, ja: o.answer, no: o.no }; return o; }))
+      .concat((W.bunpo || []).map(function (k) { var o = { id: 'e' + k[0], set_id: SET_E, no: k[0], question: k[1], answer: k[2], choices: k[3], alts: k[4], explain: k[5], unit: k[6] }; ITEM[o.id] = { en: o.question, ja: o.answer, no: o.no, alts: o.alts, explain: o.explain }; return o; }));
     if (!db._wrongFilled) fillWrong();
   }
 
@@ -154,7 +155,7 @@
 
     // 朝テスト
     d.eitango_books = [{ id: FB, name: 'fit単語', owner_type: 'shared', is_active: true, sort_order: 0, created_at: '2026-12-22' }];
-    d.asa_sets = [{ id: SET_K, name: 'fit漢字 書き取り', subject: 'kanji', note: null, is_active: true, sort_order: 1, created_at: '2026-12-19' }, { id: SET_B, name: 'fit古単', subject: 'kobun', note: null, is_active: true, sort_order: 2, created_at: '2026-12-22' }];
+    d.asa_sets = [{ id: SET_K, name: 'fit漢字 書き取り', subject: 'kanji', note: null, is_active: true, sort_order: 1, created_at: '2026-12-19' }, { id: SET_B, name: 'fit古単', subject: 'kobun', note: null, is_active: true, sort_order: 2, created_at: '2026-12-22' }, { id: SET_E, name: 'fit英文法', subject: '英語', note: null, is_active: true, sort_order: 3, created_at: '2026-12-24' }];
     d.asa_groups = [{ id: G1, name: '基本組', book_id: FB, start_no: 432, sort_order: 1, is_active: true }, { id: G2, name: '1900組', book_id: FB, start_no: 866, sort_order: 2, is_active: true }];
     d.asa_group_members = [{ student_id: 'u1', group_id: G1 }, { student_id: 'u3', group_id: G1 }, { student_id: 'u5', group_id: G1 }, { student_id: 'u2', group_id: G2 }, { student_id: 'u4', group_id: G2 }, { student_id: 'u6', group_id: G2 }];
     d.asa_assignments = []; d.asa_memory = []; d.asa_deliveries = []; d.asa_results = [];
@@ -190,6 +191,7 @@
         if (!isToday) ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'].forEach(function (sid, x) { if (rnd() < 0.08) return; var sc = Math.max(8, Math.min(20, 13 + x % 3 + ck % 4 + ri(-2, 2))); d.asa_results.push({ id: uid(), delivery_id: cid, student_id: sid, score: sc, total: 20, passed: sc >= 16, started_at: dd + 'T00:20:00Z', finished_at: dd + 'T00:23:00Z', solve_sec: ri(110, 150), wrong: [], paper_check: ck % 3 === 0 && x === 0 ? 'ok' : null }); });
         ck++;
       }
+      if (isToday) d.asa_deliveries.push({ id: uid(), test_date: dd, start_time: st, end_time: en, subject: 'set', set_id: SET_E, q_type: 'en2ja', range_lo: 1, range_hi: 20, num_q: 20, n_choices: 5, time_limit_sec: 480, pass_score: 16, mode: 'app', is_trial: false, target_ids: null, plan_id: null, created_at: dd + 'T00:00:00Z' });
       if (w2 === 3) {
         var kid = uid(), klo = kk, khi = kk + 19; kk += 20;
         d.asa_deliveries.push({ id: kid, test_date: dd, start_time: st, end_time: en, subject: 'set', set_id: SET_K, q_type: 'self', range_lo: klo, range_hi: khi, num_q: 20, time_limit_sec: 480, pass_score: 16, mode: 'app', is_trial: false, target_ids: null, plan_id: null, created_at: dd + 'T00:00:00Z' });
@@ -333,9 +335,9 @@
         if (d.subject === 'calc') { var v = ans[i]; var ok = d.calc_answer === 'input' ? String(v) === String(calcAns(q)) : (v === true || v === 'true'); if (ok) score++; return; }
         var it = ITEM[q.id] || {}, v2 = ans[q.id], good;
         if (q.dir === 'self') good = v2 === 'true' || v2 === true;
-        else if (q.dir === 'en2ja' || q.dir === 'input') good = norm(v2) === norm(it.ja);
+        else if (q.dir === 'en2ja' || q.dir === 'input') good = norm(v2) === norm(it.ja) || (q.dir === 'input' && (it.alts || []).some(function (x) { return norm(x) === norm(v2); }));
         else good = norm(v2) === norm(it.en);
-        if (good) score++; else if (d.subject !== 'calc') wrong.push({ id: q.id, no: it.no, en: it.en, ja: it.ja, dir: q.dir, ans: v2 == null ? '' : String(v2) });
+        if (good) score++; else if (d.subject !== 'calc') wrong.push({ id: q.id, no: it.no, en: it.en, ja: it.ja, dir: q.dir, ans: v2 == null ? '' : String(v2), explain: it.explain || null });
       });
       var total = qs.length, dur = Math.max(1, Math.round((Date.now() - new Date(p.started_at).getTime()) / 1000));
       var lt = (function () { var t = new Date(Date.now() + 9 * 3600e3).toISOString(); return t.slice(0, 10) > d.test_date || (t.slice(0, 10) === d.test_date && t.slice(11, 16) > String(d.end_time || '23:59').slice(0, 5)); })();
