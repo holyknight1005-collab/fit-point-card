@@ -7494,7 +7494,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261224ks250';   // ks250: ⚗️ 化学アプリを新しい画面に（rika.html?s=chem）・🧬 生物アプリを追加（rika.html?s=bio・問題の確認が済むまでスタッフだけ）。名前に「化学」が入った授業を受けている生徒の勉強タブに出る（SQL rk1）
+const APP_VERSION = '20261224ks251';   // ks251: 学校ごとに分けて送るToDo（定期ToDoの「来月の請求増減」など・2校以上）はタイトルの頭に【学校名】を付ける（Junki 12/21：どの学校の請求増減か分からない）。定期ToDoの二重作成チェックはテンプレと締切日でも見る
+// (ks250) const APP_VERSION = '20261224ks250';   // ks250: ⚗️ 化学アプリを新しい画面に（rika.html?s=chem）・🧬 生物アプリを追加（rika.html?s=bio・問題の確認が済むまでスタッフだけ）。名前に「化学」が入った授業を受けている生徒の勉強タブに出る（SQL rk1）
 // (ks249) const APP_VERSION = '20261224ks249';   // ks249: 🧾 請求書に「📘 通常（月）」。年度と月を選ぶと、受講の開始回・終了回からその月のコマ数を数えて授業料（月途中からは 料金表÷4t×K）、超感覚・長文は ⑧/12・1周終了は請求なし、兄弟割引は自動で −1,000（⑨/12）。講師の出席（その月の回）と照合・出席はあるのに請求書にない子も出す。📝 で ◯月の◯回目から受講開始・外すと前の月④で終了。エクセルは通常の形（回/月）
 // (ks248) const APP_VERSION = '20261224ks248';   // ks248: 🧾 請求書の流れを「請求書（＝受講登録）→ 名簿 → 講師の出席 → 出席と請求書の照合」に。✅チェック・✅✅ダブルチェックをやめ、⚠ 出席と合わない（⏳申込書まだで出席・出さないのに出席・出欠がまだの回・全部欠席）と「出席はあるのに請求書に入っていない子」を出す。講座ごとに 出席n/済んだ回。エクセルは出さない以外の全員。登録番号は出さない（要らない）
 // (ks247) const APP_VERSION = '20261223ks247';   // ks247: 数学の基本動作の入口を、松山北の1・2年は数学の授業を受けている生徒だけに
@@ -30035,11 +30036,13 @@ async function createStaffTodo() {
   const isPrivate = !!document.getElementById('todo-is-private')?.checked;
   const linkTarget = (document.getElementById('todo-link-target') || {}).value || null;
   // 1件分を登録する。group_id はグループごとに切り替える。
-  const postOneTodo = async (toId, gid) => {
+  // ks251: 学校ごとに分けて送るときは、タイトルの頭に【学校名】を付ける（どの学校のToDoか分かるように）
+  const postOneTodo = async (toId, gid, gTitle) => {
+    const title2 = gTitle || title;
     await sbPost('staff_todos', {
       from_staff_id: currentStaff.id,
       to_staff_id: toId,
-      title, detail, due_date: due || null,
+      title: title2, detail, due_date: due || null,
       needs_approval: needsApproval,
       todo_kind: newTodoKind,
       group_id: gid,
@@ -30054,7 +30057,7 @@ async function createStaffTodo() {
         if (isPrivate) throw new Error('非公開ToDoに必要な列がまだありません（add_todo_private.sql を実行してください）');
         await sbPost('staff_todos', {
           from_staff_id: currentStaff.id, to_staff_id: toId,
-          title, detail, due_date: due || null, needs_approval: needsApproval
+          title: title2, detail, due_date: due || null, needs_approval: needsApproval
         });
       } else throw err;
     });
@@ -30065,8 +30068,9 @@ async function createStaffTodo() {
       // 学校ごとに別グループ＝各校が独立して完了（each=各校全員／any=各校の誰か1人）
       for (const g of schoolGroups) {
         const gid = newTodoGroupId();
+        const gTitle = schoolGroups.length > 1 ? todoSchoolTitle(title, g.key) : title;
         for (const toId of g.recipients) {
-          await postOneTodo(toId, gid);
+          await postOneTodo(toId, gid, gTitle);
         }
       }
     } else {
@@ -30343,6 +30347,13 @@ async function runRecurringTodoGeneration() {
           'title=eq.' + encodeURIComponent(genTitle) +
           '&due_date=eq.' + due + '&select=id&limit=1') || [];
       } catch (e) {}
+      // ks251: 学校ごとのToDoはタイトルに【学校名】が付くので、テンプレと締切日でも確かめる
+      if (!already.length) {
+        try {
+          already = await sbGet('staff_todos',
+            'template_id=eq.' + tpl.id + '&due_date=eq.' + due + '&select=id&limit=1') || [];
+        } catch (e) {}
+      }
       if (already.length) {
         await sbPatch('todo_templates', 'id=eq.' + tpl.id, markDone);
         continue;
@@ -30355,11 +30366,12 @@ async function runRecurringTodoGeneration() {
       const cmode = tpl.completion_mode === 'any' ? 'any' : 'each';
 
       // 1件分の staff_todo を生成する（group_id はグループごとに切り替える）
-      const postOne = async (toId, groupId) => {
+      const postOne = async (toId, groupId, gTitle) => {
+        const title2 = gTitle || genTitle;
         await sbPost('staff_todos', {
           from_staff_id: recSenderId,
           to_staff_id: toId,
-          title: genTitle,
+          title: title2,
           detail: tpl.detail || null,
           due_date: due,
           link_target: tpl.link_target || null,   // 20261010wk1: 自習監督はToDoから希望入力へ飛ぶ
@@ -30376,7 +30388,7 @@ async function runRecurringTodoGeneration() {
             if (tpl.is_private) throw new Error('非公開ToDoの列が未適用');
             await sbPost('staff_todos', {
               from_staff_id: recSenderId, to_staff_id: toId,
-              title: genTitle, detail: tpl.detail || null, due_date: due
+              title: title2, detail: tpl.detail || null, due_date: due
             });
           } else throw err;
         });
@@ -30386,8 +30398,10 @@ async function runRecurringTodoGeneration() {
         // 学校ごとに別グループ＝各校の担当の誰か1人が完了すればその校ぶんが完了
         for (const g of schoolGroups) {
           const gid = newTodoGroupId();
+          // ks251: 学校ごとのToDoは【学校名】を頭に付ける（請求増減がどの学校のことか分かるように）
+          const gTitle = schoolGroups.length > 1 ? todoSchoolTitle(genTitle, g.key) : genTitle;
           for (const toId of g.recipients) {
-            await postOne(toId, gid);
+            await postOne(toId, gid, gTitle);
           }
         }
       } else {
@@ -69485,6 +69499,10 @@ function normSchoolForTodo(name) {
 const TODO_TARGET_SCHOOLS = SA_SCHOOLS.filter(s => !SCHOOL_GROUP_ALIAS[s]);
 
 // 表示名。SSSは「その他」も含むことを明示する
+// ks251: 学校ごとに分けたToDoのタイトル（頭に【学校名】）
+function todoSchoolTitle(title, school) {
+  return '【' + school + '】' + title;
+}
 function todoSchoolLabel(school) {
   return school === 'SSS' ? 'SSS（その他を含む）' : school;
 }
