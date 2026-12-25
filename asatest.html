@@ -138,6 +138,10 @@ u.kk{text-decoration-thickness:2px;text-underline-offset:4px;font-weight:900;col
   .sheet:last-child{page-break-after:auto;break-after:auto}
   #toast,#loading{display:none}
 }
+/* 教科ごとの曜日の表 */
+.wpt td,.wpt th{text-align:center;padding:4px 3px}.wpt .n{text-align:left;white-space:normal;min-width:96px;font-weight:700}.wpt .k{text-align:left;background:#FBF5EA;font-size:12px;font-weight:800;padding:6px 8px}.wpt .off{background:#F6F4F0;color:#8a8378;font-size:12px}
+.wpc{width:100%;min-width:34px;height:44px;border:1.5px solid #E6DCCB;border-radius:10px;background:#fff;color:#fff;font:inherit;font-size:16px;cursor:pointer}.wpc.on{background:var(--p);border-color:var(--p)}.wpc.wait.on{background:#FFF6E5;color:var(--p);border-style:dashed}.wpt .tm{font-size:12px;white-space:nowrap}.wpt .over{color:var(--red);font-weight:800}
+@media(max-width:520px){.wpt td,.wpt th{padding:3px 1px}.wpt .n{min-width:74px;font-size:12px;padding-left:6px}.wpt .off{font-size:11px}.wpc{min-width:28px}.wpt .tm{white-space:normal;font-size:11px}}
 </style>
 </head>
 <body>
@@ -1930,26 +1934,94 @@ async function wpFindMissing(){
   const closed=await wpClosedDays(today,to);
   for(let d=today; d<=to; d=addDays(d,1)){
     if(dowOf(d)===5 || closed.has(d)) continue;
-    act.filter(p=>p.weekday===dowOf(d) && !(p.last_date && p.last_date>=d) && !have.some(h=>h.plan_id===p.id&&h.test_date===d)).forEach(p=>WP_MISS.push({p,d}));
+    act.filter(p=>p.weekday===dowOf(d) && !(d===today && !p.last_date) && !(p.last_date && p.last_date>=d) && !have.some(h=>h.plan_id===p.id&&h.test_date===d)).forEach(p=>WP_MISS.push({p,d}));
   }
 }
+/* 教科ごとの曜日：表の●を押すだけで、毎週その曜日に出す・出さないを決める。中身（問題数・時間・合格点）は同じテストのほかの曜日から写す */
+const RIKA=[['chem','化学'],['phys','物理'],['bio','生物']];   // 理科の朝テストはこれから。曜日だけ先に決めておける（template.wait＝まだ出ない印・is_active は false）
+const wpWait=p=>!!(p.template||{}).wait;
+const wpKey=p=>{ const t=p.template||{}; return t.subject==='rika'?'rika|'+t.rika:[t.subject,t.set_id||t.book_id||(t.calc_level?'level':JSON.stringify(t.calc_spec||'')),p.group_id||'',t.q_type||'',t.mode||''].join('|'); };
+const wpKyoka=st=>{ const k=(st&&st.subject)||''; return {kanji:'国語',kobun:'国語'}[k]||k||'ほか'; };
+function wpTests(){   // 表の行。曜日の表にあるテスト ＋ まだ曜日のない問題セット ＋ 理科
+  const L=[], add=(key,kyoka,name,p,make)=>{ if(!L.some(x=>x.key===key)) L.push({key,kyoka,name,p,make}); };
+  WP.filter(p=>!wpWait(p)).slice().sort((a,b)=>a.sort_order-b.sort_order).forEach(p=>{ const t=p.template||{}, st=SETS.find(x=>x.id===t.set_id);
+    add(wpKey(p),t.subject==='calc'?'数学':t.subject==='set'?wpKyoka(st):'英語',t.subject==='calc'?'計算'+(t.calc_level?'（レベル別）':''):bookName(t.set_id||t.book_id)+(p.group_id?'（'+groupName(p.group_id)+'）':'')+(t.mode==='paper'?' ✏紙':''),p); });
+  SETS.filter(x=>x.is_active!==false&&!WP.some(p=>(p.template||{}).set_id===x.id)).forEach(x=>{ const self=/漢字|書き取り/.test(x.name), kobun=/古単|古文単語/.test(x.name), n=kobun?50:20;
+    const row={template:{subject:'set',set_id:x.id,q_type:self?'self':'en2ja',num_q:n,time_limit_sec:kobun?300:480,pass_score:kobun?40:16,mode:'app',target:'kosotsu',start_time:'09:30',end_time:'10:00'},next_lo:1,step:n,sort_order:6}; if(!self) row.template.n_choices=x.id===BUNPO_SET?4:5;
+    add(wpKey(row),wpKyoka(x),x.name,null,row); });
+  RIKA.forEach(([k,n])=>add('rika|'+k,'理科',n,null,{template:{subject:'rika',rika:k,wait:true},is_active:false,sort_order:9}));
+  const O=['英語','数学','国語','理科','社会','ほか']; return L.map((x,i)=>[x,i]).sort((a,b)=>O.indexOf(a[0].kyoka)-O.indexOf(b[0].kyoka)||a[1]-b[1]).map(x=>x[0]);
+}
+const wpOn=p=>p.is_active||wpWait(p), wpAt=(k,w)=>WP.filter(p=>p.weekday===w&&wpKey(p)===k);
+// その曜日の合計の時間（分）。組ごとのテストは1人1つなので、いちばん長いものだけ数える
+function wpMin(w){ let all=0; const g={}; WP.filter(p=>p.weekday===w&&wpOn(p)).forEach(p=>{ const t=p.template||{}, s=wpWait(p)?0:t.subject==='calc'?(t.time_limit_sec||150):(t.time_limit_sec||300); if(p.group_id){ const k=t.set_id||t.book_id; g[k]=Math.max(g[k]||0,s); } else all+=s; }); const rk=WP.some(p=>p.weekday===w&&wpWait(p))?480:0; return Math.round((all+rk+Object.values(g).reduce((a,b)=>a+b,0))/60); }
+function wpTable(){
+  const D=WP_ORDER, T=wpTests(); let last='';
+  return '<div class="tbl-wrap" style="margin-top:10px"><table class="wpt"><tr><th class="n">テスト</th>'+D.map(w=>'<th'+(w===5?' class="off"':'')+'>'+DOW[w]+'</th>').join('')+'</tr>'+T.map((x,i)=>{ const hd=x.kyoka!==last?'<tr><td class="k" colspan="8">'+esc(x.kyoka)+(x.kyoka==='理科'?'<span class="mute">　テストは準備中です。曜日を先に決めておけます</span>':'')+'</td></tr>':''; last=x.kyoka;
+    return hd+'<tr><td class="n">'+esc(x.name)+'</td>'+D.map(w=>{ if(w===5) return '<td class="off">休</td>'; const on=wpAt(x.key,w).some(wpOn); return '<td><button class="wpc'+(on?' on':'')+(x.key.startsWith('rika|')?' wait':'')+'" aria-pressed="'+on+'" aria-label="'+esc(x.name)+' '+DOW[w]+'曜" onclick="wpSet('+i+','+w+')">'+(on?'●':'')+'</button></td>'; }).join('')+'</tr>'; }).join('')+
+    '<tr><td class="n">時間の合計</td>'+D.map(w=>{ if(w===5) return '<td class="off"></td>'; const m=wpMin(w); return '<td class="tm'+(m>30?' over':'')+'">'+(m?'約'+m+'分':'—')+'</td>'; }).join('')+'</tr></table></div>'+
+    (D.some(w=>wpMin(w)>30)?'<div style="color:var(--red);font-weight:700;font-size:13px;margin-top:6px">赤い曜日は、9:30〜10:00 の30分に入りません</div>':'')+
+    '<div class="mute" style="font-size:12px;margin-top:6px">押すと、毎週その曜日に出す・出さないが変わります。理科は1日8分で数えています（1人が受ける理科は1つとして）。</div>';
+}
+// 新しく出す曜日の範囲（計算は Lv）：いちばん近い日の同じテストとそろえる（同じ週は同じ範囲）
+function wpNextVal(sib,date){
+  const dn=d=>Math.round(new Date(d+'T00:00:00Z')/864e5), n=dn(date), today=todayJST(); let best=null;
+  sib.forEach(p=>{
+    const calc=(p.template||{}).subject==='calc', v=calc?p.calc_pace:p.next_lo; if(v==null) return;
+    const min=calc?1:((GROUPS.find(g=>g.id===p.group_id)||{}).start_no)||1, up=x=>calc?Math.min(x+1,CALC_RANDOM_LV):x+p.step;
+    const put=(d,val)=>{ const x=Math.abs(dn(d)-n); if(!best||x<best.x) best={x,v:val}; };
+    if(p.last_date&&(calc||v-p.step>=min)) put(p.last_date,calc?v:v-p.step);
+    let d=p.last_date&&p.last_date>=today?addDays(p.last_date,1):today; while(dowOf(d)!==p.weekday) d=addDays(d,1);
+    const nv=calc&&p.last_date?up(v):v; put(d,nv); put(addDays(d,7),up(nv));
+  });
+  return best?best.v:null;
+}
+let wpBusy=false;
+async function wpSet(i,w){
+  const x=wpTests()[i]; if(!x||wpBusy) return; wpBusy=true;
+  const have=wpAt(x.key,w), on=have.some(wpOn), now=new Date().toISOString(), today=todayJST(), rika=x.key.startsWith('rika|');
+  try{
+    if(on){
+      if(rika) for(const p of have) await sbDelete('asa_week_plan','id=eq.'+p.id);
+      else for(const p of have.filter(p=>p.is_active)) await sbPatch('asa_week_plan','id=eq.'+p.id,{is_active:false,updated_at:now});
+      let made=0; if(!rika) try{ made=(await sbGet('asa_deliveries','plan_id=in.('+have.map(p=>p.id).join(',')+')&test_date=gte.'+today+'&select=id')).length; }catch(e){}
+      toast(x.name+'：'+DOW[w]+'曜は出しません'+(made?'（もう作った配信 '+made+'件は残っています。いらなければ下の一覧で消してください）':''));
+    }else{
+      let d=addDays(today,1); while(dowOf(d)!==w) d=addDays(d,1);   // 今日の曜日なら次の週から（今日の分はいつもの「配信」で作る）
+      const own=have[0], act=WP.filter(p=>wpKey(p)===x.key&&p.is_active);
+      if(rika) await sbPost('asa_week_plan',Object.assign({weekday:w,created_by:me.staff_id},x.make));
+      else if(own&&own.last_date&&addDays(own.last_date,7)>=d){ await sbPatch('asa_week_plan','id=eq.'+own.id,{is_active:true,updated_at:now}); while(d<=own.last_date) d=addDays(d,7); }   // 止めてすぐ戻した：進みはそのまま
+      else{
+        // ほかに出している曜日があればそろえる。なければ、最後まで使っていた曜日の続きから
+        const o=act[0]||WP.filter(p=>wpKey(p)===x.key).sort((a,b)=>String(a.updated_at||'')<String(b.updated_at||'')?1:-1)[0];
+        const calc=o&&(o.template||{}).subject==='calc', v=act.length?wpNextVal(act,d):o?(calc?(o.calc_pace!=null&&o.last_date?Math.min(o.calc_pace+1,CALC_RANDOM_LV):o.calc_pace):o.next_lo):null;
+        const go=o?(calc?{calc_pace:v}:{next_lo:v}):{};
+        if(own) await sbPatch('asa_week_plan','id=eq.'+own.id,Object.assign({is_active:true,last_date:null,updated_at:now},go));
+        else{ const row=o?{template:o.template,step:o.step,sort_order:o.sort_order,...go}:Object.assign({},x.make); if(o&&o.group_id) row.group_id=o.group_id; await sbPost('asa_week_plan',Object.assign(row,{weekday:w,is_active:true,created_by:me.staff_id})); }
+      }
+      toast(x.name+'：毎週'+DOW[w]+'曜に'+(rika?'決めました（テストができたら出ます）':'出します（次は '+fmtDate(d)+'）'));
+    }
+  }catch(e){ toast(errText(e)); }
+  wpBusy=false; wpRender();
+}
 async function wpRender(){
-  const box=$('wp-box'); if(!box) return;
-  await wpLoad();
+  const box=$('wp-box'); if(!box) return; const det=$('wp-det')&&$('wp-det').open;
+  await wpLoad(); if(!SETS.length) await loadBooks();
   if(!WP_OK){ box.innerHTML='<div class="card mute">📆 曜日の表は、SQL asa7 を流すと使えます。</div>'; return; }
   await wpFindMissing();
-  let h='<div class="card"><div class="row"><div><div class="eyebrow">📆 曜日の表（毎週この曜日にこのテスト）</div><div class="mute" style="font-size:12px">下の配信の「📆 毎週◯曜に」で足します。単語・問題セットは範囲が自動で進み、計算のレベル別は Lv1〜6 を1週間ごとに1つ上げます。金曜と休館日は作りません。<br>毎朝 5:00 に、その日と次の日の分をひとりでに作ります（下の「まとめて作る」は、先の分を今すぐ作りたいとき）。</div></div></div>';
-  if(WP_MISS.length) h+='<div class="fb" style="margin:8px 0;background:#FFF6E5;border:1.5px solid var(--p)"><b>まだ作っていない配信が '+WP_MISS.length+'件</b>（今日から7日）：'+esc(WP_MISS.map(x=>fmtDate(x.d)+' '+dTitle(wpAsDeliv(x.p),true)).join('、'))+'<div style="margin-top:6px"><button class="btn sm" onclick="wpMake()">▶ まとめて作る</button></div></div>';
-  if(!WP.length) h+='<div class="mute" style="margin-top:8px">まだありません</div>';
-  else{
+  let h='<div class="card"><div class="row"><div><div class="eyebrow">📆 曜日の表（毎週この曜日にこのテスト）</div><div class="mute" style="font-size:12px">単語・問題セットは範囲が自動で進み、計算のレベル別は Lv1〜6 を1週間ごとに1つ上げます。金曜と休館日は作りません。<br>毎朝 5:00 に、その日と次の日の分をひとりでに作ります（下の「まとめて作る」は、先の分を今すぐ作りたいとき）。</div></div></div>';
+  h+=wpTable();
+  if(WP_MISS.length) h+='<div class="fb" style="margin:12px 0 8px;background:#FFF6E5;border:1.5px solid var(--p)"><b>まだ作っていない配信が '+WP_MISS.length+'件</b>（今日から7日）：'+esc(WP_MISS.map(x=>fmtDate(x.d)+' '+dTitle(wpAsDeliv(x.p),true)).join('、'))+'<div style="margin-top:6px"><button class="btn sm" onclick="wpMake()">▶ まとめて作る</button></div></div>';
+  if(WP.some(p=>!wpWait(p))){
+    h+='<details id="wp-det"'+(det?' open':'')+' style="margin-top:12px"><summary style="cursor:pointer;font-weight:700;padding:8px 0">範囲を直す・消す（曜日ごと）</summary><div class="mute" style="font-size:12px">時間や問題数がちがうテストは、下の配信の「📆 毎週◯曜に」で足せます。</div>';
     h+='<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-top:8px">';
-    WP_ORDER.forEach(w=>{ const ps=WP.filter(p=>p.weekday===w);
+    WP_ORDER.forEach(w=>{ const ps=WP.filter(p=>p.weekday===w&&!wpWait(p));
       h+='<div style="border:1px solid #F0E6D6;border-radius:10px;padding:8px;background:'+(w===5?'#F6F4F0':'#fff')+'"><b>'+DOW[w]+'曜</b>'+(w===5?' <span class="mute">休み</span>':'')+
         ps.map(p=>{ const t=p.template||{}, isC=t.subject==='calc';
           return '<div style="border-top:1px dashed #F0E6D6;margin-top:6px;padding-top:6px;font-size:12px;'+(p.is_active?'':'opacity:.5')+'"><b>'+esc(dTitle(wpAsDeliv(p),true))+'</b><div class="mute">'+String(t.start_time||'').slice(0,5)+'〜'+String(t.end_time||'').slice(0,5)+' ・ '+(t.num_q||'')+'問'+(t.mode==='paper'?' ・ ✏紙':'')+'</div>'+
             (isC ? (t.calc_level?'<div>今 Lv'+(p.calc_pace>=CALC_RANDOM_LV?'7〜（1人ずつ）':(p.calc_pace||1))+'</div>':'') : '<div>次 <input type="number" min="1" value="'+p.next_lo+'" style="width:64px" onchange="wpSetNext(\''+p.id+'\',this.value)">〜'+(p.step||'')+'ずつ</div>')+
             '<div style="margin-top:4px;display:flex;gap:4px"><button class="btn sm g" style="padding:2px 8px" onclick="wpToggle(\''+p.id+'\')">'+(p.is_active?'止める':'出す')+'</button><button class="btn sm g" style="padding:2px 8px" onclick="wpDel(\''+p.id+'\')">消す</button></div></div>'; }).join('')+'</div>'; });
-    h+='</div>';
+    h+='</div></details>';
   }
   box.innerHTML=h+'</div>';
 }
