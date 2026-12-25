@@ -131,7 +131,10 @@
       { id: 'ki2', plan_id: 'kp1', subject: '数学', material: '共テ対策問題集 ⅠA', how: '1日2題・まちがえた所はノートに', due_date: add(today, 10), amount: '40題', sort_order: 2 },
       { id: 'ki3', plan_id: 'kp1', subject: '国語', material: '古文単語（fit古単）', how: '「じぶんで練習」で50語ずつ', due_date: add(today, 5), amount: '200語', sort_order: 3 }];
     d.kp_reports = [{ id: 'kr1', plan_id: 'kp1', item_id: 'ki1', student_id: 'u1', progress: 60, comment: '前の日の1周はできている', created_at: add(today, -2) + 'T12:00:00Z', checked_at: null, reply: null }];
-    d.kp_templates = [{ id: 't1', name: '共テ直前（理系）', items: [] }]; d.kp_settings = []; d.kp_student_info = [];
+    d.kp_templates = [{ id: 't1', name: '共テ直前（理系）', items: [] }]; d.kp_settings = [];
+    // ko30: プロフィール（u1 は紙から塾が入れた見本・u2 の家は「本人からでもよい」）
+    d.kp_student_info = [{ student_id: 'u1', section: 'exam', data: { choices: [{ kind: '国公立', rank: 1, univ: '見本大学', faculty: '工学部', dept: '機械工学科' }, { kind: '国公立', rank: 2, univ: '見本県立大学', faculty: '工学部', dept: null }], safety: '見本私立大学 理工学部（共テ利用）', required_subjects: ['英語', '数学ⅠA', '数学ⅡBC', '物理', '化学', '国語'], last_year: [{ univ: '見本大学', faculty: '工学部', dept: '機械工学科', result: '不合格' }, { univ: '見本私立大学', faculty: '理工学部', dept: null, result: '合格' }], kyotsu: { items: [], total: null, total_max: null } }, filled_on: add(today, -20), updated_at: add(today, -20) + 'T03:00:00Z', updated_by: '見本 先生' }, { student_id: 'u1', section: 'person', data: { kana: 'みほん たろう', birthday: '2007-05-03', high_school: '見本高校', hobby: 'サッカー観戦' }, filled_on: add(today, -20), updated_at: add(today, -20) + 'T03:00:00Z', updated_by: '見本 先生' }];
+    d.kosotsu_family_profile = [{ student_id: 'u2', phone_model: 'iPhone 13', phone_color: '白', phone_case: '黒い手帳型', phone_photo: null, parent_tel: '090-0000-0000', tel_note: '平日の昼は母', contact_from: 'either', filled_by: 'parent', updated_at: add(today, -3) + 'T10:00:00Z', updated_by: '保護者' }];
 
     // 模試・自己採点
     d.moshi_exams = [{ id: 'e0', school_year: 2026, name: '第2回 全統共テ模試', company: '河合', kind: '共テ', exam_date: '2026-08-20', created_at: '2026-08-01' }, { id: 'e5', school_year: 2026, name: '第3回 全統共テ模試', company: '河合', kind: '共テ', exam_date: '2026-10-15', created_at: '2026-10-01' }];
@@ -347,10 +350,17 @@
     }
   };
 
+  var FILES = {};
   async function handle(url, init, input) {
     await wordsReady;
     var u = new URL(url), meth = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
     if (u.pathname.indexOf('/auth/v1/') === 0) return J({ access_token: 'demo', refresh_token: 'demo', expires_in: 86400 * 30, expires_at: Math.floor(Date.now() / 1000) + 86400 * 30 });
+    if (u.pathname.indexOf('/storage/v1/object/') === 0) {   // ko30: 写真は開いている間だけ（保存しない）
+      var key = u.pathname.replace('/storage/v1/object/authenticated/', '').replace('/storage/v1/object/', '');
+      if (meth === 'POST' || meth === 'PUT') { FILES[key] = init.body; return J({ Key: key }); }
+      if (meth === 'DELETE') { delete FILES[key]; return J({}); }
+      return FILES[key] ? new Response(FILES[key], { status: 200 }) : J({ message: 'not found' }, 404);
+    }
     if (u.pathname.indexOf('/functions/v1/') === 0) return J({ ok: false, error: 'デモでは使えません（見本のデータだけで動いています）' }, 200);
     var body = init && init.body ? (function () { try { return JSON.parse(init.body); } catch (e) { return null; } })() : null;
     var mm = /^\/rest\/v1\/rpc\/([a-z_0-9]+)/.exec(u.pathname);
