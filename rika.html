@@ -391,7 +391,7 @@ async function sbRpc(fn, body){
 }
 
 /* ==== 小さな道具 ==== */
-const RIKA_VERSION='20261225rk8';
+const RIKA_VERSION='20261225rk9';
 const SN={chem:'化学',bio:'生物',phys:'物理'}, SUBJS=Object.keys(SN);
 const SUBJ=(s=>SN[s]?s:'chem')(new URLSearchParams(location.search).get('s'));
 const $=id=>document.getElementById(id);
@@ -435,6 +435,7 @@ async function loadData(){
   if(D) return;
   const r=await fetch('rika_'+SUBJ+'.json?v='+RIKA_VERSION); if(!r.ok) throw new Error('data '+r.status);
   const j=await r.json();
+  if(CHEM_ST&&SUBJ==='chem'&&me.kind!=='staff'){ j.books=j.books.filter(b=>chemSt(b.id)); j.units=j.units.filter(u=>!u.lv||chemSt(u.id.replace(/s\d+$/,''))); }
   j.units.forEach(u=>{ UNIT[u.id]=u; u.codes=(u.q||[]).map((q,i)=>{ const c=u.id+'-'+(q.n||i+1); q.code=c; q.u=u; Q[c]=q; return c; }); });
   j.units.forEach(u=>{ if(u.from) u.src=u.from.flatMap(k=>UNIT[k].codes).filter(c=>['c','m'].includes(Q[c].t||'c')); });
   BOOK=(j.books||j.units.filter(u=>u.tx).map(u=>({id:u.id,n:u.tx+' '+u.n,p:u.p.map(p=>[p[0],p[1],u.codes.filter(c=>Q[c].p===p[0])])}))).flatMap(b=>b.p.map(p=>({k:b.id+'.'+p[0],b,no:p[0],t:p[1],cs:[...new Set(p[2].concat((b.st||[]).filter(k=>UNIT[k].no===p[0]).flatMap(k=>UNIT[k].lv.flat())))]})));
@@ -469,6 +470,8 @@ async function doLogin(){
 // 開ける人：高卒生／名前に「化学」「生物」が入った授業を受けている生徒／前からの化学アプリの対象の授業。スタッフは前の化学アプリと同じで「理系」の人
 const BIO_OPEN=false;    // 生物を生徒に出すか。先生が問題を確認するまで false（スタッフは開ける）。出すときは app.html の BIO_APP_OPEN と asatest.html の「化学」カードも
 const PHYS_OPEN=false;   // 物理を生徒に出すか。先生の確認と SQL rk2 がすむまで false（スタッフは開ける）
+const CHEM_ST=['r03','r04','r05'];   // 段階とテキストの範囲を生徒に出す化学の単元（本の番号）。ほかはスタッフだけ。全部を生徒に出すときは null
+const chemSt=b=>!CHEM_ST||CHEM_ST.includes(b);
 const OPEN={chem:true,bio:BIO_OPEN,phys:PHYS_OPEN};
 // ほかの科目へのボタン（開ける科目だけ）
 const others=()=>SUBJS.filter(s=>s!==SUBJ&&CAN[s]).map(s=>'<a class="lnk" data-s="'+s+'" href="rika.html?s='+s+'">'+SN[s]+'へ</a>').join('');
@@ -493,7 +496,7 @@ async function afterLogin(){
   if(!CAN[SUBJ]){ hideLoading(); $('denied').textContent= me.kind==='staff' ? 'このページは、理系担当のスタッフが開けます。' : !OPEN[SUBJ] ? SN[SUBJ]+'の小テストは、いま準備中です。' : SN[SUBJ]+'の授業を受けている人のページです。'; return showScreen('screen-denied'); }
   if(me.kind==='staff') return openStaff();
   await loadMine();
-  if(LINK) return openRange(LINK); goHome();
+  if(LINK){ if(pi(LINK.a)>=0&&pi(LINK.b)>=0) return openRange(LINK); toast('この範囲は、まだ準備中です'); } goHome();
 }
 
 /* ==== 覚えぐあい（rika_memory）と点（rika_runs） ==== */
@@ -592,6 +595,15 @@ function nextUnit(){
   for(let i=0;i<us.length;i++){ const u=us[(Math.max(at,0)+i)%us.length]; if(u.st?lvUp(u.st)<u.st.lvs.length:u.codes.some(c=>lv(c)<0)) return u; }
   return null;
 }
+const roads=()=>[...new Set(STEP.filter(s=>s.u).map(s=>s.b))], roadS=b=>STEP.filter(s=>s.b===b);
+// 段階のある本の一覧。本が多い科目は、分野（理論・無機・有機・高分子）ごとにたたむ
+function roadList(){
+  const row=b=>{ const cs=STEP.filter(s=>s.b===b).flatMap(s=>s.lvs.flat()); return '<div class="tbr"><div class="row"><div style="flex:1;min-width:150px;font-weight:700">'+esc(b.n)+'</div><button class="btn sm g" aria-label="'+esc(b.n)+' を開く" onclick="openMap(\''+b.id+'\')">開く</button></div>'+ubar(cs,cnt(cs))+'</div>'; }, L=roads(), F=[...new Set(L.map(bField))];
+  if(L.length<9||F.length<2) return L.map(row).join('');
+  const nt=SUBJ==='chem'&&CHEM_ST?'<div class="mute" style="margin-top:6px">生徒に出ているのは、'+L.filter(b=>chemSt(b.id)).map(b=>esc(bShort(b))).join('・')+' だけです</div>':'';
+  const now=bField(L.find(b=>roadS(b).some(s=>lvUp(s)<s.lvs.length))||L[0]), up=b=>roadS(b).filter(s=>lvUp(s)>=s.lvs.length).length;
+  return nt+F.map(f=>{ const B=L.filter(b=>bField(b)===f), n=B.reduce((n,b)=>n+up(b),0), z=B.reduce((n,b)=>n+roadS(b).length,0); return '<details class="tbr"'+(f===now?' open':'')+'><summary style="padding:6px 0"><b>'+esc(f)+'</b><span class="mute">　'+B.length+'冊・クリア '+n+' / '+z+'段階</span></summary>'+B.map(row).join('')+'</details>'; }).join('');
+}
 function drawHome(){
   if(!grp) grp=defGroup();
   $('home-name').textContent=me.name+(me.kind==='staff'?'（スタッフの試し・記録は残りません）':' さん');
@@ -604,7 +616,7 @@ function drawHome(){
     :'<div class="card hl"><div class="big">全部の問題を1回は解きました</div><div class="mute">次の復習の日を待ちましょう。</div></div>';
   h+='<div class="card"><div class="row"><div class="eyebrow">覚えた問題</div>'+(st>1?'<b style="font-size:13px;color:var(--pd)">🔥 '+st+'日続いています</b>':'')+'</div><div class="big">'+a.o+' <span class="mute">/ '+all.length+'問</span></div>'+ubar(all,a)+'<button class="btn g" onclick="runMix()">おまかせで5問</button></div></div>';
   if(BOOK.length) h+='<div class="card row"><div style="flex:1;min-width:180px"><b style="font-size:16px">テキストの範囲でテスト</b><div class="mute">「このページからこのページまで」を選んで解きます</div></div><button class="btn sm g" onclick="openRange()">範囲を選ぶ</button></div>';
-  if(D.units.some(u=>u.hid)) h+='<div class="card"><b style="font-size:16px">段階ごとにレベルアップ</b><div class="mute">基本から、テキストの順に進みます</div>'+[...new Set(STEP.filter(s=>s.u).map(s=>s.b))].map(b=>{ const cs=STEP.filter(s=>s.b===b).flatMap(s=>s.lvs.flat()); return '<div class="tbr"><div class="row"><div style="flex:1;min-width:150px;font-weight:700">'+esc(b.n)+'</div><button class="btn sm g" aria-label="'+esc(b.n)+' を開く" onclick="openMap(\''+b.id+'\')">開く</button></div>'+ubar(cs,cnt(cs))+'</div>'; }).join('')+'</div>';
+  if(D.units.some(u=>u.hid)) h+='<div class="card"><b style="font-size:16px">段階ごとにレベルアップ</b><div class="mute">基本から、テキストの順に進みます</div>'+roadList()+'</div>';
   h+=grpTabs()+LEG;
   { const tp=D.units.filter(u=>u.top&&u.g===grp);
     if(tp.length&&tp[0].top===2){ const cs=tp.flatMap(u=>u.codes); h+='<div class="card hl"><div class="row"><div style="flex:1;min-width:180px"><b style="font-size:16px">まとめて覚える</b><div class="mute">カテゴリの表と、つながりで覚えます（'+tp.length+'枚）</div></div><button class="btn sm" onclick="openTops()">開く</button></div>'+ubar(cs,cnt(cs))+'</div>'; }
@@ -732,6 +744,7 @@ function flowHead(){
 function toQ(){ const c=RUN.path[RUN.k].length?null:$('run-q'); if(c&&c.getBoundingClientRect().bottom+window.scrollY>window.innerHeight*.6) c.scrollIntoView({block:'start'}); else window.scrollTo(0,0); }
 // 何問目か：おりた先は数えない
 function runNo(part,sub){ const p=RUN.path[RUN.k], q=RUN.list[RUN.k], top=p[0]||q, m=RUN.base.indexOf(top)+1; $('run-sub').textContent=m+' / '+RUN.n+'問'+(p.length?'　下の質問':'')+(sub||''); $('run-bar').style.width=(RUN.k+part)/RUN.list.length*100+'%'; }
+const hasNeg=u=>u.neg===undefined?u.neg=u.q.some(q=>[q,...(q.vr||[])].some(x=>x.t==='i'&&/^[-−]/.test(x.a))):u.neg;   // 答えがマイナスの問題がある単元か。± は同じ単元の数字の問題すべてに出す（出方で答えがわからないように）
 function runDraw(){
   if(RUN.list[RUN.k].t==='b') return bigDraw();
   const q=RUN.list[RUN.k], t=q.t||'c', done=RUN.phase==='a', last=RUN.k===RUN.list.length-1;
@@ -743,7 +756,7 @@ function runDraw(){
   if(hide) h+='<div class="mute" style="margin:0 2px">先に、答えを声に出すか、紙に書こう</div><button class="btn" onclick="RUN.see=true;runDraw()">答えを言えた（選択肢を見る）</button>';
   else if(RUN.ord) h+=RUN.ord.map((o,i)=>{ const on=RUN.sel.includes(i), right=t==='m'?q.a.includes(o):o===q.a; return '<button class="op '+(done?(right?'ok':on?'ng':''):on?'sel':'')+'" '+(done?'disabled':'')+' aria-pressed="'+on+'" onclick="runPick('+i+')"><em>'+(done?(right?'○':on?'×':''):t==='m'?(on?'✓':'□'):'')+'</em><span>'+tx(o)+'</span></button>'; }).join('');
   if(t==='m'&&!done&&!hide) h+='<button class="btn" '+(RUN.sel.length?'':'disabled')+' onclick="runMulti()">答え合わせ</button>';
-  if(t==='i'&&!done) h+='<div class="f" style="flex-wrap:nowrap">'+(SUBJ==='phys'?'<button class="btn sm g" aria-label="マイナスをつける・はずす" onclick="const i=$(\'run-num\');i.value=/^[-−]/.test(i.value)?i.value.slice(1):\'−\'+i.value;i.focus()">±</button>':'')+'<input id="run-num" class="inp" inputmode="decimal" autocomplete="off" aria-label="答えの数字" onkeydown="if(event.key===\'Enter\'&&!event.isComposing)runNum()"><button class="btn sm" onclick="runNum()">答え合わせ</button></div>';
+  if(t==='i'&&!done) h+='<div class="f" style="flex-wrap:nowrap">'+(SUBJ==='phys'||hasNeg(q.u)?'<button class="btn sm g" aria-label="マイナスをつける・はずす" onclick="const i=$(\'run-num\');i.value=/^[-−]/.test(i.value)?i.value.slice(1):\'−\'+i.value;i.focus()">±</button>':'')+'<input id="run-num" class="inp" inputmode="decimal" autocomplete="off" aria-label="答えの数字" onkeydown="if(event.key===\'Enter\'&&!event.isComposing)runNum()"><button class="btn sm" onclick="runNum()">答え合わせ</button></div>';
   if(t==='x'&&!done) h+='<div class="f" style="margin:10px 0 0"><input id="run-x1" class="inp" style="width:84px" inputmode="decimal" autocomplete="off" aria-label="×10 の前の数" onkeydown="if(event.key===\'Enter\'&&!event.isComposing)$(\'run-x2\').focus()"><b style="font-size:18px">×10'+(q.x[3]?'':'<sup>−</sup>')+'</b><input id="run-x2" class="inp" style="width:58px;margin:-14px 0 0 -4px" inputmode="numeric" autocomplete="off" aria-label="'+(q.x[3]?'10 の何乗か':'10 のマイナス何乗か')+'" onkeydown="if(event.key===\'Enter\'&&!event.isComposing)runX()"><b>'+esc(q.x[2])+'</b></div><button class="btn" onclick="runX()">答え合わせ</button>';
   if(!done&&t!=='r') h+='<button class="btn g dk" onclick="RUN.dk=true;runAns(false)">わからなかった</button>';
   if(t==='r'&&!done&&!RUN.show) h+='<button class="btn" onclick="RUN.show=true;runDraw()">答えを見る</button>';
@@ -863,11 +876,19 @@ const stCs=(s,v)=>s.lvs.slice(0,v).flat();   // 段階の問題（レベル v �
 const rgSteps=o=>{ const P=rgFix(o); return STEP.filter(s=>s.lvs[0].length&&P.some(p=>p.b===s.b&&p.no===s.no)); };
 const rCodes=o=>o.m==='f'?rgSteps(o).flatMap(s=>stCs(s,o.v)):[...new Set(rgFix(o).flatMap(p=>p.cs))].filter(c=>vOf(c)<=o.v);
 const rUnit=o=>o.m+':'+o.a+'-'+o.b;
+const bField=b=>bShort(b).replace(/\d+$/,'');   // 例：理論・無機
 const bShort=b=>b.n.split(' ').slice(0,-1).join(' ').replace('Jへの道 ','');   // 例：生物03・理論05
 function pName(a,b){ return a.b===b.b?a.b.n.replace('Jへの道 ','')+' p.'+a.no+(a===b?'':'〜'+b.no):bShort(a.b)+' p.'+a.no+' 〜 '+bShort(b.b)+' p.'+b.no; }
 function rName(k){ if(k[0]==='s'){ const [id,l]=k.slice(2).split('.'), u=UNIT[id]; if(u&&u.st) return bShort(u.st.b)+' '+u.n+' Lv.'+l; const s=STEP.find(s=>s.b.id===id&&s.i===+l); return s?bShort(s.b)+' '+s.t:'流れ'; } const [a,b]=k.slice(2).split('-').map(x=>BOOK[pi(x)]); return a&&b?pName(a,b)+(k[0]==='f'?'（流れ）':''):'テキストの範囲'; }
+// ページを選ぶ。本が多い科目は「単元」と「ページ」の2つに分ける。fn(v)＝選んだときに動かす文（v は値の書き方）
+function pgSel(id,cur,end,label,fn){
+  const B=[...new Set(BOOK.map(p=>p.b))], b=BOOK[pi(cur)].b, P=b=>BOOK.filter(p=>p.b===b), op=(v,on,t)=>'<option value="'+v+'"'+(on?' selected':'')+'>'+t+'</option>', pg=p=>op(p.k,p.k===cur,esc(bShort(p.b))+' p.'+p.no+'　'+esc(p.t));
+  const sel=(i,h,L)=>'<select id="'+i+'" class="inp sm" style="flex:1;min-width:0;width:100%"'+h+' onchange="'+fn('this.value')+'">'+L+'</select>';
+  if(B.length<9) return '<div class="f"><label for="'+id+'">'+label+'</label>'+sel(id,'',B.map(b=>'<optgroup label="'+esc(b.n)+'">'+P(b).map(pg).join('')+'</optgroup>').join(''))+'</div>';
+  return '<div class="f"><label for="'+id+'">'+label+'</label><div style="flex:1;min-width:0;display:grid;gap:6px">'+sel(id+'-u',' aria-label="'+label+'の単元"',B.map(x=>op(P(x).at(end?-1:0).k,x===b,esc(x.n))).join(''))+sel(id,'',P(b).map(p=>op(p.k,p.k===cur,'p.'+p.no+'　'+esc(p.t))).join(''))+'</div></div>';
+}
 function rgSelect(o,id,fn){
-  const sel=(w,t)=>'<div class="f"><label for="'+id+w+'">'+t+'</label><select id="'+id+w+'" class="inp sm" style="flex:1;min-width:0" onchange="RG.'+w+'=this.value;'+(w==='a'?'if(pi(RG.b)<pi(RG.a))RG.b=RG.a;':'if(pi(RG.b)<pi(RG.a))RG.a=RG.b;')+fn+'">'+[...new Set(BOOK.map(p=>p.b))].map(b=>'<optgroup label="'+esc(b.n)+'">'+BOOK.filter(p=>p.b===b).map(p=>'<option value="'+p.k+'"'+(p.k===o[w]?' selected':'')+'>'+esc(bShort(b))+' p.'+p.no+'　'+esc(p.t)+'</option>').join('')+'</optgroup>').join('')+'</select></div>';
+  const sel=(w,t)=>pgSel(id+w,o[w],w==='b',t,v=>'RG.'+w+'='+v+';'+(w==='a'?'if(pi(RG.b)<pi(RG.a))RG.b=RG.a;':'if(pi(RG.b)<pi(RG.a))RG.a=RG.b;')+fn);
   const vs=[1,2,3].filter(v=>v===1||BOOK.some(p=>p.cs.some(c=>vOf(c)===v)));
   const tab=(k,L,t)=>'<div class="f"><label>'+t+'</label><div class="tabs" style="flex:1;margin:0">'+L.map(([v,n])=>'<button class="'+(o[k]===v?'on':'')+'" aria-pressed="'+(o[k]===v)+'" onclick="RG.'+k+'='+(typeof v==='string'?'\''+v+'\'':v)+';'+fn+'">'+n+'</button>').join('')+'</div></div>';
   return sel('a','ここから')+sel('b','ここまで')+tab('m',[['f','流れで'],['r','ランダム']],'出し方')+'<div class="mute" style="margin:-2px 0 10px">'+(o.m==='f'?'テキストの説明の順に、1つずつ確かめながら進みます':'範囲の全部のページから、ばらばらに出ます')+'</div>'+(o.m==='f'?(STEP.some(s=>s.u)?tab('v',[[1,'Lv.1 基本'],[2,'Lv.2 まで'],[3,'全部']],'レベル'):''):(vs.length>1?tab('v',vs.map(v=>[v,v===1?'基本だけ':VN[v]+'まで']),'レベル'):'')+tab('n',[[5,'5問'],[10,'10問'],[20,'20問'],[0,'全部']],'問題数'));
@@ -974,7 +995,7 @@ async function vRange(){
   const url=location.origin+location.pathname+'?s='+SUBJ+'&r='+RG.a+'-'+RG.b+'&m='+RG.m+'&v='+RG.v+(RG.m==='f'?'':'&n='+RG.n), ss=await students(), F=RG.m==='f', SP=F?rgSteps(RG):[]; let rs=[];
   if(F){ const all=[...new Set(SP.flatMap(s=>s.lvs.flat()))]; for(let i=0;i<ss.length;i+=40) for(let j=0;j<all.length;j+=60) rs=rs.concat(await sbGetAll('rika_memory','subj=eq.'+SUBJ+'&code=in.('+all.slice(j,j+60).join(',')+')&student_id=in.('+ss.slice(i,i+40).map(s=>s.id).join(',')+')&select=student_id,code,lv&order=student_id.asc,code.asc')); }
   else for(let i=0;i<ss.length;i+=80) rs=rs.concat(await sbGetAll('rika_runs','subj=eq.'+SUBJ+'&unit=eq.'+encodeURIComponent(rUnit(RG))+'&student_id=in.('+ss.slice(i,i+80).map(s=>s.id).join(',')+')&select=id,student_id,score,total,made_at&order=made_at.asc,id.asc'));
-  return '<div class="card hl">'+rgSelect(RG,'sg-','staffTab(\'range\')')+'<div class="big" style="font-size:17px">'+esc(pName(ps[0],ps.at(-1)))+'</div><div class="mute">この範囲の問題は '+cs.length+'問。'+(RG.m==='f'?'テキストの順に、全員に同じ問題が出ます。':'生徒ごとに、範囲の全部のページからまんべんなく選びます。')+'</div><div class="f" style="margin:10px 0 0"><input class="inp sm" style="flex:1;min-width:0" readonly aria-label="生徒に送るリンク" value="'+esc(url)+'"><button class="btn sm" onclick="copyLink(this)">リンクをコピー</button></div><div class="mute">このリンクを送ると、生徒はこの範囲のテストをすぐ始められます。</div></div>'+groupSel()+
+  return '<div class="card hl">'+rgSelect(RG,'sg-','staffTab(\'range\')')+'<div class="big" style="font-size:17px">'+esc(pName(ps[0],ps.at(-1)))+'</div><div class="mute">この範囲の問題は '+cs.length+'問。'+(RG.m==='f'?'テキストの順に、全員に同じ問題が出ます。':'生徒ごとに、範囲の全部のページからまんべんなく選びます。')+'</div><div class="f" style="margin:10px 0 0"><input class="inp sm" style="flex:1;min-width:0" readonly aria-label="生徒に送るリンク" value="'+esc(url)+'"><button class="btn sm" onclick="copyLink(this)">リンクをコピー</button></div><div class="mute">'+(SUBJ==='chem'&&!ps.every(p=>chemSt(p.b.id))?'この範囲は、まだ生徒に出ていません（今はスタッフだけ）。リンクを送っても、生徒は開けません。':'このリンクを送ると、生徒はこの範囲のテストをすぐ始められます。')+'</div></div>'+groupSel()+
     (F&&ss.length?'<div class="tbl-wrap"><table><tr><th class="n">生徒</th>'+SP.map(s=>'<th class="v">'+esc(s.t)+'</th>').join('')+'</tr>'+ss.map(s=>{ const M={}; rs.forEach(r=>{ if(r.student_id===s.id) M[r.code]=r.lv; }); return '<tr><td class="n"><button onclick="openStu(\''+s.id+'\')">'+esc(s.name)+'</button></td>'+SP.map(p=>{ let l=0; while(l<p.lvs.length&&p.lvs[l].every(c=>M[c]>0)) l++; const cs=p.lvs[l]||[], k=cs.filter(c=>M[c]>0).length; return p.lvs.flat().some(c=>M[c]!=null)?'<td class="g'+(cs.length?l:3)+'">'+(p.u?(l?'<b>Lv.'+l+'</b>':'')+(cs.length?'<span class="mute"> '+k+'/'+cs.length+'</span>':''):(k||p.lvs[0].length)+'/'+p.lvs[0].length)+'</td>':'<td class="no">—</td>'; }).join('')+'</tr>'; }).join('')+'</table></div><div class="mute" style="margin:8px 2px">'+(SP.some(s=>s.u)?'「Lv.」はクリアしたレベル、数字は「次のレベルでできた問題 / そのレベルの問題」。':'数字は「できた問題 / 全部の問題」。')+'間違えたままの問題と「わからなかった」問題は、できた数に入りません。「—」はまだ解いていない段階です。</div>'
      :ss.length?'<div class="tbl-wrap"><table><tr><th class="n">生徒</th><th>はじめの点</th><th>一番よい点</th><th>回数</th><th>最後の日</th></tr>'+ss.map(s=>{ const L=rs.filter(r=>r.student_id===s.id), b=L.slice().sort((x,y)=>y.score/y.total-x.score/x.total||y.total-x.total)[0], sc=r=>r.score+' / '+r.total; return '<tr><td class="n"><button onclick="openStu(\''+s.id+'\')">'+esc(s.name)+'</button></td>'+(L.length?'<td>'+sc(L[0])+'</td><td class="'+(b.score===b.total?'g3':b.score/b.total>=.8?'g2':'g1')+'">'+sc(b)+'</td><td>'+L.length+'回</td><td>'+md(jst(L.at(-1).made_at))+'</td>':'<td class="no">—</td><td class="no">—</td><td class="no">—</td><td class="no">まだ</td>')+'</tr>'; }).join('')+'</table></div>':'<div class="card mute">この授業を受けている生徒はいません。</div>')+
     '<details class="card" style="margin-top:12px"><summary>この範囲の問題と答え（'+cs.length+'問）</summary><div>'+cs.map(c=>'<div class="li"><div class="q">'+tx(Q[c].s)+(Q[c].v?' <span class="lvt v'+Q[c].v+'">'+VN[Q[c].v]+'</span>':'')+'</div>'+qBody(Q[c])+'</div>').join('')+'</div></details>';
