@@ -4,7 +4,7 @@
   'use strict';
   var SB = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
   var realFetch = window.fetch.bind(window);
-  var DB_KEY = 'fit_demo_db_v9';
+  var DB_KEY = 'fit_demo_db_v10';
   var FB = '6b1d0c3e-0000-4000-8000-000000000b20';
   var G1 = '6b1d0c3e-0000-4000-8000-000000000c01', G2 = '6b1d0c3e-0000-4000-8000-000000000c02';
   var SET_K = '6b1d0c3e-4a2f-4e8b-9c51-202612190a01', SET_B = '6b1d0c3e-4a2f-4e8b-9c51-202612190a02', SET_E = '6b1d0c3e-4a2f-4e8b-9c51-202612240a03';
@@ -23,6 +23,8 @@
   var role = null;
   var m = /fitdemo:(student|parent|staff)/.exec(window.name || '');
   if (m) role = m[1];
+  var uq = /[?&]role=(student|parent|staff)\b/.exec(location.search);   // kosotsu.html?role=student#mine で、その役の画面をじかに開ける
+  if (uq) role = uq[1];
   if (!role) role = store('fit_demo_role');
   if (!ROLES[role]) role = 'student';
   window.name = 'fitdemo:' + role;
@@ -61,6 +63,125 @@
   if (!db) db = seed();
   function save() { try { var c = {}; for (var k in db) if (k !== 'eitango_words' && k !== 'asa_items') c[k] = db[k]; sstore(DB_KEY, JSON.stringify(c)); } catch (e) {} }
   window.fitDemoReset = function () { try { sessionStorage.removeItem(DB_KEY); } catch (e) {} };
+
+  // ---- 模試の見本：1年分を計算で作る（合計・設問の点の合計・判定が、たがいに合うように）
+  function seedMoshi(d) {
+    var ms = 7; function mr() { ms = (ms * 48271) % 2147483647; return ms / 2147483647; }
+    function mi(a, b) { return a + Math.floor(mr() * (b - a + 1)); }
+    var EX = [['e1', '第1回 全統共テ模試', '河合', '共テ', '2026-05-10'], ['e2', '第1回 全統記述模試', '河合', '記述', '2026-05-24'], ['e0', '第2回 全統共テ模試', '河合', '共テ', '2026-08-20'], ['e4', '第2回 全統記述模試', '河合', '記述', '2026-09-06'], ['e5', '第3回 全統共テ模試', '河合', '共テ', '2026-10-15'], ['e6', '第3回 ベネッセ・駿台 共テ模試', '進研', '共テ', '2026-11-08'], ['e7', '全統プレ共通テスト', '河合', '共テ', '2026-11-22']];
+    d.moshi_exams = EX.map(function (e) { return { id: e[0], school_year: 2026, name: e[1], company: e[2], kind: e[3], exam_date: e[4], pages_per_student: e[2] === '進研' ? 2 : 0, created_at: e[4] }; });
+    d.moshi_results = []; d.moshi_scores = []; d.moshi_prefs = [];
+    // 科目：名前・系・満点・全国平均・標準偏差・設問（内容と配点）
+    var Q = {
+      'リーディング': [['短い文書の読み取り', 6], ['概要・要点の把握', 12], ['短い文章の概要把握', 9], ['文章の論理展開の把握', 12], ['複数の素材からの情報整理', 16], ['物語文の概要把握', 12], ['説明文の概要・論旨', 16], ['論点整理・アウトライン', 17]],
+      'リスニング': [['短い発話の理解', 25], ['短い対話とイラスト', 16], ['短い対話の要点', 18], ['説明を聞いて図表を完成', 12], ['講義の内容とメモ', 15], ['会話の意見の把握', 14]],
+      '数学ⅠA': [['図形と計量・2次関数', 30], ['データの分析', 30], ['図形の性質', 20], ['場合の数と確率', 20]],
+      '数学ⅡBC': [['三角関数', 15], ['指数関数・対数関数', 15], ['微分法・積分法', 22], ['数列', 16], ['ベクトル', 16], ['平面上の曲線と複素数平面', 16]],
+      '国語': [['現代文（評論）', 45], ['現代文（小説）', 45], ['実用的な文章', 20], ['古文', 45], ['漢文', 45]],
+      '物理': [['小問集合', 25], ['力学', 25], ['電磁気', 25], ['波・原子', 25]],
+      '化学': [['物質の状態と平衡', 20], ['物質の変化と平衡', 20], ['無機物質', 20], ['有機化合物・高分子', 20], ['総合問題', 20]],
+      '地理': [['自然環境と防災', 17], ['資源と産業', 17], ['都市・人口', 17], ['生活文化', 17], ['地誌', 16], ['地域調査', 16]],
+      '情報Ⅰ': [['情報社会と情報デザイン', 20], ['コンピュータのしくみ', 30], ['プログラミング', 25], ['データの活用', 25]],
+      '英語': [['長文読解①', 60], ['長文読解②', 60], ['文法・語法', 30], ['英作文', 50]],
+      '数学': [['小問集合', 50], ['微分法・積分法', 50], ['ベクトル・複素数平面', 50], ['確率・数列', 50]]
+    };
+    var KT = [['リーディング', 'eng', 100, 56, 19], ['リスニング', 'eng', 100, 57, 17], ['数学ⅠA', 'math', 100, 54, 19], ['数学ⅡBC', 'math', 100, 50, 21], ['国語', 'jpn', 200, 109, 27], ['物理', 'sci', 100, 48, 21], ['化学', 'sci', 100, 45, 20], ['地理', 'soc', 100, 52, 15], ['情報Ⅰ', 'info', 100, 55, 17]];
+    var KJ = [['英語', 'eng', 200, 84, 34], ['数学', 'math', 200, 72, 36], ['物理', 'sci', 100, 38, 18], ['化学', 'sci', 100, 40, 17]];
+    // 生徒：はじめの力・1年の伸び・得意不得意・志望校（大学・学部・学科・日程・共テの満点・教科ごとの配点［英 数 国 理 社 情］・ボーダー得点率・二次の満点・二次のボーダー偏差値）
+    var U = {
+      A: ['見本大学', '工学部', '機械工学科', '前', [200, 200, 200, 200, 100, 100], 0.62, 700, 52.5], A2: ['見本大学', '工学部', '機械工学科', '後', [200, 200, 100, 200, 0, 50], 0.68, 400, 55],
+      B: ['見本県立大学', '理学部', '数理科学科', '前', [100, 150, 100, 100, 0, 50], 0.57, 300, 50], C: ['架空工業大学', '情報工学部', null, '前', [200, 200, 100, 200, 0, 50], 0.6, 600, 52.5],
+      D: ['架空医科大学', '医学部', '医学科', '前', [200, 200, 200, 200, 100, 50], 0.78, 800, 62.5], E: ['見本教育大学', '教育学部', '理数コース', '前', [200, 200, 200, 100, 100, 50], 0.52, 400, 47.5], F: ['架空薬科大学', '薬学部', null, '前', [200, 200, 100, 200, 0, 50], 0.67, 600, 57.5]
+    };
+    var ST = {
+      u1: { kana: 'ミホン タロウ', b: 48.5, g: 6.5, o: [3, 0, -1, -1, 3, -2, -3, 5, 0], p: ['A', 'B', 'C', 'A2'] }, u2: { kana: 'ミホン ハナコ', b: 55, g: 5, o: [2, 1, 0, -1, 3, -1, 0, 1, 1], p: ['F', 'A', 'B'] },
+      u3: { kana: 'ミホン ジロウ', b: 47, g: 0.5, o: [-2, -1, 1, 1, -3, 3, 1, 2, 0], p: ['C', 'E', 'B'] }, u4: { kana: 'ミホン サクラ', b: 62, g: 3, o: [2, 3, 1, 0, 0, -1, 1, -2, 2], p: ['D', 'F', 'A'] },
+      u5: { kana: 'ミホン ケン', b: 42, g: 8, o: [-1, -3, 2, 1, -2, 2, 0, 1, 3], p: ['E', 'B', 'C'] }, u6: { kana: 'ミホン アオイ', b: 52, g: 2, o: [4, 5, -4, -4, 4, -2, -1, 3, 0], p: ['A', 'E', 'B', 'A2'] }
+    };
+    var LV = function (v) { return v >= 62 ? 'S' : v >= 56 ? 'A' : v >= 50 ? 'B' : v >= 44 ? 'C' : 'D'; };
+    var r1 = function (x) { return Math.round(x * 10) / 10; };
+    var clamp = function (x, a, b) { return Math.max(a, Math.min(b, x)); };
+    // 順位（正規分布のおよその割合）
+    var rankOf = function (dev, n) { var z = (dev - 50) / 10; return clamp(Math.round(n / (1 + Math.exp(1.7 * z))), 1, n); };
+    var CUT = [0.05, 0.02, -0.02, -0.06];   // ボーダーとの差（得点率）→ A B C D
+    var judge = function (diff, cut) { for (var i = 0; i < 4; i++) if (diff >= cut[i]) return 'ABCD'[i]; return 'E'; };
+    // 点を設問に分ける（合計がぴったり合う）
+    function split(score, max, qs) {
+      var r = score / max, got = qs.map(function (q) { return clamp(Math.round(q[1] * clamp(r + (mr() - 0.5) * 0.5, 0, 1)), 0, q[1]); });
+      var diff = score - got.reduce(function (a, b) { return a + b; }, 0);
+      for (var k = 0; diff !== 0 && k < 3000; k++) { var i = k % qs.length, s = diff > 0 ? 1 : -1; if (got[i] + s >= 0 && got[i] + s <= qs[i][1]) { got[i] += s; diff -= s; } }
+      return got;
+    }
+    Object.keys(ST).forEach(function (sid) {
+      var st = ST[sid], hist = [], lastQ = {}, niDev = 50;
+      EX.forEach(function (e, ei) {
+        if (sid === 'u5' && e[0] === 'e1') return;   // 途中から入った生徒（はじめの1回は受けていない）
+        var kt = e[3] === '共テ', sk = e[2] === '進研', SB2 = kt ? KT : KJ, n = kt ? 214360 - ei * 6210 : 98240 - ei * 3105, rows = [];
+        SB2.forEach(function (s, i) {
+          var off = kt ? st.o[i] : [st.o[0], (st.o[2] + st.o[3]) / 2, st.o[5], st.o[6]][i];
+          var dev = clamp(st.b + st.g * ei / 6 + off + (mr() - 0.5) * 4, 30, 78), sc = clamp(Math.round(s[3] + (dev - 50) / 10 * s[4]), 0, s[2]); dev = r1(50 + (sc - s[3]) / s[4] * 10);
+          rows.push({ name: s[0], grp: s[1], score: sc, max: s[2], deviation: dev, level: LV(dev), nat_avg: s[3], nat_rank: rankOf(dev, n), nat_total: n, gen_avg: r1(s[3] - 1.2), sotsu_avg: r1(s[3] + s[2] * 0.045) });
+        });
+        var sum = rows.reduce(function (a, b) { return a + b.score; }, 0), mx = rows.reduce(function (a, b) { return a + b.max; }, 0), av = SB2.reduce(function (a, b) { return a + b[3]; }, 0), td = r1(50 + (sum - av) / (kt ? 145 : 88) * 10);
+        var tot = { name: kt ? (sk ? '6－8理系' : '総合（6教科8科目 理系）') : '英数理総合', grp: 'tot', score: sum, max: mx, deviation: td, level: LV(td), nat_avg: av, nat_rank: rankOf(td, Math.round(n * 0.4)), nat_total: Math.round(n * 0.4), gen_avg: r1(av - 9), sotsu_avg: r1(av + 41) };
+        if (!kt) niDev = r1((rows[0].deviation + rows[1].deviation * 2 + rows[2].deviation + rows[3].deviation) / 5);
+        var by = {}; rows.forEach(function (x) { by[x.name] = x; });
+        var rate = kt ? [(by['リーディング'].score + by['リスニング'].score) / 200, (by['数学ⅠA'].score + by['数学ⅡBC'].score) / 200, by['国語'].score / 200, (by['物理'].score + by['化学'].score) / 200, by['地理'].score / 100, by['情報Ⅰ'].score / 100] : null;
+        var prefs = st.p.map(function (k, pi) {
+          var u = U[k], w = u[4], kmax = w.reduce(function (a, b) { return a + b; }, 0), sc = u[3] + (sk ? '期' : '');
+          var o = { rank: pi + 1, univ: sk ? u[0].replace('大学', '大') : u[0], faculty: sk ? u[1].replace('学部', '') : u[1], dept: u[2], schedule: sc, capacity: [60, 25, 80, 12, 45][pi % 5] };
+          var all = mi(180, 420), fst = Math.round(all * 0.4), ndiff = niDev - u[7], nj = judge(ndiff, [5, 2.5, -1, -4]);
+          if (kt) {
+            var bd = Math.round(kmax * u[5]), subs = ['英語', '数学', '国語', '理科', sk ? '歴公' : '地歴公民', '情報'].map(function (nm, i) { return w[i] ? { sec: '共テ', name: nm, avg_dev: r1(50 + (u[5] - 0.53) * 60 + (mr() - 0.5) * 3), score: Math.round(w[i] * rate[i]), max: w[i], judgment: judge(rate[i] - u[5], CUT) } : null; }).filter(Boolean);
+            var my = subs.reduce(function (a, b) { return a + b.score; }, 0), df = my / kmax - u[5], kj = judge(df, CUT), kd = r1(50 + (my / kmax - 0.53) / 0.145 * 10);
+            var th = CUT.map(function (c) { return Math.ceil(kmax * (u[5] + c)); }), pos = clamp(0.5 - df * 4, 0.02, 0.98), idx = 'ABCDE'.indexOf(kj), nidx = 'ABCDE'.indexOf(nj);
+            o.my_score = my; o.my_max = kmax; o.subjects = subs;
+            if (sk) {
+              var tj = 'ABCDE'[Math.round((idx + nidx) / 2)], dk = [u[7] + 5, u[7] + 2, u[7] - 2, u[7] - 6].map(Math.round), nneed = nidx > 0 ? Math.max(1, Math.round(([5, 2.5, -1, -4][nidx - 1] - ndiff) / 100 * u[6] * 1.6)) : 0;
+              o.judgment = tj; o.border = null; o.rank_first = '学科内 ' + Math.max(1, Math.round(fst * pos)) + '位/' + fst; o.rank_all = '学部内 ' + Math.max(1, Math.round(all * pos)) + '位/' + all;
+              o.kyo = { judgment: kj, score: my, max: kmax, dev: kd, note: idx > 0 ? kmax + '点中あと' + (th[idx - 1] - my) + '点で' + 'ABCD'[idx - 1] : null };
+              o.ni = { judgment: nj, max: u[6], dev: niDev, note: nidx > 0 ? u[6] + '点中あと' + nneed + '点で' + 'ABCD'[nidx - 1] : null };
+              var avgd = r1((kd + niDev) / 2); o.total = { judgment: tj, dev: avgd }; o.criteria = { A: dk[0], B: dk[1], C: dk[2], D: dk[3] };
+              [['数学', 0.5, 1], ['理科', 0.5, 2]].forEach(function (z) { var rr = z[2] === 1 ? rate[1] : rate[3]; o.subjects.push({ sec: '二次', name: z[0], score: Math.round(u[6] * z[1] * clamp(rr - 0.12, 0, 1)), max: u[6] * z[1], judgment: nj }); });
+            } else {
+              o.judgment = kj; o.border = bd; o.rank_first = '第1志望者 ' + Math.max(1, Math.round(fst * pos)) + '/' + fst; o.rank_all = '総志望者 ' + Math.max(1, Math.round(all * pos)) + '/' + all;
+              o.avg_first = String(Math.round(bd * 0.97)); o.avg_all = String(Math.round(bd * 0.95)); o.kyo = { judgment: kj, score: my, max: kmax }; o.ni = { judgment: nj, dev: niDev, border_rank: u[7] };
+              o.total = { judgment: 'ABCDE'[Math.round((idx + nidx) / 2)] }; o.criteria = { A: th[0], B: th[1], C: th[2], D: th[3] };
+              o.dist = [1, 3, 7, 13, 21, 28, 31, 27, 19, 12, 6, 2].map(function (v) { return Math.max(0, v + mi(-2, 2)); });
+            }
+          } else {
+            o.judgment = nj; o.my_score = null; o.my_max = null; o.border = null; o.rank_first = '第1志望者 ' + Math.max(1, Math.round(fst * clamp(0.5 - ndiff / 18, 0.02, 0.98))) + '/' + fst; o.rank_all = '総志望者 ' + Math.max(1, Math.round(all * clamp(0.5 - ndiff / 18, 0.02, 0.98))) + '/' + all;
+            o.ni = { judgment: nj, dev: niDev, border_rank: u[7] }; o.criteria = { A: u[7] + 5, B: u[7] + 2.5, C: u[7] - 1, D: u[7] - 4 }; o.subjects = rows.map(function (x) { return { sec: '二次', name: x.name, score: x.score, max: x.max, judgment: judge(x.deviation - u[7], [5, 2.5, -1, -4]) }; });
+          }
+          return o;
+        });
+        // 設問別（点の合計は科目の点と同じ）
+        var qs = rows.map(function (x) {
+          var def = Q[x.name], qd = def, sc = split(x.score, x.max, qd), a = x.nat_avg / x.max, worst = -1, wv = 9;
+          var rr = qd.map(function (q, i) {
+            var na = r1(q[1] * clamp(a + (mr() - 0.5) * 0.16, 0.1, 0.95)), diff = r1(sc[i] - na), z = diff / q[1]; if (z < wv) { wv = z; worst = i; }
+            var pk = x.name + i, past = (lastQ[pk] || []).slice(-2); (lastQ[pk] = lastQ[pk] || []).push(moMd(e[4]) + ' ' + sc[i] + '/' + q[1]);
+            return { no: String(i + 1), title: q[0], score: sc[i], max: q[1], nat_avg: na, level_avg: r1(clamp(q[1] * (x.score / x.max) + (mr() - 0.5) * 2, 0, q[1])), diff: diff, rate_diff: (z > 0 ? '+' : '') + Math.round(z * 100) + '%', mark: z >= 0.1 ? '○' : z <= -0.1 ? '▼' : '', past: past };
+          });
+          return { subject: x.name, level: x.level, rows: rr, advice: '「' + qd[worst][0] + '」がいちばん点を取りやすい所です。間違えた問題を解き直してから、次の範囲へ進みましょう。（見本の文）' };
+        });
+        var marks = kt ? rows.map(function (x) { var m = { 'リーディング': 44, 'リスニング': 37, '国語': 38, '地理': 30, '化学': 28, '物理': 22 }[x.name] || 26, ok = Math.round(m * x.score / x.max), a = [], i, j, t; for (i = 0; i < m; i++) a.push(i < ok ? '○' : i === m - 1 && x.score / x.max < 0.6 ? 'N' : '×'); for (i = m - 1; i > 0; i--) { j = Math.floor(mr() * (i + 1)); t = a[i]; a[i] = a[j]; a[j] = t; } return { subject: x.name, result: a.join('') }; }) : [];
+        var main = { head: { exam_name: e[1], company: e[2], kind: e[3], exam_date: e[4], kana: st.kana, course_note: kt ? '地歴公民：地理／理科：物理・化学' : '理科：物理・化学' }, subjects: rows.concat([tot]), prefs: prefs,
+          kansan: kt && !sk ? [{ name: '6教科8科目 理系（1000点）', score: sum, max: 1000 }, { name: '英数国（600点）', score: rows.slice(0, 5).reduce(function (a, b) { return a + b.score; }, 0), max: 600 }] : [],
+          shidai: !kt ? [{ name: '英数理', deviation: td }, { name: '英数', deviation: r1((rows[0].deviation + rows[1].deviation) / 2) }] : [],
+          trend: hist.filter(function (h) { return h.kind === e[3]; }).reduce(function (a, h) { return a.concat(h.rows.map(function (x) { return { exam: h.name, subject: x.grp === 'tot' ? '総合' : x.name, score: x.score, deviation: x.deviation }; })); }, []) };
+        if (sk) { var u0 = U[st.p[0]], base = Math.round(1000 * u0[5]) + 24, prev = hist.filter(function (h) { return h.kind === '共テ'; }).slice(-2); main.pass_avg = [{ course: '6－8理系', unit: '点', rows: prev.concat([{ rows: rows.concat([tot]), date: e[4] }]).map(function (h, i, l) { return { exam: '3年' + (+h.date.slice(5, 7)) + '月', avg: base - (l.length - 1 - i) * 14, mine: h.rows[h.rows.length - 1].score }; }) }, { course: '数英理系', unit: '偏差値', rows: hist.filter(function (h) { return h.kind === '記述'; }).map(function (h) { return { exam: '3年' + (+h.date.slice(5, 7)) + '月', avg: u0[7] + 2.4, mine: h.rows[h.rows.length - 1].deviation }; }) }]; }
+        var det = { questions: qs, marks: marks, markcheck: sk ? { 'マークミス': 'なし', '無解答': (sid === 'u5' ? '数学ⅡBC に2か所' : '数学ⅡBC に1か所'), '見直しの目安': '数学は大問ごとに時間を決める' } : {} };
+        hist.push({ name: e[1], kind: e[3], date: e[4], rows: rows.concat([tot]) });
+        var rid = 'r' + sid + e[0], chk = sid === 'u6' && e[0] === 'e7';   // 1人だけ「確認待ち」（スタッフの確認の画面の見本）
+        d.moshi_results.push({ id: rid, exam_id: e[0], student_id: sid, status: chk ? 'check' : 'saved', data: { main: main, detail: det }, unclear: chk ? ['物理の偏差値'] : [], kana_name: st.kana, total_score: sum, total_max: mx, total_dev: td, created_at: e[4] });
+        if (chk) return;
+        rows.concat([tot]).forEach(function (x, i) { d.moshi_scores.push({ id: uid(), result_id: rid, exam_id: e[0], student_id: sid, subject: x.grp === 'tot' ? '総合' : x.name, grp: x.grp, score: x.score, max: x.max, deviation: x.deviation, sort_order: i }); });
+        prefs.forEach(function (p) { d.moshi_prefs.push({ id: uid(), result_id: rid, exam_id: e[0], student_id: sid, rank: p.rank, label: [p.univ, p.faculty, p.dept].filter(Boolean).join(' ') + '（' + p.schedule + '）', univ: p.univ, faculty: p.faculty, dept: p.dept, schedule: p.schedule, judgment: p.judgment, my_score: p.my_score, my_max: p.my_max, border: p.border }); });
+      });
+    });
+    function moMd(s) { return (+s.slice(5, 7)) + '/' + (+s.slice(8, 10)); }
+  }
 
   function seed() {
     var d = { _day: today };
@@ -137,24 +258,8 @@
     d.kosotsu_family_profile = [{ student_id: 'u2', phone_model: 'iPhone 13', phone_color: '白', phone_case: '黒い手帳型', phone_photo: null, parent_tel: '090-0000-0000', tel_note: '平日の昼は母', contact_from: 'either', filled_by: 'parent', updated_at: add(today, -3) + 'T10:00:00Z', updated_by: '保護者' }];
 
     // 模試・自己採点
-    // ko31: 河合2回・進研1回（大学も数字も架空）。志望校の欄は成績表と同じ形で results.data.main.prefs に
-    d.moshi_exams = [{ id: 'e0', school_year: 2026, name: '第2回 全統共テ模試', company: '河合', kind: '共テ', exam_date: '2026-08-20', created_at: '2026-08-01' }, { id: 'e5', school_year: 2026, name: '第3回 全統共テ模試', company: '河合', kind: '共テ', exam_date: '2026-10-15', created_at: '2026-10-01' }, { id: 'e6', school_year: 2026, name: '第3回 ベネッセ・駿台 共テ模試', company: '進研', kind: '共テ', exam_date: '2026-11-08', created_at: '2026-11-01' }];
-    d.moshi_results = []; d.moshi_scores = []; d.moshi_prefs = [];
-    var kw = function (rank, u, f, sc, j, my, mx, bd) { return { rank: rank, univ: u, faculty: f, dept: null, schedule: sc, judgment: j, my_score: my, my_max: mx, border: bd, rank_first: '第1志望者 ' + ri(8, 40) + '/88', rank_all: '総志望者 ' + ri(50, 120) + '/214', kyo: { score: my, max: mx, judgment: j }, criteria: { A: bd + 30, B: bd + 15, C: bd - 10, D: bd - 30 }, subjects: [{ sec: '共テ', name: '英語', score: Math.round(my * 0.11), max: mx / 10 }, { sec: '共テ', name: '数学', score: Math.round(my * 0.19), max: mx / 5 }, { sec: '共テ', name: '理科', score: Math.round(my * 0.18), max: mx / 5 }] }; };
-    var sk = function (rank, u, f, sc, j, ky, ni, dev) { return { rank: rank, univ: u, faculty: f, dept: null, schedule: sc, judgment: j, my_score: ky[1], my_max: ky[2], border: null, rank_first: '学科内 ' + ri(8, 40) + '位/96', rank_all: '学部内 ' + ri(50, 120) + '位/240', kyo: { score: ky[1], max: ky[2], judgment: ky[0], dev: ky[3], note: ky[4] }, ni: { score: ni[1], max: ni[2], judgment: ni[0], dev: ni[3], note: ni[4] }, total: { judgment: j, dev: dev }, criteria: { A: 62, B: 57, C: 53, D: 47 }, subjects: [{ sec: '共テ', name: '国語', score: 132, max: 200, judgment: 'C' }, { sec: '共テ', name: '数学', score: 128, max: 200, judgment: 'C' }, { sec: '共テ', name: '英語', score: 141, max: 200, judgment: 'B' }, { sec: '共テ', name: '理科', score: 98, max: 200, judgment: 'E' }, { sec: '共テ', name: '歴公', score: 74, max: 100, judgment: 'A' }, { sec: '共テ', name: '情報', score: 63, max: 100, judgment: 'C' }, { sec: '二次', name: '数学', score: 150, max: 400, judgment: 'D' }, { sec: '二次', name: '理科', score: 410, max: 800, judgment: 'C' }] }; };
-    var M = { u1: [
-      ['e0', [60, 55, 50, 48, 120, 40, 38, 60, 55], [52.1, 50.3, 48.0, 47.1, 55.0, 47.2, 46.0, 53.0, 50.1], [526, 51.0], [kw(1, '見本大学', '工学部', '前', 'D', 540, 1000, 610), kw(2, '見本県立大学', '理学部', '前', 'D', 270, 500, 300), kw(3, '架空工業大学', '情報工学部', '後', 'E', 380, 750, 470)]],
-      ['e5', [72, 64, 61, 55, 128, 52, 47, 66, 60], [56.4, 53.8, 52.5, 51.2, 57.1, 51.0, 49.9, 55.2, 53.4], [605, 55.0], [kw(1, '見本大学', '工学部', '前', 'C', 604, 1000, 615), kw(2, '見本県立大学', '理学部', '前', 'B', 318, 500, 305), kw(3, '架空工業大学', '情報工学部', '前', 'D', 431, 750, 462)]],
-      ['e6', [74, 67, 66, 62, 132, 51, 47, 74, 63], [57.8, 54.2, 54.0, 55.1, 56.2, 49.4, 48.2, 60.3, 54.0], [636, 55.6], [sk(1, '見本大', '工', '前期', 'C', ['C', 636, 1000, 55.1, '1000点中あと42点でB'], ['D', 560, 1200, 51.8, '1200点中あと68点でC'], 53.6), sk(2, '見本県立大', '理', '前期', 'B', ['B', 331, 500, 57.4, '500点中あと21点でA'], ['B', 170, 300, 56.0, '300点中あと12点でA'], 56.9)]]],
-      u2: [['e5', [81, 74, 70, 66, 145, 63, 60, 72, 74], [61.0, 58.1, 57.0, 56.2, 60.0, 57.5, 56.8, 58.0, 59.1], [705, 60.4], [kw(1, '見本県立大学', '工学部', '前', 'A', 372, 500, 330)]]],
-      u3: [['e0', [52, 50, 45, 41, 101, 44, 40, 55, 50], [47.0, 47.2, 45.9, 44.8, 47.7, 49.0, 47.0, 51.0, 48.2], [478, 46.8], [kw(1, '架空工業大学', '工学部', '前', 'C', 370, 750, 372)]], ['e5', [50, 48, 41, 39, 98, 42, 39, 52, 47], [45.0, 46.0, 43.8, 43.0, 46.6, 47.0, 45.8, 49.0, 46.1], [456, 44.9], [kw(1, '架空工業大学', '工学部', '前', 'D', 352, 750, 380)]]] };
-    Object.keys(M).forEach(function (sid) { M[sid].forEach(function (x) {
-      var rid = 'r' + sid + x[0], ps = x[4], pass = x[0] === 'e6' ? [{ course: '6－8理系', unit: '点', rows: [{ exam: '3年6月', avg: 640, mine: 541 }, { exam: '3年9月', avg: 652, mine: 588 }, { exam: '3年11月', avg: 671, mine: 636 }] }, { course: '数英理系', unit: '偏差値', rows: [{ exam: '3年7月', avg: 57.2, mine: 50.1 }, { exam: '3年10月', avg: 56.8, mine: 52.6 }] }] : null;
-      d.moshi_results.push({ id: rid, exam_id: x[0], student_id: sid, status: 'saved', data: { main: { subjects: [], prefs: ps, pass_avg: pass } }, unclear: [], created_at: '2026-10-20' });
-      [['リーディング', 'eng', 100], ['リスニング', 'eng', 100], ['数学ⅠA', 'math', 100], ['数学ⅡBC', 'math', 100], ['国語', 'jpn', 200], ['物理', 'sci', 100], ['化学', 'sci', 100], ['地理', 'soc', 100], ['情報Ⅰ', 'info', 100]].forEach(function (s, i) { d.moshi_scores.push({ id: uid(), result_id: rid, exam_id: x[0], student_id: sid, subject: s[0], grp: s[1], score: x[1][i], max: s[2], deviation: x[2][i], sort_order: i }); });
-      d.moshi_scores.push({ id: uid(), result_id: rid, exam_id: x[0], student_id: sid, subject: '総合', grp: 'tot', score: x[3][0], max: 1000, deviation: x[3][1], sort_order: 9 });
-      ps.forEach(function (p) { d.moshi_prefs.push({ id: uid(), result_id: rid, exam_id: x[0], student_id: sid, rank: p.rank, label: p.univ + ' ' + p.faculty + '（' + p.schedule + '）', univ: p.univ, faculty: p.faculty, dept: null, schedule: p.schedule, judgment: p.judgment, my_score: p.my_score, my_max: p.my_max, border: p.border }); });
-    }); });
+    // 模試（ko33デモ）：高卒生6人 × 1年分7回。大学も数字も架空。成績表と同じ形（成績・設問別・志望校・マーク・推移）で全部入れる
+    seedMoshi(d);
     d.kosotsu_selfscores = [];
     [['u1', [72, 74, 61, 55, 135, 64, 60, 70, 78]], ['u2', [80, 72, 70, 66, 140, 71, 66, 75, 82]]].forEach(function (x) {
       [['リーディング', 100], ['リスニング', 100], ['数学ⅠA', 100], ['数学ⅡBC', 100], ['国語', 200], ['物理', 100], ['化学', 100], ['地理総合，地理探究', 100], ['情報Ⅰ', 100]].forEach(function (s2, k) { d.kosotsu_selfscores.push({ id: uid(), student_id: x[0], exam_year: 2027, subject: s2[0], score: x[1][k], max_score: s2[1], entered_by: 'student', updated_at: today + 'T03:00:00Z' }); });
