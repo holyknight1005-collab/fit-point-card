@@ -33,7 +33,8 @@ body{margin:0;font-family:"Noto Sans JP",-apple-system,"Hiragino Kaku Gothic Pro
 <div id="gate" class="gate" style="display:none"></div>
 
 <script>
-const KOSOTSU_VERSION = '20261225ko32';   // ko32: 📂 成績表を読み込むとき、模試の名前・会社・型・実施日も成績表から自動で（先に模試を作らなくてよい）・模試を直す/消す（SQL なし）
+const KOSOTSU_VERSION = '20261226ko33';   // ko33: 進研の A3 スキャンを左右に分けた大きい画像で AI に渡す（小さい字の読み間違い）・読んだ点の合計が合うかを自動で確かめる・科目名の書き方（SQL なし）
+// (ko32) KOSOTSU_VERSION = '20261225ko32';   // ko32: 📂 成績表を読み込むとき、模試の名前・会社・型・実施日も成績表から自動で（先に模試を作らなくてよい）・模試を直す/消す（SQL なし）
 // (ko31) KOSOTSU_VERSION = '20261225ko31';   // ko31: 🎯 志望校と判定（生徒の成績に「志望校と判定」・スタッフの模試の成績に全員の一覧）。進研の「あと◯点でB」・合格者平均に対応、成績表は3回に分けて読む（関数 ms-read v2・SQL なし）。保護者には出さない
 // (ko30) KOSOTSU_VERSION = '20261225ko30';   // ko30: 📝 プロフィール（生徒が自分で：生年月日・志望校・併願・昨年の受験と合否・昨年の共テ・気をつけること）と保護者の登録（子のスマホの機種・色・写真・日中の電話・欠席連絡はだれからを家ごとに選ぶ・気をつけること）。担任のページに「📝 プロフィール」タブ。紙でもアプリでも（SQL pf1）
 // (ko29) KOSOTSU_VERSION = '20261224ko29';   // ko29: ⚡ 電気分解の手順はホームから外し、🧪 化学の小テストの中（理論）から開く（Junki 12/24）（SQL なし）
@@ -1573,6 +1574,7 @@ function moKana(s) {
 // 科目名をそろえる（英語は リーディング／リスニング・理科社会は科目の名前）
 function moShort(name) {
   let n = String(name || '').replace(/[Ａ-Ｚａ-ｚ０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\s\u3000]/g, '');
+  n = n.replace(/^(理科|地歴公民|地歴・公民|地歴|公民|情報(?=情報))/, '').replace(/^第[12](?=.)/, '') || n;   // 河合の表は教科の列（理科 第1 など）もついて読まれる
   if (/リーディング/.test(n) && !/リスニング/.test(n)) return 'リーディング';
   if (/リスニング/.test(n) && !/リーディング/.test(n)) return 'リスニング';
   if (/数学/.test(n) && /(Ⅱ|II).*B/.test(n)) return '数学ⅡBC';   // 進研「数学②数学ⅡBC」・河合「数学ⅡＢＣ」をそろえる
@@ -1860,17 +1862,18 @@ async function moReadPick(list) {
   try {
     for (const f of files) {
       if (f.type === 'application/pdf') {
-        const buf = await f.arrayBuffer();
+        const buf = await f.arrayBuffer(); let big = false;
         if (auto) {   // A3（長い辺が 1000pt より大きい）のスキャンは2ページで1人分、ほかは1ファイル1人分
           const L0 = await moLoadPdfLib(); const z = (await L0.PDFDocument.load(buf, { ignoreEncryption: true })).getPage(0).getSize(); per = Math.max(z.width, z.height) > 1000 ? 2 : 0;
         }
+        
         if (per) {
-          const L = await moLoadPdfLib(); const src = await L.PDFDocument.load(buf, { ignoreEncryption: true }); const n = src.getPageCount();
+          const L = await moLoadPdfLib(); const src = await L.PDFDocument.load(buf, { ignoreEncryption: true }); const n = src.getPageCount(); const z1 = src.getPage(0).getSize(); big = per <= 3 && Math.max(z1.width, z1.height) > 1000;
           for (let p = 0; p < n; p += per) {
             const doc = await L.PDFDocument.create(); const idx = []; for (let k = p; k < Math.min(n, p + per); k++) idx.push(k);
             (await doc.copyPages(src, idx)).forEach(pg => doc.addPage(pg));
             const bytes = await doc.save(); const b64 = moB64(bytes);
-            Q.push({ label: f.name + ' p.' + (p + 1) + (idx.length > 1 ? '-' + (p + idx.length) : ''), file: f.name, page_from: p + 1, page_to: p + idx.length, per: per, files: [{ media_type: 'application/pdf', data: b64 }], pdf: bytes, state: b64.length > 8000000 ? 'ng' : 'wait', msg: b64.length > 8000000 ? '大きすぎます' : '' });
+            Q.push({ label: f.name + ' p.' + (p + 1) + (idx.length > 1 ? '-' + (p + idx.length) : ''), file: f.name, page_from: p + 1, page_to: p + idx.length, per: per, files: [{ media_type: 'application/pdf', data: b64 }], pdf: bytes, big: big, state: b64.length > 8000000 && !big ? 'ng' : 'wait', msg: b64.length > 8000000 && !big ? '大きすぎます' : '' });
           }
         } else {
           const b64 = moB64(buf);
@@ -1885,6 +1888,38 @@ async function moReadPick(list) {
   } catch (er) { hideLoading(); showToast('ファイルを読めませんでした：' + String(er.message || er).slice(0, 60), 'error'); return; }
   hideLoading();
   moS.queue = Q; moRender(true);
+}
+// ko33: A3 のスキャンは、そのまま渡すと縮められて小さい字（あと◯点で など）が読めない → 1ページを左右2枚の大きい画像にする
+async function moBigImages(bytes) {
+  const pdfjs = await tsuLoadPdfJs(); const doc = await pdfjs.getDocument({ data: bytes.slice(0) }).promise; const out = [];
+  for (let p = 1; p <= doc.numPages; p++) {
+    const pg = await doc.getPage(p); const v0 = pg.getViewport({ scale: 1 }); const wide = v0.width >= v0.height;
+    const vp = pg.getViewport({ scale: 2400 / Math.min(v0.width, v0.height) });
+    const cv = document.createElement('canvas'); cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
+    await pg.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+    for (const a of [0, 0.48]) {   // 真ん中が切れないように少し重ねる（0〜52%・48〜100%）
+      const c = document.createElement('canvas'); const x = wide ? Math.round(cv.width * a) : 0, y = wide ? 0 : Math.round(cv.height * a);
+      c.width = wide ? Math.round(cv.width * 0.52) : cv.width; c.height = wide ? cv.height : Math.round(cv.height * 0.52);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(cv, -x, -y);
+      out.push({ media_type: 'image/jpeg', data: c.toDataURL('image/jpeg', 0.88).split(',')[1] }); c.width = c.height = 0;
+    }
+    cv.width = cv.height = 0;
+  }
+  return out;
+}
+// 読んだ数字どうしが合うか（志望校ごとの教科の点の合計・「あと◯点で」の形）。合わない所は「要確認」に
+function moPrefCheck(prefs, company) {
+  const un = [];
+  (prefs || []).forEach((p, i) => {
+    if (!p || !p.univ) return; if (p.rank == null) p.rank = i + 1;
+    const nm = p.univ + (p.schedule ? '（' + p.schedule + '）' : '');
+    const sub = (p.subjects || []).filter(x => x && !/二次|2次|一般/.test(x.sec || '') && !/合計/.test(x.name || '')).map(x => moNum(x.score)).filter(x => x != null);
+    const my = moNum(p.my_score), sum = sub.reduce((a, b) => a + b, 0);
+    if (my == null) un.push(nm + 'の共テの点'); else if (sub.length >= 3 && Math.abs(sum - my) > 3) un.push(nm + 'の共テの点（教科の合計 ' + moFmt(sum) + ' と合わない）');
+    [['共テ', p.kyo], ['二次', p.ni]].forEach(([l, x]) => { if (x && x.note && !moNeed(x.note)) un.push(nm + 'の' + l + ' あと何点'); });
+    if (company === '進研' && p.kyo && !p.kyo.note && !/^A/.test(p.kyo.judgment || '')) un.push(nm + 'の共テ あと何点');
+  });
+  return un;
 }
 async function moCallRead(part, q, e) {
   const r = await fetch(MO_READ_FN, { method: 'POST', headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'read', part: part, files: q.files, context: { company: e.company, kind: e.kind, exam_name: e.name } }) });
@@ -1965,6 +2000,7 @@ async function moReadOne(i) {
   const q = moS.queue[i]; let e = moExam(moS.readExam); if (!q) return; const auto = !e; if (auto) e = { company: '', kind: '', name: '' };
   q.state = 'reading'; q.msg = ''; moRender(true);
   try {
+    if (q.big && q.pdf) { try { q.files = await moBigImages(q.pdf); q.big = false; } catch (er) { if (q.files[0].data.length > 8000000) throw new Error('大きすぎます'); } }   // 画像にできないときは PDF のまま
     // ko31: 成績／志望校／設問別 の3回に分ける（1回が長いと時間切れになるため）
     const [main, prf, detail] = await Promise.all([moCallRead('seiseki', q, e), moCallRead('prefs', q, e).catch(() => null), moCallRead('detail', q, e).catch(() => null)]);
     main.unclear = (main.unclear || []).concat(prf ? (prf.unclear || []) : ['志望校（読めなかった）']);
@@ -1972,6 +2008,7 @@ async function moReadOne(i) {
     const hd = main.head || {}; const unclear = (main.unclear || []).concat(detail ? (detail.unclear || []) : ['設問別・マーク（読めなかった）']);
     if (auto) { const a = await moAutoExam(hd, q.per || (q.prev ? q.prev.length : 0)); e = a.e; q.examNew = a.made; a.unclear.forEach(u => unclear.push(u)); }
     q.exam = e.id;
+    moPrefCheck(main.prefs, e.company).forEach(u => unclear.push(u));
     const sid = moMatch(hd.kana, hd.name); const tot = moMainTot(main);
     const row = { exam_id: e.id, student_id: sid, status: 'check', file_name: q.file || null, page_from: q.page_from || null, page_to: q.page_to || null, read_name: [hd.kana, hd.name].filter(Boolean).join(' / ').slice(0, 80) || null, read_exam_no: hd.exam_no || null, data: { main: main, detail: detail }, unclear: unclear, total_score: tot ? moNum(tot.score) : null, total_max: tot ? moNum(tot.max) : null, total_dev: tot ? moNum(tot.deviation) : null };
     const cr = await sbPostReturn('moshi_results', row);
@@ -2076,7 +2113,7 @@ function moScoreRows(main) {
   const has = {}; subs.forEach(s => { has[moShort(s.name)] = 1; });
   // 河合は「英語」＝リーディング（100点）・「英語+L」＝合わせた行
   const rd = s => moShort(s.name) === '英語' && has['リスニング'] && !has['リーディング'] && moNum(s.max) === 100;
-  const dbl = n => (n === '英語' && has['リーディング']) || /^英語[+＋]L/.test(n) || (/^数学[①1][②2]$/.test(n) && has['数学ⅠA']) || (/^(現代文|現古|現古漢|古文|漢文)$/.test(n) && has['国語']);
+  const dbl = n => (n === '英語' && has['リーディング']) || /^英語[+＋]L/.test(n) || (/^数学[①1][②2]$/.test(n) && has['数学ⅠA']) || (/^(現代文|現古|現古漢|古文|古文漢|漢文)$/.test(n) && has['国語']);
   return subs.map((s, i) => {
     let name = s === tot ? '総合' : rd(s) ? 'リーディング' : moShort(s.name); if (used[name]) name = String(s.name); used[name] = 1;
     return { subject: name.slice(0, 40), grp: s === tot ? 'tot' : (s.grp === 'tot' || dbl(moShort(s.name)) ? 'tot2' : (s.grp || 'other')), score: moNum(s.score), max: moNum(s.max), deviation: moNum(s.deviation), sort_order: i };
