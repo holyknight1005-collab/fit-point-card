@@ -30,7 +30,8 @@ body{margin:0;font-family:"Noto Sans JP",-apple-system,"Hiragino Kaku Gothic Pro
 <div id="gate" class="gate" style="display:none"></div>
 
 <script>
-const KOSOTSU_VERSION = '20261224ko29';   // ko29: ⚡ 電気分解の手順はホームから外し、🧪 化学の小テストの中（理論）から開く（Junki 12/24）（SQL なし）
+const KOSOTSU_VERSION = '20261225ko30';   // ko30: 📝 プロフィール（生徒が自分で：生年月日・志望校・併願・昨年の受験と合否・昨年の共テ・気をつけること）と保護者の登録（子のスマホの機種・色・写真・日中の電話・欠席連絡はだれからを家ごとに選ぶ・気をつけること）。担任のページに「📝 プロフィール」タブ。紙でもアプリでも（SQL pf1）
+// (ko29) KOSOTSU_VERSION = '20261224ko29';   // ko29: ⚡ 電気分解の手順はホームから外し、🧪 化学の小テストの中（理論）から開く（Junki 12/24）（SQL なし）
 // (ko28) KOSOTSU_VERSION = '20261224ko28';   // ko28: 今できている勉強のアプリをホームに「勉強のアプリ」でまとめた（☀ 朝テスト・📐 数学の基本動作・🧪 化学の小テスト・⚡ 電気分解の手順。スタッフは 🧪 理科で物理・生物も）（SQL なし）。ko24 は LINE（PR #148）
 // (ko27) KOSOTSU_VERSION = '20261223ko27';   // ko27: 📐 数学の基本動作（math.html。公式と小テスト）への入口（スタッフ・生徒）（SQL kh1）
 // (ko26) KOSOTSU_VERSION = '20261223ko26';   // ko26: 保護者のホームは 🗓 出欠の記録（カレンダー）が中心。授業日程・今日のスケジュール・朝テストの記録などの詳細は保護者には出さない（どこまで見せるかは相談・Junki 12/23）（SQL なし）
@@ -1422,6 +1423,7 @@ async function knMgLoad(noLoading) {
       sbGet('checkins', 'checkin_date=eq.' + d + '&select=student_id,created_at,checkout_time&order=created_at.asc'),   // ko5: 帰りも
       sbGet('kosotsu_notice_settings', 'key=eq.main&select=value')
     ]);
+    try { knMg.either = new Set(((await sbGet('kosotsu_family_profile', 'contact_from=eq.either&select=student_id')) || []).map(r => r.student_id)); } catch (e) { knMg.either = new Set(); }   // ko30
     knMg.contacts = contacts || []; knMg.notices = notices || []; knMg.settings = (st && st[0] && st[0].value) || {};
     knMg.checkin = {};
     const ids = new Set(knMg.students.map(s => s.id));
@@ -1473,7 +1475,7 @@ function knMgRender() {
       '<span style="font-size:12px">' + kpEsc(knTimeLabel(c)) + '</span>' +
       (c.kind === 'late' ? (arr ? kpTag(knHM(arr) + ' 入室', 'ok') : kpTag('未到着', 'due')) : '') +
       (c.canceled_at ? kpTag('取り消し', '') : '') +
-      (c.sender === 'student' && !c.canceled_at && !(m.contacts || []).some(x => x !== c && !x.canceled_at && x.student_id === c.student_id && x.sender === 'parent') ? kpTag('本人からだけ（保護者の連絡なし）', 'due') : '') + '</div>' +
+      (c.sender === 'student' && !c.canceled_at && !(m.contacts || []).some(x => x !== c && !x.canceled_at && x.student_id === c.student_id && x.sender === 'parent') ? (m.either && m.either.has(c.student_id) ? kpTag('本人から（本人からでもよい家）', '') : kpTag('本人からだけ（保護者の連絡なし）', 'due')) : '') + '</div>' +
       '<div style="font-size:12px;color:var(--muted);margin-top:2px">' + (c.sender === 'parent' ? '保護者から' : c.sender === 'student' ? '本人から' : 'スタッフ') +
       (c.reason ? '：' + kpEsc(c.reason) : '') + (c.entered_by ? '（' + kpEsc(c.entered_by) + 'が入力）' : '') + '　' + knHM(c.created_at) + '</div>' +
       (!c.canceled_at && !c.seen_at ? '<button onclick="knSeen(\'' + c.id + '\')" style="' + KP_BTN + ';margin-top:4px">✓ 見ました</button>' : '') +
@@ -3022,6 +3024,16 @@ async function kjLoadPrev() {
     let sc = [];
     for (let i = 0; i < ids.length; i += 80) sc = sc.concat(await sbGet('student_exam_scores', 'exam_id=in.(' + ids.slice(i, i + 80).join(',') + ')&select=exam_id,subject,score') || []);
     Object.values(last).forEach(e => { const o = {}; sc.filter(x => x.exam_id === e.id && x.score != null).forEach(x => { o[x.subject] = +x.score; }); kjS.prev[e.student_id] = { name: e.exam_name, year: e.exam_date ? +String(e.exam_date).slice(0, 4) : kjS.year - 1, sc: o }; });
+    // ko30: 成績にない子は、プロフィール（生徒情報シート exam の kyotsu）の昨年の共テを使う
+    const rest = sids.filter(id => !kjS.prev[id]);
+    for (let i = 0; i < rest.length; i += 60) {
+      try {
+        (await sbGet('kp_student_info', 'section=eq.exam&student_id=in.(' + rest.slice(i, i + 60).join(',') + ')&select=student_id,data') || []).forEach(r => {
+          const o = {}; ((r.data && r.data.kyotsu && r.data.kyotsu.items) || []).forEach(x => { if (x && x.subject && x.score != null && x.score !== '') o[x.subject] = +x.score; });
+          if (Object.keys(o).length) kjS.prev[r.student_id] = { name: '昨年の共テ（プロフィール）', year: kjS.year - 1, sc: o };
+        });
+      } catch (e) {}
+    }
   } catch (e) { kjS.prev = {}; }
 }
 // 科目名のゆれ（数学I・A と 数学ⅠA、地理探究 と 地理総合，地理探究 など）をそろえてくらべる
@@ -3409,19 +3421,22 @@ async function keOne() {
   let iv = [], plan = null;
   try { iv = await sbGet('student_interviews', 'student_id=eq.' + sid + '&select=*&order=interview_date.desc,created_at.desc&limit=30') || []; } catch (e) { iv = null; }
   try { const ps = await sbGet('kp_plans', 'student_id=eq.' + sid + '&select=month,talk_note,interview_date,made_by_name&order=month.desc&limit=3') || []; plan = ps; } catch (e) { plan = []; }
+  const pfHtml = keS.tab === 'pf' ? await kfStaffHtml(sid) : '';   // ko30
   hideLoading();
   ktCss();
   const x = keSum(sid), rd = (keS.rounds || []).find(r => r.id === keS.round), c = x.cm || {};
   const box = (n, l, cls) => '<div class="tile"><div class="big' + (cls ? ' ' + cls : '') + '">' + n + '</div><div class="mut sm">' + l + '</div></div>';
   let h = moHead('🧑‍🏫 ' + kpEsc(s.name) + ' さん', 'keS.sid=\'\';keList()') + '<div class="mo-bd">';
   h += '<div class="row0"><span class="tag">担任 ' + kpEsc(keS.staff[keS.hr[sid]] || '未定') + '</span><span class="sm">今日：' + keTodayTxt(x) + '</span></div>';
-  h += '<div class="tabs s">' + [['score', '📈 成績状況'], ['iv', '🗣 面談で話したこと'], ['cm', '✏ 保護者へのコメント']].map(t => '<button class="' + ((keS.tab || 'score') === t[0] ? 'on' : '') + '" onclick="keS.tab=\'' + t[0] + '\';keOne()">' + t[1] + '</button>').join('') + '</div>';
+  h += '<div class="tabs s">' + [['score', '📈 成績状況'], ['iv', '🗣 面談で話したこと'], ['cm', '✏ 保護者へのコメント'], ['pf', '📝 プロフィール']].map(t => '<button class="' + ((keS.tab || 'score') === t[0] ? 'on' : '') + '" onclick="keS.tab=\'' + t[0] + '\';keOne()">' + t[1] + '</button>').join('') + '</div>';
   const tab = keS.tab || 'score';
   if (tab === 'score') {
     h += '<div class="card"><h3>今月</h3><div class="tiles">' + box(x.came + '<span class="mx"> / ' + x.open + '日</span>', '入室した日') + box(x.late, '遅刻', x.late ? 'warn' : '') + box(x.abs, '欠席', x.abs ? 'warn' : '') + box(x.pct != null ? x.pct + '%' : '—', '朝テスト 2週間の平均') + box(x.rv ? (x.rv.rv_due || 0) : '—', '単語の復習 今') + '</div>' +
       '<div class="row"><button class="btn o s" onclick="openKyAtt(null,\'' + sid + '\')">🗓 出欠の記録</button><button class="btn o s" onclick="openKrRecord(\'' + sid + '\')">📊 朝テストの記録</button><button class="btn o s" onclick="openKjSelf(\'' + sid + '\')">🎯 共テ 昨年との比較</button></div></div>';
     h += '<div class="card"><h3>模試</h3>' + (x.res.length ? '<div class="scroll"><table class="tt"><tr><th class="l">模試</th><th>日</th><th>総合</th><th>偏差値</th><th class="l">第1志望</th></tr>' + x.res.slice().reverse().map(r => { const t = keS.ms.find(y => y.result_id === r.id), p = keS.mp.find(y => y.student_id === sid && y.exam_id === r.exam_id);
       return '<tr><td class="l">' + kpEsc(r.ex.name || '') + '</td><td>' + moMD(r.ex.exam_date) + '</td><td>' + (t && t.score != null ? t.score + '<span class="mx">/' + (t.max || '') + '</span>' : '—') + '</td><td><b>' + (t && t.deviation != null ? t.deviation : '—') + '</b></td><td class="l">' + (p ? moJ(p.judgment) + ' ' + kpEsc(p.label || '') : '<span class="mut">—</span>') + '</td></tr>'; }).join('') + '</table></div><div class="row"><button class="btn o s" onclick="openMoshiManage()">📈 模試の成績（くわしく）</button></div>' : '<div class="mut sm">まだ読み込んだ模試がありません。</div>') + '</div>';
+  } else if (tab === 'pf') {
+    h += pfHtml;   // ko30
   } else if (tab === 'iv') {
     h += '<div class="card"><h3>＋ 面談のメモを足す</h3><div class="grid2"><div><label class="lab">面談の日</label><input type="date" id="ke-iv-date" class="sel" value="' + getTodayJST() + '"><label class="lab">話したこと（スタッフだけ）</label><textarea id="ke-iv-note" placeholder="話したこと・様子"></textarea>' +
       '<label class="lab">本人に見せるメモ</label><textarea id="ke-iv-snote" style="min-height:60px" placeholder="空なら本人には出ません"></textarea><label style="display:flex;gap:6px;align-items:center;margin-top:8px;font-size:13px"><input type="checkbox" id="ke-iv-par"> 保護者にも見せる</label></div><div>' +
@@ -4180,6 +4195,7 @@ function koHome(noHash) {
       koTile('🗓', '出欠の記録', '毎日の入室・退室と、遅刻・欠席', 'openKyAtt()') +
       koTile('📋', '学習計画', '面談で決めたこと・進み具合を報告', 'kpOpenStudent()') +
       koTile('📈', '成績', '模試の点・偏差値・判定・共通テストの得点の記入', 'moOpenMine()') +
+      koTile('📝', 'プロフィール', '生年月日・志望校・併願・昨年の受験と共テ・気をつけてほしいこと', 'openKfMe()') +   // ko30
       '</div>');
   } else if (currentParent) {
     h += koParentHtml();
@@ -4187,6 +4203,212 @@ function koHome(noHash) {
   el.innerHTML = h;
   window.scrollTo(0, 0);
 }
+// ===== ko30: 📝 プロフィール（生徒が自分で）・👪 保護者の登録（SQL pf1）=====
+// 生徒：kp_student_info の exam（受験）・person（人がら）・self_care（本人が書く気をつけること）を自分で読み書き。スタッフの生徒情報シートと同じ中身
+// 保護者：kosotsu_family_profile（子のスマホ・日中の電話・欠席連絡はだれから）と kp_student_info の parent_care（保護者が書く気をつけること）
+// スマホの写真：非公開のバケット kosotsu-family の <生徒id>/phone.jpg（保護者と全スタッフだけ）。気をつけることは担任と教室長だけ（RLS）
+// 最初の登録は紙（スタッフが 📷 紙を読み込む）でもアプリでもよい（Junki 12/25）
+const KF_BUCKET = 'kosotsu-family';
+const KF_FROM = { parent: '保護者から連絡します', either: '本人から連絡することもあります' };
+let kfS = null;
+function kfMissing(e) { return /kosotsu_family|parent_care|self_care|section_check|does not exist|relation|schema cache|PGRST205|42P01/i.test(String(e && e.message || e)); }
+function kfV(id) { const e = document.getElementById(id); return e ? String(e.value || '').trim() : ''; }
+function kfNum(v) { if (v === '' || v == null) return null; const n = Number(String(v).normalize('NFKC').replace(/[^\d.\-]/g, '')); return isNaN(n) ? null : n; }
+async function kfUpsert(table, conflict, rows) {
+  const r = await fetch(SB_URL + '/rest/v1/' + table + '?on_conflict=' + conflict, { method: 'POST', headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(rows) });
+  if (!r.ok) throw new Error(await r.text());
+}
+async function kfInfoRows(sid) {
+  const rows = await sbGet('kp_student_info', 'student_id=eq.' + sid + '&select=section,data,filled_on,updated_at,updated_by') || [];
+  const d = {}; rows.forEach(r => { d[r.section] = Object.assign({}, r.data || {}, { _at: r.updated_at, _by: r.updated_by }); });
+  return d;
+}
+function kfClean(o) { const x = Object.assign({}, o || {}); delete x._at; delete x._by; return x; }
+function kfInp(id, v, ph, extra) { return '<input id="' + id + '" class="sel" style="width:100%;box-sizing:border-box' + (extra || '') + '" value="' + kpEsc(v == null ? '' : v) + '" placeholder="' + kpEsc(ph || '') + '">'; }
+function kfSec(t, sub) { return '<h3>' + t + '</h3>' + (sub ? '<div class="sm mut" style="margin:-4px 0 8px">' + sub + '</div>' : ''); }
+
+// ---------- 生徒：📝 プロフィール ----------
+async function openKfMe() {
+  const me = currentStudent; if (!me) return;
+  showLoading('読み込み中...');
+  try { kfS = { mode: 'student', sid: me.id, d: await kfInfoRows(me.id) }; hideLoading(); kfMeForm(); }
+  catch (e) { hideLoading(); showToast(kfMissing(e) ? 'まだ準備中です（SQL pf1 が先です）' : '読み込めませんでした', 'error'); }
+}
+function kfMeForm() {
+  const ex = kfS.d.exam || {}, pe = kfS.d.person || {}, ca = kfS.d.self_care || {};
+  const ch = (ex.choices || []).slice().sort((a, b) => (a.rank || 9) - (b.rank || 9)); while (ch.length < 4) ch.push({ kind: ch.length < 2 ? '国公立' : '私立', rank: ch.length + 1 });
+  const ly = (ex.last_year || []).slice(); while (ly.length < 4) ly.push({});
+  const ky = ex.kyotsu || {}; const kit = (ky.items || []).slice(); while (kit.length < 8) kit.push({});
+  const subs = []; (typeof KJ_SUBJ !== 'undefined' ? KJ_SUBJ : []).forEach(g => g.items.forEach(x => subs.push(x[0])));
+  const bd = pe.birthday || '', iso = /^\d{4}-\d{2}-\d{2}$/.test(bd);
+  let h = moHead('📝 プロフィール') + '<style>#mo-ov .kf-2{display:flex;gap:4px;width:100%}#mo-ov .kf-g{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px}#mo-ov .kf-g>*,#mo-ov .kf-g input,#mo-ov .kf-2 input{min-width:0}@media(min-width:900px){#mo-ov .kf-2{width:auto;flex:1.4}#mo-ov .kf-g{grid-template-columns:1fr 1fr 1fr 1fr}}</style><div class="mo-bd">';
+  h += '<div class="card sm">担任が面談や受験の相談に使います。わかるところだけでよいので、入れて「保存」してください。あとから何度でも直せます。' + (kfS.d.exam && kfS.d.exam._by && kfS.d.exam._by !== '本人' ? '<br>紙の「生徒情報記入用紙」から塾が入れた中身が出ています。違うところがあれば直してください。' : '') + '</div>';
+  h += '<div class="card">' + kfSec('🙂 あなたのこと') + '<div class="grid2"><div><label class="lab">ふりがな</label>' + kfInp('kf-kana', pe.kana, '例：みほん たろう') + '</div><div><label class="lab">生年月日</label><input id="kf-bd" type="' + (iso || !bd ? 'date' : 'text') + '" class="sel" style="width:100%;box-sizing:border-box" value="' + kpEsc(bd) + '"></div></div></div>';
+  h += '<div class="card">' + kfSec('🎯 今の志望校', '第1志望から順に。学部・学科がまだ決まっていなければ空でよい') +
+    ch.map((c, i) => '<div style="display:flex;gap:4px;margin-bottom:6px;align-items:center;flex-wrap:wrap"><b style="width:44px;font-size:13px">第' + (i + 1) + '</b><select id="kf-ck' + i + '" class="sel s"><option' + (c.kind === '国公立' ? ' selected' : '') + '>国公立</option><option' + (c.kind === '私立' ? ' selected' : '') + '>私立</option></select>' +
+      '<div style="flex:1;min-width:140px">' + kfInp('kf-cu' + i, c.univ, '大学') + '</div><div class="kf-2">' + kfInp('kf-cf' + i, c.faculty, '学部') + kfInp('kf-cd' + i, c.dept, '学科') + '</div></div>').join('') +
+    '<label class="lab">併願の予定（滑り止めも）</label><textarea id="kf-safety" style="min-height:56px" placeholder="例：〇〇大学 経済学部（共テ利用）・私立他学部">' + kpEsc(ex.safety || '') + '</textarea>' +
+    '<label class="lab">受験に要る科目（・で区切る）</label>' + kfInp('kf-req', (ex.required_subjects || []).join('・'), '例：英語・数学ⅠA・数学ⅡBC・物理・化学') + '</div>';
+  h += '<div class="card">' + kfSec('📅 昨年の受験', '受けた大学と結果') + ly.map((c, i) => '<div style="display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap"><div style="flex:1;min-width:140px">' + kfInp('kf-lu' + i, c.univ, '大学') + '</div>' +
+    '<input id="kf-lr' + i + '" list="kf-res" class="sel" style="width:110px;flex:none" value="' + kpEsc(c.result || '') + '" placeholder="結果"><div class="kf-2">' + kfInp('kf-lf' + i, c.faculty, '学部') + kfInp('kf-ld' + i, c.dept, '学科') + '</div></div>').join('') + '<datalist id="kf-res"><option>合格</option><option>不合格</option><option>補欠</option><option>受けなかった</option></datalist></div>';
+  h += '<div class="card">' + kfSec('📝 昨年の共通テスト（自己採点）', '科目は下の候補から選べます。🎯 共テ 昨年との比較に使います') + '<div class="kf-g">' +
+    kit.map((x, i) => '<div style="display:flex;gap:4px">' + '<input id="kf-ks' + i + '" list="kf-subs" class="sel" style="flex:1" value="' + kpEsc(x.subject || '') + '" placeholder="科目">' + '<input id="kf-kv' + i + '" inputmode="numeric" class="sel" style="width:76px" value="' + kpEsc(x.score == null ? '' : x.score) + '" placeholder="点"></div>').join('') + '</div>' +
+    '<datalist id="kf-subs">' + subs.map(s => '<option>' + kpEsc(s) + '</option>').join('') + '</datalist>' + (ky.total != null ? '<div class="sm mut" style="margin-top:6px">今の合計：' + kpEsc(ky.total) + (ky.total_max ? ' / ' + kpEsc(ky.total_max) : '') + '（保存すると入れた点で数え直します）</div>' : '') + '</div>';
+  h += '<div class="card"><details' + (KP_PERSON_FIELDS.some(([k]) => k !== 'kana' && k !== 'birthday' && pe[k]) ? ' open' : '') + '><summary style="font-weight:800;cursor:pointer">🙂 人がら（書けるところだけ・書かなくてもよい）</summary><div class="kf-g" style="margin-top:8px">' +
+    KP_PERSON_FIELDS.filter(([k]) => k !== 'kana' && k !== 'birthday').map(([k, l]) => '<div><label class="lab">' + l + '</label>' + kfInp('kf-p-' + k, pe[k]) + '</div>').join('') + '</div></details></div>';
+  h += '<div class="card">' + kfSec('🤝 気をつけてほしいこと', '持病・アレルギー・アルバイト・家のことなど。<b>担任と教室長だけ</b>が見ます。書きにくいことは面談で話してもかまいません') +
+    '<label class="lab">気をつけてほしいこと</label><textarea id="kf-notes" style="min-height:64px">' + kpEsc(ca.notes || '') + '</textarea>' +
+    '<label class="lab">予備校生活の悩みや不安</label><textarea id="kf-worries" style="min-height:64px">' + kpEsc(ca.worries || '') + '</textarea></div>';
+  h += '<div class="row"><button class="btn" style="flex:1;min-height:48px" onclick="kfMeSave()">保存する</button></div>' + (kfS.d.exam && kfS.d.exam._at ? '<div class="sm mut">最後に保存：' + kpMD(String(kfS.d.exam._at).slice(0, 10)) + '</div>' : '') + '</div>';
+  moShow(h);
+}
+async function kfMeSave() {
+  const sid = kfS.sid, now = new Date().toISOString(), today = getTodayJST();
+  const ex = kfClean(kfS.d.exam), pe = kfClean(kfS.d.person);
+  const choices = []; for (let i = 0; i < 4; i++) { const u = kfV('kf-cu' + i); if (u) choices.push({ kind: kfV('kf-ck' + i), rank: choices.length + 1, univ: u, faculty: kfV('kf-cf' + i) || null, dept: kfV('kf-cd' + i) || null }); }
+  const last = []; for (let i = 0; i < 4; i++) { const u = kfV('kf-lu' + i); if (u) last.push({ univ: u, faculty: kfV('kf-lf' + i) || null, dept: kfV('kf-ld' + i) || null, result: kfV('kf-lr' + i) || null }); }
+  const items = []; for (let i = 0; i < 8; i++) { const s = kfV('kf-ks' + i); if (s) items.push({ subject: s, score: kfNum(kfV('kf-kv' + i)) }); }
+  const sc = items.filter(x => x.score != null);
+  const mx = sc.every(x => (typeof KJ_MAX !== 'undefined') && KJ_MAX[x.subject]) && sc.length ? sc.reduce((a, x) => a + KJ_MAX[x.subject], 0) : ((ex.kyotsu || {}).total_max || null);
+  ex.choices = choices; ex.last_year = last; ex.safety = kfV('kf-safety') || null;
+  ex.required_subjects = kfV('kf-req').split(/[・、,，\s]+/).filter(Boolean);
+  ex.kyotsu = { items, total: sc.length ? sc.reduce((a, x) => a + x.score, 0) : null, total_max: sc.length ? mx : null };
+  const bd = kfV('kf-bd'), kana = kfV('kf-kana');
+  if (bd) pe.birthday = bd; else delete pe.birthday;
+  if (kana) pe.kana = kana; else delete pe.kana;
+  KP_PERSON_FIELDS.forEach(([k]) => { if (k === 'kana' || k === 'birthday') return; const v = kfV('kf-p-' + k); if (v) pe[k] = k === 'commute_minutes' ? (kfNum(v) == null ? v : kfNum(v)) : v; else delete pe[k]; });
+  const care = { notes: kfV('kf-notes') || null, worries: kfV('kf-worries') || null };
+  const row = (section, data) => ({ student_id: sid, section, data, filled_on: today, updated_at: now, updated_by: '本人' });
+  showLoading('保存中...');
+  try {
+    await kfUpsert('kp_student_info', 'student_id,section', [row('exam', ex), row('person', pe), row('self_care', care)]);
+    hideLoading(); showToast('保存しました', 'success'); koHome(true);
+  } catch (e) { hideLoading(); showToast(kfMissing(e) ? 'まだ準備中です（SQL pf1 が先です）' : '保存できませんでした：' + String(e.message || e).slice(0, 60), 'error'); }
+}
+
+// ---------- 保護者：👪 保護者の登録（スタッフが紙から代わりに入れるときも同じ画面）----------
+async function kfParentLoad() {
+  koS.pf = null; if (!currentParent || !koKid) return;
+  try { const r = await sbGet('kosotsu_family_profile', 'student_id=eq.' + koKid.id + '&select=updated_at,contact_from') || []; koS.pf = r[0] || 0; } catch (e) { koS.pf = null; }
+}
+function kfParentTile() {
+  if (koS.pf === null || koS.pf === undefined) return '';
+  return koTile('📝', 'プロフィールの登録', koS.pf ? '登録ずみ（' + kpMD(String(koS.pf.updated_at).slice(0, 10)) + '）・欠席連絡：' + (KF_FROM[koS.pf.contact_from] || '') : 'お子さまのスマホ・日中の連絡先・欠席連絡はだれからか・気をつけること', 'openKfFamily()', { n: koS.pf ? 0 : 'まだ', main: !koS.pf });
+}
+async function kfPhotoUrl(path) {
+  if (!path) return '';
+  try { const r = await fetch(SB_URL + '/storage/v1/object/authenticated/' + KF_BUCKET + '/' + path.split('/').map(encodeURIComponent).join('/') + '?t=' + Date.now(), { headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY } }); if (!r.ok) return ''; return URL.createObjectURL(await r.blob()); } catch (e) { return ''; }
+}
+async function openKfFamily(sid, fromKe) {
+  const staff = !!currentStaff;
+  sid = sid || (koKid && koKid.id); if (!sid) return;
+  showLoading('読み込み中...');
+  try {
+    const [fp, info] = await Promise.all([sbGet('kosotsu_family_profile', 'student_id=eq.' + sid + '&select=*'), sbGet('kp_student_info', 'student_id=eq.' + sid + '&section=eq.parent_care&select=data')]);
+    const f = (fp || [])[0] || {};
+    kfS = { mode: staff ? 'staff' : 'parent', sid, f, care: ((info || [])[0] || {}).data || {}, photo: null, photoUrl: await kfPhotoUrl(f.phone_photo), back: fromKe ? "keS.tab='pf';keOne()" : '' };
+    hideLoading(); kfFamilyForm();
+  } catch (e) { hideLoading(); showToast(kfMissing(e) ? 'まだ準備中です（SQL pf1 が先です）' : '読み込めませんでした', 'error'); }
+}
+function kfFamilyForm() {
+  const f = kfS.f, staff = kfS.mode === 'staff';
+  const nm = staff ? ((typeof keS !== 'undefined' && keS && (keS.stu || []).find(x => x.id === kfS.sid) || {}).name || '') : (koKid ? koKid.name : '');
+  let h = moHead('📝 プロフィールの登録' + (nm ? '　' + kpEsc(nm) + ' さん' : ''), kfS.back || '') + '<div class="mo-bd">';
+  h += '<div class="card sm">' + (staff ? '紙で書いてもらった中身を、保護者の代わりに入れます。' : 'お子さまの安全と、塾からの連絡のために使います。わかるところだけでかまいません。あとから何度でも直せます。') + '</div>';
+  h += '<div class="card">' + kfSec('📱 お子さまのスマホ', '忘れ物・置き忘れのときに、塾で見分けるために使います（塾のスタッフだけが見ます）') +
+    '<div class="grid2"><div><label class="lab">機種</label>' + kfInp('kf-pm', f.phone_model, '例：iPhone 15') + '</div><div><label class="lab">色</label>' + kfInp('kf-pc', f.phone_color, '例：青') + '</div></div>' +
+    '<label class="lab">ケース・目印</label>' + kfInp('kf-pk', f.phone_case, '例：透明のケースにシール') +
+    '<label class="lab">スマホの写真（ケースをつけた外側・1枚）</label><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
+    '<div id="kf-ph" style="width:96px;height:96px;border-radius:12px;border:1px dashed #ccc;background:#faf7f2 center/cover no-repeat;display:flex;align-items:center;justify-content:center;font-size:28px' + (kfS.photoUrl ? ';background-image:url(' + kfS.photoUrl + ')' : '') + '">' + (kfS.photoUrl ? '' : '📱') + '</div>' +
+    '<label class="btn o s" style="cursor:pointer">📷 写真を選ぶ<input type="file" accept="image/*" style="display:none" onchange="kfPickPhoto(event)"></label>' + (kfS.photoUrl || kfS.photo ? '<button class="btn o s" onclick="kfDropPhoto()">写真を消す</button>' : '') + '</div></div>';
+  h += '<div class="card">' + kfSec('☎ 日中つながる連絡先') + '<div class="grid2"><div><label class="lab">電話番号</label><input id="kf-tel" type="tel" class="sel" style="width:100%;box-sizing:border-box" value="' + kpEsc(f.parent_tel || '') + '" placeholder="例：090-0000-0000"></div><div><label class="lab">メモ</label>' + kfInp('kf-teln', f.tel_note, '例：平日の昼は母、夕方からは父') + '</div></div>' +
+    '<div class="sm mut" style="margin-top:6px">メールの登録は「✉ メールの登録」から。LINE でのお知らせは準備中です。</div></div>';
+  const cf = f.contact_from || 'parent';
+  h += '<div class="card">' + kfSec('📮 欠席・遅刻・早退の連絡はだれから') + Object.keys(KF_FROM).map(k => '<label style="display:flex;gap:8px;align-items:flex-start;padding:8px 4px;font-size:14px"><input type="radio" name="kf-from" value="' + k + '"' + (cf === k ? ' checked' : '') + ' style="margin-top:3px"><span><b>' + KF_FROM[k] + '</b><br><span class="sm mut">' + (k === 'parent' ? 'お子さま本人から連絡があったときは、塾で「保護者からの連絡がない」と気をつけて見ます' : 'お子さま本人からの連絡も、保護者の連絡と同じに受けつけます') + '</span></span></label>').join('') +
+    '<div class="sm mut">どちらでも、お子さま本人から連絡があったときは保護者の方にもお知らせします。</div></div>';
+  h += '<div class="card">' + kfSec('🤝 気をつけてほしいこと', '持病・アレルギー・服薬・家庭の事情など。<b>担任と教室長だけ</b>が見ます') + '<textarea id="kf-care" style="min-height:72px">' + kpEsc(kfS.care.notes || '') + '</textarea></div>';
+  h += '<div class="row"><button class="btn" style="flex:1;min-height:48px" onclick="kfFamilySave()">' + (staff ? '代わりに保存する' : '登録する') + '</button></div>' +
+    (f.updated_at ? '<div class="sm mut">最後に保存：' + kpMD(String(f.updated_at).slice(0, 10)) + (f.filled_by === 'staff' ? '（塾が紙から入力）' : '') + '</div>' : '') + '</div>';
+  moShow(h);
+}
+// 写真は長い辺 1280px の JPEG にしてから送る（重くしない）
+function kfPickPhoto(ev) {
+  const file = ev.target.files && ev.target.files[0]; if (!file) return;
+  const img = new Image(), url = URL.createObjectURL(file);
+  img.onload = () => {
+    const s = Math.min(1, 1280 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+    c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    c.toBlob(b => { kfS.photo = b; kfS.photoUrl = URL.createObjectURL(b); kfS.f = Object.assign({}, kfS.f, kfFamilyRead()); kfS.care = { notes: kfV('kf-care') }; kfFamilyForm(); }, 'image/jpeg', 0.85);
+    URL.revokeObjectURL(url);
+  };
+  img.onerror = () => showToast('この写真は読めませんでした', 'error');
+  img.src = url;
+}
+function kfDropPhoto() { kfS.f = Object.assign({}, kfS.f, kfFamilyRead()); kfS.care = { notes: kfV('kf-care') }; kfS.photo = 'drop'; kfS.photoUrl = ''; kfFamilyForm(); }
+function kfFamilyRead() {
+  const r = document.querySelector('input[name="kf-from"]:checked');
+  return { phone_model: kfV('kf-pm') || null, phone_color: kfV('kf-pc') || null, phone_case: kfV('kf-pk') || null, parent_tel: kfV('kf-tel') || null, tel_note: kfV('kf-teln') || null, contact_from: r ? r.value : 'parent' };
+}
+async function kfFamilySave() {
+  const staff = kfS.mode === 'staff', sid = kfS.sid, now = new Date().toISOString();
+  const row = Object.assign({ student_id: sid }, kfFamilyRead(), { phone_photo: kfS.f.phone_photo || null, filled_by: staff ? 'staff' : 'parent', updated_at: now, updated_by: staff ? (currentStaff.name || 'スタッフ') : '保護者' });
+  showLoading('保存中...');
+  try {
+    const path = sid + '/phone.jpg';
+    if (kfS.photo && kfS.photo !== 'drop') {
+      const r = await fetch(SB_URL + '/storage/v1/object/' + KF_BUCKET + '/' + path, { method: 'POST', headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY, 'Content-Type': 'image/jpeg', 'x-upsert': 'true' }, body: kfS.photo });
+      if (!r.ok) throw new Error('写真：' + await r.text());
+      row.phone_photo = path;
+    } else if (kfS.photo === 'drop') {
+      if (kfS.f.phone_photo) { try { await fetch(SB_URL + '/storage/v1/object/' + KF_BUCKET + '/' + path, { method: 'DELETE', headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY } }); } catch (e) {} }
+      row.phone_photo = null;
+    }
+    await kfUpsert('kosotsu_family_profile', 'student_id', [row]);
+    const care = kfV('kf-care');
+    let careErr = false;
+    if (care || kfS.care.notes) {
+      try { await kfUpsert('kp_student_info', 'student_id,section', [{ student_id: sid, section: 'parent_care', data: { notes: care || null }, filled_on: getTodayJST(), updated_at: now, updated_by: row.updated_by }]); }
+      catch (e) { careErr = true; }
+    }
+    hideLoading(); showToast(careErr ? '保存しました（気をつけることは担任と教室長だけが入れられます）' : '保存しました', careErr ? 'error' : 'success');
+    if (staff) { if (kfS.back && typeof keS !== 'undefined' && keS && keS.sid === sid) { keS.tab = 'pf'; keOne(); } else koHome(); }
+    else { await kfParentLoad(); koHome(true); }
+  } catch (e) { hideLoading(); showToast(kfMissing(e) ? 'まだ準備中です（SQL pf1 が先です）' : '保存できませんでした：' + String(e.message || e).slice(0, 60), 'error'); }
+}
+
+// ---------- スタッフ：担任のページの「📝 プロフィール」タブ ----------
+async function kfStaffHtml(sid) {
+  let d = {}, f = null, url = '';
+  try { d = await kfInfoRows(sid); } catch (e) { d = null; }
+  try { f = ((await sbGet('kosotsu_family_profile', 'student_id=eq.' + sid + '&select=*')) || [])[0] || null; } catch (e) { f = kfMissing(e) ? 'missing' : null; }
+  if (f && f !== 'missing') url = await kfPhotoUrl(f.phone_photo);
+  const row = (l, v) => (v == null || v === '' ? '' : '<div style="display:grid;grid-template-columns:96px 1fr;gap:6px;font-size:13px;padding:3px 0"><div class="mut" style="font-weight:700">' + l + '</div><div style="white-space:pre-wrap">' + v + '</div></div>');
+  const by = x => x && x._by ? '<span class="tag">' + kpEsc(x._by === '本人' ? '本人が入力' : x._by + ' が入力') + (x._at ? '・' + kpMD(String(x._at).slice(0, 10)) : '') + '</span>' : '';
+  let h = '';
+  if (d === null) h += '<div class="card mut">生徒情報を読み込めませんでした。</div>';
+  else {
+    const ex = d.exam || {}, pe = d.person || {}, sc = d.self_care || {}, pc = d.parent_care || {};
+    const ky = ex.kyotsu || {};
+    const inner = row('生年月日', kpEsc(pe.birthday || '')) + row('ふりがな', kpEsc(pe.kana || '')) +
+      row('今の志望校', (ex.choices || []).map(c => kpEsc((c.kind || '') + ' 第' + (c.rank || '?') + '　' + [c.univ, c.faculty, c.dept].filter(Boolean).join(' '))).join('<br>')) +
+      row('併願の予定', kpEsc(ex.safety || '')) + row('受験に要る科目', kpEsc((ex.required_subjects || []).join('・'))) +
+      row('昨年の受験', (ex.last_year || []).map(c => kpEsc([c.univ, c.faculty, c.dept].filter(Boolean).join(' ') + (c.result ? '（' + c.result + '）' : ''))).join('<br>')) +
+      row('昨年の共テ', (ky.items || []).length ? kpEsc((ky.items || []).map(x => x.subject + ' ' + (x.score == null ? '－' : x.score)).join('／')) + (ky.total != null ? '<br><b>合計 ' + kpEsc(ky.total) + (ky.total_max ? ' / ' + kpEsc(ky.total_max) : '') + '</b>' : '') : '');
+    h += '<div class="card"><div class="row0"><h3 style="margin:0">🎯 受験・本人のこと</h3>' + by(d.exam) + '</div>' + (inner || (d.exam || d.person ? '' : '<div class="sm mut">まだ入っていません（紙なら fitアプリの面談カルテ ［📷 紙を読み込む］、アプリなら生徒の「📝 プロフィール」）</div>')) + '<div class="sm mut" style="margin-top:6px">人がら・直すのは fitアプリの面談カルテ「📝 生徒情報シート」です。</div></div>';
+    const care = row('本人から', kpEsc([sc.notes, sc.worries ? '悩み・不安：' + sc.worries : ''].filter(Boolean).join('\n'))) + row('保護者から', kpEsc(pc.notes || ''));
+    h += '<div class="card"><h3>🤝 気をつけること <span class="tag">🔒 担任と教室長だけ</span></h3>' + (care || '<div class="sm mut">' + (d.self_care || d.parent_care ? '' : 'まだありません（見せる範囲の外なら出ません）') + '</div>') + '</div>';
+  }
+  if (f === 'missing') h += '<div class="card mut">保護者の登録は、SQL pf1 を流すと使えます。</div>';
+  else {
+    h += '<div class="card"><div class="row0"><h3 style="margin:0">👪 保護者の登録</h3>' + (f ? '<span class="tag">' + (f.filled_by === 'staff' ? kpEsc(f.updated_by || 'スタッフ') + ' が紙から入力' : '保護者が入力') + '・' + kpMD(String(f.updated_at).slice(0, 10)) + '</span>' : '<span class="tag">まだ</span>') + '</div>';
+    if (f) h += '<div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;margin-top:6px">' + (url ? '<a href="' + url + '" target="_blank"><img src="' + url + '" style="width:110px;height:110px;object-fit:cover;border-radius:12px;border:1px solid #eee"></a>' : '') + '<div style="flex:1;min-width:220px">' +
+      row('スマホ', kpEsc([f.phone_model, f.phone_color, f.phone_case].filter(Boolean).join('・'))) + row('日中の電話', kpEsc([f.parent_tel, f.tel_note].filter(Boolean).join('（') + (f.tel_note && f.parent_tel ? '）' : ''))) +
+      row('欠席連絡', kpEsc(KF_FROM[f.contact_from] || '')) + '</div></div>';
+    h += '<div class="row"><button class="btn o s" onclick="openKfFamily(\'' + sid + '\',1)">✏ ' + (f ? '直す' : '紙から代わりに入れる') + '</button></div></div>';
+  }
+  return h;
+}
+// ===== /ko30 =====
 // ===== ko14：fit単語の組と 🔁 復習の数（SQL asa12 の asa_review_stats。流す前は出さない）=====
 async function kgStats(sids) {
   if (!sids || !sids.length) return [];
@@ -4221,6 +4443,7 @@ function koParentHtml() {
     koTile('📣', 'お知らせ', '高卒部から保護者へのお知らせ。読んだら「確認しました」', 'openKwNews()', { n: koS.kw ? '未読 ' + koS.kw : 0, main: !!koS.kw }) +
     koTile('📨', '成績のお知らせ', koS.rl ? '新しいお知らせがあります' : '模試の成績と担任からのコメント（2〜3か月に1回）', 'openKqLetters()', { n: koS.rl ? '新着' : 0, main: !!koS.rl }) +
     koTile('✉', 'メールの登録', koS.pm ? '登録ずみ：' + kpEsc(koS.pm) : '成績のお知らせができたときに、メールでお知らせします', 'openKqMail()') +
+    kfParentTile() +   // ko30
     '</div>' + (pc.length ? '<div style="background:#fff;border:1.5px solid #F0E6D6;border-radius:18px;padding:12px 16px;margin-top:12px"><b style="font-size:14px">📮 今日から先の連絡</b>' + knContactRowsHtml(koS.pc || [], true) + '</div>' : '') +
     '<div class="note">学習計画・請求・面談などは、今までどおり fitアプリの保護者画面です。</div></div></div>';
   return h;
@@ -4242,7 +4465,7 @@ async function koParCounts() {
   const [tt, asa] = await Promise.all([ktTodayLine().then(async x => { await khLoad(); return x; }), kaHomeLine(), kcLoad(),
     (async () => { try { kwS = await kwLoad(); } catch (e) { kwS = { news: [], rd: {}, err: e }; } })(),
     (async () => { try { koS.pc = await knLoadFamilyRows(koKid.id) || []; } catch (e) { koS.pc = []; } })(),
-    kqParentCounts(), kgHomeLoad(), koParAtt()]);
+    kqParentCounts(), kgHomeLoad(), koParAtt(), kfParentLoad()]);
   koS.tt = tt; koS.asa = asa; koS.kw = kwUnreadN();
   const hm = document.getElementById('ko-home'), ov = document.getElementById('kp-ov');
   if (hm && hm.style.display !== 'none' && (!ov || ov.style.display === 'none' || !ov.innerHTML)) koHome(true);
