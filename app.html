@@ -85509,9 +85509,12 @@ async function termsRender() {
   if (!groups.length) h += '<div style="font-size:12px;color:var(--muted);text-align:center;padding:16px">登録された期間はありません</div>';
   groups.forEach((g, i) => {
     const t = g.term, ps = Object.keys(g.periods).map(Number).sort((a, b) => a - b);
-    const active = today >= t.start_date && today <= t.end_date;
+    // ks287: 期間の中でも、今日が対象外の曜日なら「適用中」にしない
+    const inTerm = today >= t.start_date && today <= t.end_date;
+    const todayWd = new Date(today + 'T12:00:00+09:00').getUTCDay() || 7;
+    const active = inTerm && (!Array.isArray(t.weekdays) || !t.weekdays.length || t.weekdays.indexOf(todayWd) !== -1);
     h += '<div style="background:var(--surface);border:1px solid ' + (active ? 'var(--orange)' : 'var(--border)') + ';border-radius:12px;padding:11px 13px;margin-bottom:8px">' +
-      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><b style="font-size:14px">' + escapeHtml(t.label) + '</b>' + (active ? '<span style="font-size:10px;background:var(--orange);color:#fff;border-radius:9px;padding:1px 7px">適用中</span>' : '') +
+      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><b style="font-size:14px">' + escapeHtml(t.label) + '</b>' + (active ? '<span style="font-size:10px;background:var(--orange);color:#fff;border-radius:9px;padding:1px 7px">適用中</span>' : inTerm ? '<span style="font-size:10px;background:var(--surface2);color:var(--muted);border-radius:9px;padding:1px 7px">期間中（今日は対象外の曜日）</span>' : '') +
       '<span style="flex:1"></span><button onclick="termsEditIdx(' + i + ')" style="font-size:11px;padding:5px 10px;border:1px solid var(--border);border-radius:7px;background:#fff;cursor:pointer;font-family:inherit">✏️ 編集</button></div>' +
       '<div style="font-size:12px;color:var(--muted);margin-top:4px;line-height:1.7">' + t.start_date.replace(/-/g, '/') + ' 〜 ' + t.end_date.replace(/-/g, '/') + '　' + termWdText(t.weekdays) +
       '<br>自動チェックアウト：<b style="color:var(--text)">' + (t.checkout_time ? String(t.checkout_time).slice(0, 5) : '通常（21:40）') + '</b>' +
@@ -85593,6 +85596,16 @@ async function termsSave() {
   const wd = e.weekdays.slice().sort((a, b) => a - b);
   showLoading('保存中...');
   try {
+    // ks287: ほかの期間と同じ名前なら止める（名前で上書きするので、前の期間が消えていた）
+    if (e.label !== e.origLabel) {
+      const lq = 'label=eq.' + encodeURIComponent(e.label) + '&select=label&limit=1';
+      const dup = await Promise.all([sbGet('schedule_terms', lq), sbGet('period_time_overrides', lq)]);
+      if (dup.some(r => r && r.length)) {
+        hideLoading();
+        alert('「' + e.label + '」という名前の期間がもうあります。\nこのまま保存すると前の期間が消えるので、止めました。\n名前を変える（例：' + e.label + ' ' + e.start_date.slice(0, 4) + '）か、前の期間を「✏️ 編集」で直してください。');
+        return;
+      }
+    }
     const row = { label: e.label, start_date: e.start_date, end_date: e.end_date, weekdays: wd.length ? wd : null, checkout_time: e.checkout_time || null, note: e.note || null, updated_at: new Date().toISOString() };
     if (e.origLabel && e.origLabel !== e.label) {
       await sbDelete('schedule_terms', 'label=eq.' + encodeURIComponent(e.origLabel));
