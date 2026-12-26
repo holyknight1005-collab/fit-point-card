@@ -274,7 +274,7 @@
       { id: 'ki3', plan_id: 'kp1', subject: '国語', material: '古文単語（fit古単）', how: '「じぶんで練習」で50語ずつ', due_date: add(today, 5), amount: '200語', sort_order: 3 }];
     d.kp_reports = [{ id: 'kr1', plan_id: 'kp1', item_id: 'ki1', student_id: 'u1', progress: 60, comment: '前の日の1周はできている', created_at: add(today, -2) + 'T12:00:00Z', checked_at: null, reply: null }];
     d.kp_templates = [{ id: 't1', name: '共テ直前（理系）', items: [] }]; d.kp_settings = [];
-    // ko30: プロフィール（u1 は紙から塾が入れた見本・u2 の家は「本人からでもよい」）
+    // ko30: プロフィール（u1 は紙から f i t が入れた見本・u2 の家は「本人からでもよい」）
     d.kp_student_info = [{ student_id: 'u1', section: 'exam', data: { choices: [{ kind: '国公立', rank: 1, univ: '見本大学', faculty: '工学部', dept: '機械工学科' }, { kind: '国公立', rank: 2, univ: '見本県立大学', faculty: '工学部', dept: null }], safety: '見本私立大学 理工学部（共テ利用）', required_subjects: ['英語', '数学ⅠA', '数学ⅡBC', '物理', '化学', '国語'], last_year: [{ univ: '見本大学', faculty: '工学部', dept: '機械工学科', result: '不合格' }, { univ: '見本私立大学', faculty: '理工学部', dept: null, result: '合格' }], kyotsu: { items: [], total: null, total_max: null } }, filled_on: add(today, -20), updated_at: add(today, -20) + 'T03:00:00Z', updated_by: '見本 先生' }, { student_id: 'u1', section: 'person', data: { kana: 'みほん たろう', birthday: '2007-05-03', high_school: '見本高校', hobby: 'サッカー観戦' }, filled_on: add(today, -20), updated_at: add(today, -20) + 'T03:00:00Z', updated_by: '見本 先生' }];
     d.kosotsu_family_profile = [{ student_id: 'u2', phone_model: 'iPhone 13', phone_color: '白', phone_case: '黒い手帳型', phone_photo: null, parent_tel: '090-0000-0000', tel_note: '平日の昼は母', contact_from: 'either', filled_by: 'parent', updated_at: add(today, -3) + 'T10:00:00Z', updated_by: '保護者' }];
 
