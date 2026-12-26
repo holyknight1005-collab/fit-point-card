@@ -7599,7 +7599,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261227ks284';   // ks284: 登録の2度押しで2件にならない・来塾から入塾の学年と部門をそろえる・名簿の CSV（Excel の文字・ない列はさわらない）（総点検の直し⑤）
+const APP_VERSION = '20261227ks285';   // ks285: 受講の終了を先の日付で入れても、その日までは生徒のカレンダー・出席・カルテ・売上に残す（総点検の直し⑥）
+// (ks284) const APP_VERSION = '20261227ks284';   // ks284: 登録の2度押しで2件にならない・来塾から入塾の学年と部門をそろえる・名簿の CSV（Excel の文字・ない列はさわらない）（総点検の直し⑤）
 // (ks283) const APP_VERSION = '20261227ks283';   // ks283: 総点検の直し④（請求書）：退塾した子は最後の日の次の月から請求に入れない（外した子は画面に出す）／講習の請求書で高1〜3に中1〜3が混ざらない（SQL なし）
 // (ks282) const APP_VERSION = '20261227ks282';   // ks282: 総点検の直し③（報告書）：報告書の入力は「授業・日付・学校」で1行（同じ日2コマで先の文が消える／学校別の報告書が直らない）・まとめ印刷に全部の学校の分／報告書の保存に失敗したら次の回へ進まない／監督報告を1つ出しても、ほかの書きかけが消えない（SQL なし）
 // (ks281) const APP_VERSION = '20261227ks281';   // ks281: 総点検の直し②（出欠・回番号）：同じ日2コマの授業で片方を保存してももう片方が欠席にならない／時間変更で限が変わったら出欠も一緒に動く／学校別の回がある授業で回番号を直しても他校・合同の回がずれない／出席表で月の最初の回より前の補習が消えない（SQL なし）
@@ -12199,6 +12200,22 @@ async function sbGetActiveEnrollments(query) {
   }
 }
 
+// ks285: 終了の日を先に決めた受講も、その日までは「受講中」として返す（生徒のカレンダー・出席率・カルテ・売上）。
+//   fitEnrUntil(行) … (授業, 日付) がその受講の終了日までなら true を返す関数
+async function sbGetEnrollmentsUntilEnd(query) {
+  const q = query.replace(/select=([^&]*)/, (m, c) => /(^|,)ended_on(,|$)/.test(c) ? m : 'select=' + c + ',ended_on');
+  let rows;
+  try { rows = await sbGetAll('class_enrollments', q + '&or=(ended_on.is.null,ended_on.gte.' + getTodayJST() + ')') || []; }
+  catch (e) { return sbGetActiveEnrollments(query); }
+  const best = new Map();   // 同じ授業×生徒が2行あれば、長い方だけ
+  rows.forEach(r => { const k = (r.class_master_id || '') + '|' + (r.student_id || ''), o = best.get(k); if (!o || (o.ended_on && (!r.ended_on || r.ended_on > o.ended_on))) best.set(k, r); });
+  return [...best.values()];
+}
+function fitEnrUntil(rows) {
+  const end = {}; (rows || []).forEach(r => { end[r.class_master_id] = r.ended_on || null; });
+  return (cid, date) => !end[cid] || String(date) <= String(end[cid]);
+}
+
 // 20261105ks37: 出欠の記録画面（一覧表・日付ごと・出欠一望）用。継続中に加えて、sinceDate 以降に終了した受講も返す。
 //   文系/理系の切り替えなどで受講を終了しても、終了までの出欠を見られる・直せるようにするため。
 //   同じ授業×生徒に継続中の行があれば、終了した行は返さない（期間は継続中の行で決まる）。
@@ -12812,7 +12829,7 @@ async function shouldShowSubjectApp(app) {
     // 授業指定：本人の受講授業(class_master_id)が指定に含まれれば表示
     const classTargetIds = targets.filter(function(t){ return t.scope === 'class'; }).map(function(t){ return t.target_id; });
     if (!classTargetIds.length) return false;
-    const enrollments = await sbGetActiveEnrollments('student_id=eq.' + currentStudent.id + '&select=class_master_id');
+    const enrollments = await sbGetEnrollmentsUntilEnd('student_id=eq.' + currentStudent.id + '&select=class_master_id');
     return enrollments.some(function(e){ return classTargetIds.indexOf(e.class_master_id) !== -1; });
   } catch (err) {
     return false;
@@ -12845,7 +12862,7 @@ function openPhysApp() { window.location.href = FIT_BASE + 'rika.html?s=phys'; }
 async function isTakingScience(word) {
   if (!currentStudent) return false;
   try {
-    const ids = (await sbGetActiveEnrollments('student_id=eq.' + currentStudent.id + '&select=class_master_id')).map(e => e.class_master_id).filter(Boolean);
+    const ids = (await sbGetEnrollmentsUntilEnd('student_id=eq.' + currentStudent.id + '&select=class_master_id')).map(e => e.class_master_id).filter(Boolean);
     if (!ids.length) return false;
     const cs = await sbGet('class_master', 'id=in.(' + ids.join(',') + ')&name=like.*' + encodeURIComponent(word) + '*&select=name') || [];
     return cs.some(c => !/化学変化|ブースター/.test(c.name));
@@ -12868,7 +12885,7 @@ async function checkMathAccess() {
   let ok = s.school === '高卒';
   if (!ok && s.school === '松山北' && /^[12]年$/.test(String(s.grade || '').trim())) {
     try {
-      const ids = (await sbGetActiveEnrollments('student_id=eq.' + s.id + '&select=class_master_id')).map(e => e.class_master_id).filter(Boolean);
+      const ids = (await sbGetEnrollmentsUntilEnd('student_id=eq.' + s.id + '&select=class_master_id')).map(e => e.class_master_id).filter(Boolean);
       if (ids.length) ok = (await sbGet('class_master', 'id=in.(' + ids.join(',') + ')&subject=like.*' + encodeURIComponent('数学') + '*&select=id&limit=1') || []).length > 0;
     } catch (e) { ok = false; }
   }
@@ -13137,7 +13154,7 @@ async function loadQuizNotice() {
   if (!card || !currentStudent) return;
   card.style.display = 'none';
   try {
-    const enrolls = await sbGetActiveEnrollments('student_id=eq.' + currentStudent.id + '&select=class_master_id');
+    const enrolls = await sbGetEnrollmentsUntilEnd('student_id=eq.' + currentStudent.id + '&select=class_master_id');
     const classIds = [...new Set(enrolls.map(e => e.class_master_id).filter(Boolean))];
     if (!classIds.length) return;
     const assigns = await sbGet('mini_quiz_assignments', 'class_master_id=in.(' + classIds.join(',') + ')&status=eq.open&select=id');
@@ -16267,7 +16284,7 @@ async function openStudentClassSchedule() {
   body.innerHTML = '<div style="font-size:13px;color:var(--muted);padding:10px">読み込み中…</div>';
   try {
     // 受講中の授業
-    const enr = await sbGetActiveEnrollments('student_id=eq.' + currentStudent.id + '&select=class_master_id') || [];
+    const enr = await sbGetEnrollmentsUntilEnd('student_id=eq.' + currentStudent.id + '&select=class_master_id') || [];
     const cmIds = [...new Set(enr.map(e => e.class_master_id).filter(Boolean))];
     if (!cmIds.length) { body.innerHTML = '<div style="font-size:13px;color:var(--muted);padding:10px">受講中の授業がありません。</div>'; return; }
     const cms = await sbGet('class_master', 'id=in.(' + cmIds.map(x => '"' + x + '"').join(',') + ')&select=id,name,subject,category') || [];
@@ -16275,7 +16292,7 @@ async function openStudentClassSchedule() {
     // セッション取得
     const _sp = await fitMyStuPlan();   // 20261014pl2: 4回選択で選んでいない回は出さない
     const sessions = (await sbGet('class_sessions', 'class_master_id=in.(' + cmIds.map(x => '"' + x + '"').join(',') + ')&select=class_master_id,session_date,period,start_time,end_time&order=session_date') || [])
-      .filter(s => fitPlanIn(_sp, s.class_master_id, currentStudent.id, s.session_date));
+      .filter(s => fitPlanIn(_sp, s.class_master_id, currentStudent.id, s.session_date) && fitEnrUntil(enr)(s.class_master_id, s.session_date));
     // 表示中の月（monthly の offset に合わせる）
     const now = new Date();
     const base = new Date(now.getFullYear(), now.getMonth() + monthOffset, 1);
@@ -39962,7 +39979,7 @@ async function renderRevTeacher() {
 
   // 受講中の登録
   let enrAll = [];
-  try { enrAll = await sbGetActiveEnrollments('select=class_master_id,student_id,is_provisional,lap_done,start_cycle_year,start_cycle_month,start_cycle_no') || []; }
+  try { enrAll = await sbGetEnrollmentsUntilEnd('select=class_master_id,student_id,is_provisional,lap_done,start_cycle_year,start_cycle_month,start_cycle_no') || []; }
   catch (e) { enrAll = []; }
 
   // ---------- 📘 通常 ----------
@@ -44776,7 +44793,7 @@ async function loadStuWeekGrid() {
     try { winterPendBand('week', firstISO, lastISO); } catch (e) {}   // ks137
 
     // 自分の受講クラス
-    const enr = await sbGetActiveEnrollments('student_id=eq.' + currentStudent.id +
+    const enr = await sbGetEnrollmentsUntilEnd('student_id=eq.' + currentStudent.id +
       '&select=class_master_id,preferred_period').catch(() => []) || [];
     const myClassIds = [...new Set(enr.map(e => e.class_master_id))];
     const prefOf = {};
@@ -44791,7 +44808,7 @@ async function loadStuWeekGrid() {
       masters = await sbGet('class_master',
         'id=in.(' + myClassIds.join(',') + ')&select=id,name,subject,color').catch(() => []) || [];
       const _sp = await fitMyStuPlan();   // 20261014pl2
-      sessions = sessions.filter(s => fitPlanIn(_sp, s.class_master_id, currentStudent.id, s.session_date));
+      sessions = sessions.filter(s => fitPlanIn(_sp, s.class_master_id, currentStudent.id, s.session_date) && fitEnrUntil(enr)(s.class_master_id, s.session_date));
     }
     const [checkins, myAppts] = await Promise.all([
       sbGet('checkins', 'student_id=eq.' + currentStudent.id +
@@ -46227,7 +46244,7 @@ async function loadTodayClasses() {
     }
 
     // 自分の受講登録を確認（preferred_period＝担当コマも取得）
-    const enrollments = await sbGetActiveEnrollments('student_id=eq.' + currentStudent.id + '&select=class_master_id,preferred_period');
+    const enrollments = await sbGetEnrollmentsUntilEnd('student_id=eq.' + currentStudent.id + '&select=class_master_id,preferred_period');
     const myClassIds = (enrollments || []).map(e => e.class_master_id);
     // 授業ごとの担当コマ。長文読解のように同じ授業が5限/6限の2コマある場合、
     // 自分が出るコマだけを表示する。未設定(null)の授業は従来どおり全コマ表示。
@@ -48043,7 +48060,7 @@ async function loadDetailCalendar() {
     return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0');
   }));
   try {
-    const enrollments = await sbGetActiveEnrollments('student_id=eq.' + detailStudent.id + '&select=class_master_id,class_master(id,name,subject)');
+    const enrollments = await sbGetEnrollmentsUntilEnd('student_id=eq.' + detailStudent.id + '&select=class_master_id,class_master(id,name,subject)');
     if (enrollments.length) {
       const classInfo = {};
       enrollments.forEach(e => {
@@ -48054,7 +48071,7 @@ async function loadDetailCalendar() {
       const _sp = await fitPlanMap(myClassIds);   // 20261014pl2: 4回選択で選んでいない回は出さない
       const sessions = (await sbGet('class_sessions',
         'class_master_id=in.(' + myClassIds.join(',') + ')&select=class_master_id,session_date,period&order=session_date') || [])
-        .filter(s => fitPlanIn(_sp, s.class_master_id, detailStudent.id, s.session_date));
+        .filter(s => fitPlanIn(_sp, s.class_master_id, detailStudent.id, s.session_date) && fitEnrUntil(enrollments)(s.class_master_id, s.session_date));
       const byDate = {};
       sessions.forEach(s => {
         const info = classInfo[s.class_master_id];
@@ -48194,7 +48211,7 @@ async function loadUnifiedCalendar() {
   unifiedSessions = [];
   unifiedMakeupMap = {};
   try {
-    const enrollments = await sbGetActiveEnrollments('student_id=eq.' + currentStudent.id + '&select=class_master_id,class_master(id,name,subject)');
+    const enrollments = await sbGetEnrollmentsUntilEnd('student_id=eq.' + currentStudent.id + '&select=class_master_id,class_master(id,name,subject)');
     if (enrollments.length) {
       const classInfo = {};
       enrollments.forEach(e => {
@@ -48205,7 +48222,7 @@ async function loadUnifiedCalendar() {
       const _sp = await fitMyStuPlan();   // 20261014pl2
       const sessions = (await sbGet('class_sessions',
         'class_master_id=in.(' + myClassIds.join(',') + ')&select=class_master_id,session_date,period&order=session_date') || [])
-        .filter(s => fitPlanIn(_sp, s.class_master_id, currentStudent.id, s.session_date));
+        .filter(s => fitPlanIn(_sp, s.class_master_id, currentStudent.id, s.session_date) && fitEnrUntil(enrollments)(s.class_master_id, s.session_date));
       const byDate = {};
       sessions.forEach(s => {
         const info = classInfo[s.class_master_id];
@@ -48359,7 +48376,7 @@ async function loadMyAttendance() {
   });
   try {
     // 受講授業
-    const enrollments = await sbGetActiveEnrollments('student_id=eq.' + currentStudent.id + '&select=class_master_id,class_master(id,name,subject)');
+    const enrollments = await sbGetEnrollmentsUntilEnd('student_id=eq.' + currentStudent.id + '&select=class_master_id,class_master(id,name,subject)');
     if (!enrollments.length) {
       box.style.display = 'none';
       return;
@@ -48381,7 +48398,7 @@ async function loadMyAttendance() {
       ')&select=class_master_id,session_date,period,start_time,end_time&order=session_date,period';
     if (since) sessQ += '&session_date=gte.' + since;
     const _sp = await fitMyStuPlan();   // 20261014pl2: 4回選択で選んでいない回は出席一覧に出さない（欠席にもしない）
-    const sessions = (await sbGet('class_sessions', sessQ) || []).filter(s => fitPlanIn(_sp, s.class_master_id, currentStudent.id, s.session_date));
+    const sessions = (await sbGet('class_sessions', sessQ) || []).filter(s => fitPlanIn(_sp, s.class_master_id, currentStudent.id, s.session_date) && fitEnrUntil(enrollments)(s.class_master_id, s.session_date));
 
     // 自分の出欠記録
     let attQ = 'student_id=eq.' + currentStudent.id +
@@ -49688,7 +49705,7 @@ async function loadCheckScreen() {
 // 今週、授業日が終わった（今日以前の）授業を取得
 async function loadFinishedClassesThisWeek(studentId, today) {
   // 受講中の授業
-  const enrolls = await sbGetActiveEnrollments('student_id=eq.' + studentId + '&select=class_master_id');
+  const enrolls = await sbGetEnrollmentsUntilEnd('student_id=eq.' + studentId + '&select=class_master_id');
   if (!enrolls.length) return [];
   const classIds = enrolls.map(e => e.class_master_id);
   // 授業日当日を含めて7日間ローリング：今日から6日前〜今日 の授業日を出す
@@ -66717,7 +66734,7 @@ async function karteLoadAttendance(sid) {
   if (!el) return;
   try {
     // 受講授業（class_enrollments 経由。有効なもの）
-    const enrollments = await sbGetActiveEnrollments('student_id=eq.' + sid + '&select=class_master_id,class_master(id,name,subject)');
+    const enrollments = await sbGetEnrollmentsUntilEnd('student_id=eq.' + sid + '&select=class_master_id,class_master(id,name,subject)');
     if (!enrollments || !enrollments.length) {
       el.innerHTML = karteSecShell('✅ 授業の出席率', '<div style="font-size:12px;color:var(--muted)">受講中の授業がありません。</div>');
       return;
