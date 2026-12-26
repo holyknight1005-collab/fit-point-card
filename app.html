@@ -24444,6 +24444,30 @@ function onExamFinishedToggle() {
   }
 }
 
+// ks287: 氏名を直したとき、苗字・名前（せい・めい）も同じ中身にそろえる（事務の「氏名整備」の一括保存で元の名前にもどらないように）
+function detailNameParts(full, fam, giv) {
+  const n = normalizeName(full);
+  if (!n) return null;   // 空にしたときはさわらない
+  if (fam && giv && normalizeName(fam + giv) === n) return null;   // もう合っている
+  const p = String(full).trim().split(/[\s\u3000]+/).filter(Boolean);
+  if (p.length === 2) return p;
+  const s = p.join('');
+  if (fam && s.length > fam.length && s.indexOf(fam) === 0) return [fam, s.slice(fam.length)];
+  if (giv && s.length > giv.length && s.slice(-giv.length) === giv) return [s.slice(0, -giv.length), giv];
+  return (fam || giv) ? [null, null] : null;   // 分けられない（氏名整備で「要修正」に出る）
+}
+// ks287: 名簿台帳に古い名前が1人分だけ残っていれば、名前を一緒に直す（同じ名前の別の子がいるときはさわらない）
+async function detailRenameRoster(oldName, newName, school, stuId) {
+  const on = normalizeName(oldName), nn = normalizeName(newName);
+  if (!on || !nn || on === nn) return;
+  const ros = (await sbGetAll('roster', 'select=id,name,school&is_active=eq.true') || []).filter(r => normalizeSchool(r.school) === normalizeSchool(school));
+  const hit = ros.filter(r => normalizeName(r.name) === on);
+  if (hit.length !== 1 || ros.some(r => normalizeName(r.name) === nn)) return;
+  const stu = await sbGetAll('students', 'select=id,name,school,inactive_reason') || [];
+  if (stu.some(s => s.id !== stuId && s.inactive_reason !== '除外' && normalizeName(s.name) === on && normalizeSchool(s.school) === normalizeSchool(school))) return;
+  await sbPatch('roster', 'id=eq.' + hit[0].id, { name: newName, name_norm: nn, updated_at: new Date().toISOString() });
+}
+
 async function saveStudentAttributes() {
   if (!detailStudent) return;
   const nameEl = document.getElementById('detail-name');
@@ -24480,9 +24504,14 @@ async function saveStudentAttributes() {
   try {
     const base = { name: name, name_kana: nameKana, gender: gender || null, club: club || null, birthday: birthday, school: school || null, grade: grade || null, school_detail: schoolDetail || null };
     if (division === '高校部' || division === '中学部' || division === '高卒部') base.division = division;
+    const oldName = detailStudent.name, oldSchool = detailStudent.school;   // ks287
+    const nParts = detailNameParts(name, detailStudent.family_name, detailStudent.given_name);
+    if (nParts) { base.family_name = nParts[0]; base.given_name = nParts[1]; }
+    const kParts = detailNameParts(nameKana, detailStudent.family_kana, detailStudent.given_kana);
+    if (kParts) { base.family_kana = kParts[0]; base.given_kana = kParts[1]; }
     const examFields = { exam_finished: examFinished, exam_finished_on: examOn, exam_finish_kind: examKind };
     // name_kana 列が無い旧環境向けに、base から name_kana を外した版も用意
-    const baseNoKana = Object.assign({}, base); delete baseNoKana.name_kana;
+    const baseNoKana = Object.assign({}, base); ['name_kana', 'family_name', 'given_name', 'family_kana', 'given_kana'].forEach(k => { delete baseNoKana[k]; });
     try {
       await sbPatch('students', 'id=eq.' + detailStudent.id, Object.assign({}, base, { membership_status: membership }, examFields));
       detailStudent.membership_status = membership;
@@ -24508,6 +24537,9 @@ async function saveStudentAttributes() {
         detailStudent.junior_high = jv.name || null; detailStudent.junior_high_code = jv.code || null;
       } catch (eJ) { console.warn('junior_high', eJ); }
     }
+    if (nParts) { detailStudent.family_name = nParts[0]; detailStudent.given_name = nParts[1]; }   // ks287
+    if (kParts) { detailStudent.family_kana = kParts[0]; detailStudent.given_kana = kParts[1]; }
+    try { await detailRenameRoster(oldName, name, oldSchool, detailStudent.id); } catch (eR) { console.warn('roster rename', eR); }
     detailStudent.name = name;
     detailStudent.name_kana = nameKana;
     detailStudent.gender = gender;
@@ -52911,6 +52943,8 @@ function nfJumpTo(id) {
 // 姓/名が空のとき、現在の氏名（全角スペース区切り）から推定して初期値にする
 function nfSplitName(s) {
   let fam = s.family_name || '', giv = s.given_name || '';
+  // ks287: 氏名のほうが新しく直されている（苗字・名前が古いまま残っている）ときは、氏名から分け直す
+  if ((fam || giv) && s.name && normalizeName(fam + giv) !== normalizeName(s.name)) { fam = ''; giv = ''; }
   if (!fam && !giv) {
     const nm = (s.name || '');
     const parts = nm.split('\u3000');
@@ -52923,6 +52957,7 @@ function nfSplitName(s) {
     }
   }
   let famk = s.family_kana || '', givk = s.given_kana || '';
+  if ((famk || givk) && s.name_kana && normalizeName(famk + givk) !== normalizeName(s.name_kana)) { famk = ''; givk = ''; }   // ks287
   if (!famk && !givk && s.name_kana) {
     const kp = s.name_kana.split('\u3000');
     if (kp.length === 2 && kp[0].trim() && kp[1].trim()) { famk = kp[0].trim(); givk = kp[1].trim(); }
