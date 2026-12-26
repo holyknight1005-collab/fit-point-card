@@ -12217,6 +12217,68 @@ function fitEnrUntil(rows) {
   const end = {}; (rows || []).forEach(r => { end[r.class_master_id] = r.ended_on || null; });
   return (cid, date) => !end[cid] || String(date) <= String(end[cid]);
 }
+// ks287: 生徒ひとりの出席（生徒アプリ・生徒の詳細・カルテ）で数える回だけ true。考え方は出欠一覧表（attInEnrollRange など）と同じ
+//   始めの回より前・終わりの日より後・担当コマ（5限/6限）でない回・ほかの学校の回 は数えない。rows は FIT_ENR_COLS を select した受講
+const FIT_ENR_COLS = 'class_master_id,preferred_period,start_cycle_year,start_cycle_month,start_cycle_no';
+const FIT_SESS_COLS = 'class_master_id,session_date,period,start_time,end_time,school,cycle_year,cycle_month,cycle_no';
+function fitMySessIn(rows, stu) {
+  const by = {}; (rows || []).forEach(r => { by[r.class_master_id] = r; });
+  return s => {
+    const r = by[s.class_master_id];
+    if (!r) return true;
+    if (r.ended_on && String(s.session_date) > String(r.ended_on)) return false;
+    const st = attCycleKey({ year: r.start_cycle_year, month: r.start_cycle_month, no: r.start_cycle_no });
+    const cy = attCycleKey({ year: s.cycle_year, month: s.cycle_month, no: s.cycle_no });
+    if (st != null && cy != null && cy < st) return false;
+    if (r.preferred_period != null && hasPer(s.period) && String(r.preferred_period) !== String(s.period)) return false;
+    return schoolScopeOfStudent(stu, s.school) !== 'out';
+  };
+}
+// ks287: その回が終わったか（今日の回は、終わりの時刻をすぎるまで「予定」。始まる前から欠席にしない）
+function fitSessDone(date, endTime) {
+  const today = getTodayJST();
+  if (date !== today) return date < today;
+  const e = jstTimeToMs(date, endTime);
+  return e != null && Date.now() >= e;
+}
+// ks287: 授業日の行 → [{date, classes:[{id,name,subject,period,end_time,multi}]}]。同じ授業が1日に2コマあれば別々に入れる（multi）
+function fitSessByDate(sessions, classInfo) {
+  const byDate = {};
+  sessions.forEach(s => {
+    const info = classInfo[s.class_master_id];
+    if (!info) return;
+    const day = byDate[s.session_date] || (byDate[s.session_date] = { date: s.session_date, classes: [] });
+    if (day.classes.some(c => c.id === info.id && perKey(c.period) === perKey(s.period))) return;
+    day.classes.push(Object.assign({}, info, { period: (s.period != null ? s.period : null), end_time: s.end_time }));
+  });
+  Object.values(byDate).forEach(d => d.classes.forEach(c => { c.multi = d.classes.filter(x => x.id === c.id).length > 1; }));
+  return Object.values(byDate);
+}
+// ks287: 出欠の記録 → { '授業|日付': 状態（2つあれば出席を優先）, '授業|日付|限': その限の状態 }
+function fitAttMapOf(atts) {
+  const m = {};
+  (atts || []).forEach(a => {
+    const key = a.class_master_id + '|' + a.session_date;
+    if (!m[key] || m[key] === 'absent') m[key] = a.status;
+    m[key + '|' + perKey(a.period)] = a.status;
+  });
+  return m;
+}
+// ks287: 1コマの状態。'ok' 出席 / 'ab' 欠席 / 'mk' 補習済み / 'mkw' 補習途中 / 'fut' これから（生徒のカレンダーと、スタッフの生徒の詳細で共用）
+function fitComaState(c, date, attMap, makeupMap, cameSet) {
+  const key = c.id + '|' + date;
+  const own = c.multi ? attMap[key + '|' + perKey(c.period)] : null;   // 同じ日に2コマあるときは、その限の記録を先に見る
+  if (own === 'present' || own === 'makeup') return 'ok';
+  const mk = makeupMap[key];
+  if (mk === 'approved') return 'mk';
+  if (mk === 'reported' || mk === 'pending' || mk === 'reserved') return 'mkw';
+  if (date > getTodayJST()) return 'fut';
+  const ms = own || attMap[key];
+  if (ms === 'present' || ms === 'makeup') return 'ok';
+  if (ms === 'absent') return 'ab';
+  if (!fitSessDone(date, c.end_time)) return 'fut';
+  return cameSet.has(date) ? 'ok' : 'ab';
+}
 
 // 20261105ks37: 出欠の記録画面（一覧表・日付ごと・出欠一望）用。継続中に加えて、sinceDate 以降に終了した受講も返す。
 //   文系/理系の切り替えなどで受講を終了しても、終了までの出欠を見られる・直せるようにするため。
@@ -48081,7 +48143,7 @@ async function loadDetailCalendar() {
     return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0');
   }));
   try {
-    const enrollments = await sbGetEnrollmentsUntilEnd('student_id=eq.' + detailStudent.id + '&select=class_master_id,class_master(id,name,subject)');
+    const enrollments = await sbGetEnrollmentsUntilEnd('student_id=eq.' + detailStudent.id + '&select=' + FIT_ENR_COLS + ',class_master(id,name,subject)');
     if (enrollments.length) {
       const classInfo = {};
       enrollments.forEach(e => {
@@ -48090,17 +48152,11 @@ async function loadDetailCalendar() {
       });
       const myClassIds = enrollments.map(e => e.class_master_id);
       const _sp = await fitPlanMap(myClassIds);   // 20261014pl2: 4回選択で選んでいない回は出さない
+      const inMine = fitMySessIn(enrollments, detailStudent);   // ks287
       const sessions = (await sbGet('class_sessions',
-        'class_master_id=in.(' + myClassIds.join(',') + ')&select=class_master_id,session_date,period&order=session_date') || [])
-        .filter(s => fitPlanIn(_sp, s.class_master_id, detailStudent.id, s.session_date) && fitEnrUntil(enrollments)(s.class_master_id, s.session_date));
-      const byDate = {};
-      sessions.forEach(s => {
-        const info = classInfo[s.class_master_id];
-        if (!info) return;
-        if (!byDate[s.session_date]) byDate[s.session_date] = { date: s.session_date, classes: [] };
-        if (!byDate[s.session_date].classes.some(c => c.id === info.id)) byDate[s.session_date].classes.push(info);
-      });
-      detailCalSessions = Object.values(byDate);
+        'class_master_id=in.(' + myClassIds.join(',') + ')&select=' + FIT_SESS_COLS + '&order=session_date,period') || [])
+        .filter(s => fitPlanIn(_sp, s.class_master_id, detailStudent.id, s.session_date) && inMine(s));
+      detailCalSessions = fitSessByDate(sessions, classInfo);
       try {
         const makeups = await sbGet('video_makeups',
           'student_id=eq.' + detailStudent.id + '&status=in.(reserved,reported,pending,approved)&select=class_master_id,session_date,status') || [];
@@ -48109,13 +48165,8 @@ async function loadDetailCalendar() {
       // スタッフ手動の出欠記録（session_attendance）。出欠はこれを最優先にする（来塾チェックイン忘れ対策）
       try {
         const atts = await sbGet('session_attendance',
-          'student_id=eq.' + detailStudent.id + '&select=class_master_id,session_date,status') || [];
-        atts.forEach(a => {
-          const key = a.class_master_id + '|' + a.session_date;
-          const prev = detailCalAttMap[key];
-          // 同日同クラスに複数記録があれば出席寄り（present/makeup）を優先
-          if (!prev || prev === 'absent') detailCalAttMap[key] = a.status;
-        });
+          'student_id=eq.' + detailStudent.id + '&select=class_master_id,session_date,period,status') || [];
+        detailCalAttMap = fitAttMapOf(atts);
       } catch(e) { /* テーブル未作成時は無視 */ }
     }
   } catch(e) { /* 授業なしでも続行 */ }
@@ -48131,33 +48182,19 @@ function changeDetailCalMonth(delta) {
 function detailGetDayStatus(dateISO, sess, todayISO) {
   const attendedDay = detailCalAttended.has(dateISO);
   if (sess) {
-    const isPast = dateISO <= todayISO;
-    // スタッフ手動の出欠記録（session_attendance）を最優先で判定
-    // present/makeup が1つでもあれば「出席扱い」、なければ absent 記録があるかを見る
-    let manualPresent = false, manualAbsent = false;
-    sess.classes.forEach(c => {
-      const ms = detailCalAttMap[c.id + '|' + dateISO];
-      if (ms === 'present' || ms === 'makeup') manualPresent = true;
-      else if (ms === 'absent') manualAbsent = true;
-    });
-    // 出席扱い：スタッフが present/makeup を記録 or（記録が無ければ）来塾チェックインあり
-    const treatedAttended = manualPresent || attendedDay;
-    let makeupInvolved = false, allFilled = true, anyPending = false, anyInProgress = false;
-    sess.classes.forEach(c => {
-      const st = detailCalMakeup[c.id + '|' + dateISO];
-      if (st === 'approved') { makeupInvolved = true; }
-      else if (st === 'reported' || st === 'pending') { makeupInvolved = true; anyPending = true; allFilled = false; }
-      else if (st === 'reserved') { makeupInvolved = true; anyInProgress = true; allFilled = false; }
-      else if (!treatedAttended) { allFilled = false; }
-    });
-    if (makeupInvolved) {
-      if (allFilled) return { bg:'#7B2D8B', color:'#fff', label:'補習完了', dashed:false };
-      const lbl = anyPending ? '確認待ち' : (anyInProgress ? '予約済み' : '補習途中');
+    // ks287: コマごとに見る（fitComaState）。出席と欠席がまじる日は半分ずつの色にする
+    const sts = sess.classes.map(c => fitComaState(c, dateISO, detailCalAttMap, detailCalMakeup, detailCalAttended));
+    const has = k => sts.indexOf(k) !== -1;
+    const mks = sess.classes.map(c => detailCalMakeup[c.id + '|' + dateISO]);
+    if (has('mk') || has('mkw')) {
+      if (!has('mkw') && !has('ab')) return { bg:'#7B2D8B', color:'#fff', label:'補習完了', dashed:false };
+      const lbl = (mks.indexOf('reported') !== -1 || mks.indexOf('pending') !== -1) ? '確認待ち' : (mks.indexOf('reserved') !== -1 ? '予約済み' : '補習途中');
       return { bg:'#E3D0EC', color:'#7B2D8B', label:lbl, dashed:true };
     }
-    if (!isPast) return { bg:'#B8C4D0', color:'#fff', label:'予定', dashed:false };
-    if (treatedAttended) return { bg:'var(--green-d)', color:'#fff', label:'出席', dashed:false };
-    return { bg:'#C75050', color:'#fff', label:'欠席', dashed:false };
+    if (has('ab') && has('ok')) return { bg:'linear-gradient(135deg,var(--green-d) 50%,#C75050 50%)', color:'#fff', label:'出席と欠席', dashed:false };
+    if (has('ab')) return { bg:'#C75050', color:'#fff', label:'欠席', dashed:false };
+    if (has('ok')) return { bg:'var(--green-d)', color:'#fff', label:'出席', dashed:false };
+    return { bg:'#B8C4D0', color:'#fff', label:'予定', dashed:false };
   }
   if (attendedDay) return { bg:'var(--orange)', color:'#fff', label:'来塾', dashed:false };
   return { bg:'var(--surface2)', color:'var(--text)', label:'', dashed:false };
@@ -48186,15 +48223,12 @@ function renderDetailCalMonth() {
     if (detailCalAttended.has(dateISO)) visitCount++;
   }
   Object.values(monthSessions).forEach(s => {
-    if (s.date <= todayISO) {
+    (s.classes || []).forEach(c => {   // ks287: 日ではなくコマで数える（これからの回は数えない・補習済みは出席に数える）
+      const st = fitComaState(c, s.date, detailCalAttMap, detailCalMakeup, detailCalAttended);
+      if (st === 'fut') return;
       pastCount++;
-      let manualPresent = false;
-      (s.classes || []).forEach(c => {
-        const ms = detailCalAttMap[c.id + '|' + s.date];
-        if (ms === 'present' || ms === 'makeup') manualPresent = true;
-      });
-      if (manualPresent || detailCalAttended.has(s.date)) attendedCount++;
-    }
+      if (st === 'ok' || st === 'mk') attendedCount++;
+    });
   });
   const sumEl = document.getElementById('detail-cal-summary');
   if (sumEl) {
@@ -48215,7 +48249,7 @@ function renderDetailCalMonth() {
     const isToday = dateISO === todayISO;
     const st = detailGetDayStatus(dateISO, sess, todayISO);
     const titleParts = [];
-    if (sess) titleParts.push(sess.classes.map(c => c.name).join('・') + (st.label ? '：' + st.label : ''));
+    if (sess) titleParts.push(sess.classes.map(c => c.name + (c.multi && hasPer(c.period) ? '（' + c.period + '限）' : '')).join('・') + (st.label ? '：' + st.label : ''));
     else if (st.label) titleParts.push(st.label);
     const title = titleParts.join(' / ').replace(/"/g, '&quot;');
     const border = isToday ? 'border:2px solid var(--orange);' : (st.dashed ? 'border:1.5px dashed #7B2D8B;' : '');
@@ -48232,7 +48266,7 @@ async function loadUnifiedCalendar() {
   unifiedSessions = [];
   unifiedMakeupMap = {};
   try {
-    const enrollments = await sbGetEnrollmentsUntilEnd('student_id=eq.' + currentStudent.id + '&select=class_master_id,class_master(id,name,subject)');
+    const enrollments = await sbGetEnrollmentsUntilEnd('student_id=eq.' + currentStudent.id + '&select=' + FIT_ENR_COLS + ',class_master(id,name,subject)');
     if (enrollments.length) {
       const classInfo = {};
       enrollments.forEach(e => {
@@ -48241,17 +48275,11 @@ async function loadUnifiedCalendar() {
       });
       const myClassIds = enrollments.map(e => e.class_master_id);
       const _sp = await fitMyStuPlan();   // 20261014pl2
+      const inMine = fitMySessIn(enrollments, currentStudent);   // ks287
       const sessions = (await sbGet('class_sessions',
-        'class_master_id=in.(' + myClassIds.join(',') + ')&select=class_master_id,session_date,period&order=session_date') || [])
-        .filter(s => fitPlanIn(_sp, s.class_master_id, currentStudent.id, s.session_date) && fitEnrUntil(enrollments)(s.class_master_id, s.session_date));
-      const byDate = {};
-      sessions.forEach(s => {
-        const info = classInfo[s.class_master_id];
-        if (!info) return;
-        if (!byDate[s.session_date]) byDate[s.session_date] = { date: s.session_date, classes: [] };
-        if (!byDate[s.session_date].classes.some(c => c.id === info.id)) byDate[s.session_date].classes.push(Object.assign({}, info, { period: (s.period != null ? s.period : null) }));
-      });
-      unifiedSessions = Object.values(byDate);
+        'class_master_id=in.(' + myClassIds.join(',') + ')&select=' + FIT_SESS_COLS + '&order=session_date,period') || [])
+        .filter(s => fitPlanIn(_sp, s.class_master_id, currentStudent.id, s.session_date) && inMine(s));
+      unifiedSessions = fitSessByDate(sessions, classInfo);
       // 20261108ks48: 授業ごとの札の色（授業名の順で固定）
       unifiedClassColor = {};
       const U2_COLORS = ['#F08A3C','#4FA36C','#5B8FD6','#B46DC8','#E06A8A','#2BA3A3','#C9A227','#7C8DA6'];
@@ -48291,13 +48319,8 @@ async function loadUnifiedCalendar() {
   unifiedAttMap = {};
   try {
     const myAtts = await sbGet('session_attendance',
-      'student_id=eq.' + currentStudent.id + '&select=class_master_id,session_date,status') || [];
-    myAtts.forEach(a => {
-      // 同日同クラスに複数記録があった場合は、出席寄り（present/makeup）を優先
-      const key = a.class_master_id + '|' + a.session_date;
-      const prev = unifiedAttMap[key];
-      if (!prev || prev === 'absent') unifiedAttMap[key] = a.status;
-    });
+      'student_id=eq.' + currentStudent.id + '&select=class_master_id,session_date,period,status') || [];
+    unifiedAttMap = fitAttMapOf(myAtts);   // ks287: 限ごとの記録も持つ
   } catch(e) { /* テーブル未作成時などは無視 */ }
 
   // --- イベント ---
@@ -48397,7 +48420,7 @@ async function loadMyAttendance() {
   });
   try {
     // 受講授業
-    const enrollments = await sbGetEnrollmentsUntilEnd('student_id=eq.' + currentStudent.id + '&select=class_master_id,class_master(id,name,subject)');
+    const enrollments = await sbGetEnrollmentsUntilEnd('student_id=eq.' + currentStudent.id + '&select=' + FIT_ENR_COLS + ',class_master(id,name,subject)');
     if (!enrollments.length) {
       box.style.display = 'none';
       return;
@@ -48411,15 +48434,18 @@ async function loadMyAttendance() {
     const myClassIds = enrollments.map(e => e.class_master_id).filter(Boolean);
     if (!myClassIds.length) { box.style.display = 'none'; return; }
 
-    const since = myAttPeriodSince();
+    const listSince = myAttPeriodSince();   // 一覧に出す期間
     const todayStr = getTodayJST();
+    const lim30 = new Date(Date.now() + 9 * 3600000 - 30 * 86400000).toISOString().slice(0, 10);
+    const since = (listSince && listSince > lim30) ? lim30 : listSince;   // ks287: 「この30日の欠席」のお知らせ用に、月が変わっても30日前から取る
 
     // 予定された全セッション（未来も含む）
     let sessQ = 'class_master_id=in.(' + myClassIds.join(',') +
-      ')&select=class_master_id,session_date,period,start_time,end_time&order=session_date,period';
+      ')&select=' + FIT_SESS_COLS + '&order=session_date,period';
     if (since) sessQ += '&session_date=gte.' + since;
     const _sp = await fitMyStuPlan();   // 20261014pl2: 4回選択で選んでいない回は出席一覧に出さない（欠席にもしない）
-    const sessions = (await sbGet('class_sessions', sessQ) || []).filter(s => fitPlanIn(_sp, s.class_master_id, currentStudent.id, s.session_date) && fitEnrUntil(enrollments)(s.class_master_id, s.session_date));
+    const inMine = fitMySessIn(enrollments, currentStudent);   // ks287: 始めの回より前などは数えない
+    const sessions = (await sbGet('class_sessions', sessQ) || []).filter(s => fitPlanIn(_sp, s.class_master_id, currentStudent.id, s.session_date) && inMine(s));
 
     // 自分の出欠記録
     let attQ = 'student_id=eq.' + currentStudent.id +
@@ -48460,14 +48486,14 @@ async function loadMyAttendance() {
       apps.forEach(a => appealSet.add(a.class_master_id + '|' + a.session_date + '|' + perKey(a.period)));
     } catch (e) { /* テーブル未作成は無視 */ }
 
-    renderMyAttendance(sessions, classInfo, atts, myCheckins, makeupSet, todayStr, appealSet);
+    renderMyAttendance(sessions, classInfo, atts, myCheckins, makeupSet, todayStr, appealSet, listSince);
   } catch (e) {
     classesEl.innerHTML = '<div style="font-size:12px;color:var(--red);padding:8px">出席データの読み込みに失敗しました。</div>';
     summaryEl.innerHTML = '';
   }
 }
 
-function renderMyAttendance(sessions, classInfo, atts, checkins, makeupSet, todayStr, appealSet) {
+function renderMyAttendance(sessions, classInfo, atts, checkins, makeupSet, todayStr, appealSet, listSince) {
   const classesEl = document.getElementById('myatt-classes');
   const summaryEl = document.getElementById('myatt-summary');
   appealSet = appealSet || new Set();
@@ -48484,16 +48510,17 @@ function renderMyAttendance(sessions, classInfo, atts, checkins, makeupSet, toda
   checkins.forEach(c => {
     if (!ciByDate[c.checkin_date]) ciByDate[c.checkin_date] = [];
     const inMs = c.created_at ? new Date(c.created_at).getTime() : null;
-    const outMs = c.checkout_time ? new Date(c.checkout_time).getTime() : null;
+    const outMs = c.checkout_time ? new Date(c.checkout_time).getTime() : (c.checkin_date === todayStr ? Date.now() : null);   // ks287: 今日まだいる子は、今までいたとみる
     if (inMs) ciByDate[c.checkin_date].push({ inMs, outMs });
   });
 
   // 1セッションの自分の状態を返す: 'present'|'absent'|'planned'
   function statusOf(s) {
-    const isPast = s.session_date <= todayStr;
+    const isPast = fitSessDone(s.session_date, s.end_time);   // ks287: 今日の回は終わるまで「予定」
     const k = s.class_master_id + '|' + s.session_date + '|' + perKey(s.period);
-    if (attMap[k]) return attMap[k].status; // 手動記録優先
-    if (makeupSet.has(s.class_master_id + '|' + s.session_date)) return 'present'; // 補習承認
+    const made = makeupSet.has(s.class_master_id + '|' + s.session_date);
+    if (attMap[k] && !(made && attMap[k].status === 'absent')) return attMap[k].status; // 手動記録優先
+    if (made) return 'makeup'; // 補習承認（ks287: 欠席の記録より先に見る）
     if (!isPast) return 'planned';
     // 過去で未記録 → 来塾から自動判定
     if (s.start_time && s.end_time) {
@@ -48539,6 +48566,12 @@ function renderMyAttendance(sessions, classInfo, atts, checkins, makeupSet, toda
     }));
     stuShowAbsentNotice(abs);
   } catch (e) {}
+
+  // ks287: ここから下の一覧は、選んだ期間の分だけ
+  if (listSince) Object.keys(byClass).forEach(cid => {
+    byClass[cid].rows = byClass[cid].rows.filter(r => r.s.session_date >= listSince);
+    if (!byClass[cid].rows.length) delete byClass[cid];
+  });
 
   // 全体集計（過去＝present/makeup/absentのみ。plannedは母数に含めない）
   let totPresent = 0, totMakeup = 0, totAbsent = 0, totPlanned = 0;
@@ -48783,16 +48816,7 @@ function ucal2ToggleHoliday() {
 }
 // 授業1コマの状態：'ok' 出席 / 'ab' 欠席 / 'mk' 補習済み / 'mkw' 補習途中 / 'fut' これから
 function ucal2ClassState(c, dateISO, todayISO) {
-  const mk = unifiedMakeupMap[c.id + '|' + dateISO];
-  if (mk === 'approved') return 'mk';
-  if (mk === 'reported' || mk === 'pending' || mk === 'reserved') return 'mkw';
-  if (dateISO > todayISO) return 'fut';
-  const ms = unifiedAttMap[c.id + '|' + dateISO];
-  if (ms === 'present' || ms === 'makeup') return 'ok';
-  if (ms === 'absent') return 'ab';
-  if (unifiedAttendedDates.has(dateISO)) return 'ok';
-  if (dateISO === todayISO) return 'fut';   // 今日はまだ欠席にしない
-  return 'ab';
+  return fitComaState(c, dateISO, unifiedAttMap, unifiedMakeupMap, unifiedAttendedDates);   // ks287
 }
 function ucal2Esc(t) { return String(t == null ? '' : t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
@@ -48834,18 +48858,15 @@ function renderUnifiedMonth() {
     if (dt.getFullYear() === year && dt.getMonth() === month) monthSessions[dt.getDate()] = s;
   });
 
-  // サマリー（今日までの授業日のうち、出席扱いの日）
+  // サマリー（ks287: 日ではなくコマで数える。これからの回は数えない・補習済みは出席に数える）
   let attendedCount = 0, pastCount = 0;
   Object.values(monthSessions).forEach(s => {
-    if (s.date <= todayISO) {
+    (s.classes || []).forEach(c => {
+      const st = ucal2ClassState(c, s.date, todayISO);
+      if (st === 'fut') return;
       pastCount++;
-      let manualPresent = false;
-      (s.classes || []).forEach(c => {
-        const ms = unifiedAttMap[c.id + '|' + s.date];
-        if (ms === 'present' || ms === 'makeup') manualPresent = true;
-      });
-      if (unifiedAttendedDates.has(s.date) || manualPresent) attendedCount++;
-    }
+      if (st === 'ok' || st === 'mk') attendedCount++;
+    });
   });
   const rate = pastCount ? Math.round(attendedCount / pastCount * 100) : 0;
   document.getElementById('unified-cal-summary').textContent =
@@ -48887,8 +48908,11 @@ function renderUnifiedMonth() {
         const pa = hasPer(a.period) ? a.period : 99, pb = hasPer(b.period) ? b.period : 99;
         return pa - pb;
       });
+      const shown = new Set();
       sorted.forEach(c => {
         const stt = ucal2ClassState(c, dateISO, todayISO);
+        if (shown.has(c.id + stt)) return;   // ks287: 同じ授業が2コマで状態も同じなら札は1つ
+        shown.add(c.id + stt);
         const col = unifiedClassColor[c.id] || '#F08A3C';
         const txt = (stt === 'ab' ? '休 ' : '') + (c.name || '授業');
         chips.push('<span class="u2-chip ' + stt + '" style="background:' + col + '" title="' + ucal2Esc(txt) + '">' + ucal2Esc(txt) + '</span>');
@@ -48993,11 +49017,9 @@ async function openDayModal(dateISO) {
     body += '<div><div style="font-size:12px;font-weight:700;color:#7B2D8B;margin-bottom:6px">📋 授業</div>';
     // 20261108ks48: 出欠はカレンダーと同じ判定（スタッフの出欠記録を優先）。時限順に並べる
     const items = sess.classes.slice().sort((a, b) => (hasPer(a.period) ? a.period : 99) - (hasPer(b.period) ? b.period : 99)).map(c => {
-      let st = unifiedMakeupMap[c.id + '|' + dateISO];
-      if (!st) {
-        const k2 = ucal2ClassState(c, dateISO, todayISO);
-        st = (k2 === 'ok') ? 'attended' : (k2 === 'ab' ? 'absent' : 'future');
-      }
+      const k2 = ucal2ClassState(c, dateISO, todayISO);   // ks287: 同じ日に2コマあれば、限ごとに見る
+      const st = (k2 === 'mk' || k2 === 'mkw') ? unifiedMakeupMap[c.id + '|' + dateISO]
+        : ((k2 === 'ok') ? 'attended' : (k2 === 'ab' ? 'absent' : 'future'));
       return { id: c.id, name: c.name, subject: c.subject, status: st, period: c.period };
     });
     body += items.map(it => {
@@ -49483,7 +49505,7 @@ async function reserveMakeupSelected() {
   const checks = Array.from(document.querySelectorAll('.makeup-coma-check:checked'));
   if (!checks.length) { showToast('予約する授業を選んでください', 'info'); return; }
   const dateISO = makeupModalDate;
-  const classIds = checks.map(c => c.value);
+  const classIds = [...new Set(checks.map(c => c.value))];   // ks287: 同じ授業の2コマを選んでも補習は1件
   // 予約フォーム（LIFF）を開く
   window.open(VIDEO_RESERVE_URL, '_blank');
   // 予約できたか確認してから reserved 保存
@@ -49726,16 +49748,18 @@ async function loadCheckScreen() {
 // 今週、授業日が終わった（今日以前の）授業を取得
 async function loadFinishedClassesThisWeek(studentId, today) {
   // 受講中の授業
-  const enrolls = await sbGetEnrollmentsUntilEnd('student_id=eq.' + studentId + '&select=class_master_id');
+  const enrolls = await sbGetEnrollmentsUntilEnd('student_id=eq.' + studentId + '&select=' + FIT_ENR_COLS);
   if (!enrolls.length) return [];
   const classIds = enrolls.map(e => e.class_master_id);
   // 授業日当日を含めて7日間ローリング：今日から6日前〜今日 の授業日を出す
   const d = new Date(today + 'T00:00:00+09:00');
   d.setDate(d.getDate() - 6);
   const since = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
-  const sessions = await sbGet('class_sessions',
+  const inMine = fitMySessIn(enrolls, currentStudent), seen = new Set();   // ks287: 同じ授業が1日に2コマでも、復習は1つ
+  const sessions = (await sbGet('class_sessions',
     'class_master_id=in.(' + classIds.join(',') + ')&session_date=gte.' + since +
-    '&session_date=lte.' + today + '&select=class_master_id,session_date&order=session_date') || [];
+    '&session_date=lte.' + today + '&select=' + FIT_SESS_COLS + '&order=session_date') || [])
+    .filter(s => { const k = s.class_master_id + '|' + s.session_date; if (!inMine(s) || seen.has(k)) return false; seen.add(k); return true; });
   if (!sessions.length) return [];
   // 授業名を取得
   const uniqIds = Array.from(new Set(sessions.map(s => s.class_master_id)));
@@ -66755,7 +66779,7 @@ async function karteLoadAttendance(sid) {
   if (!el) return;
   try {
     // 受講授業（class_enrollments 経由。有効なもの）
-    const enrollments = await sbGetEnrollmentsUntilEnd('student_id=eq.' + sid + '&select=class_master_id,class_master(id,name,subject)');
+    const enrollments = await sbGetEnrollmentsUntilEnd('student_id=eq.' + sid + '&select=' + FIT_ENR_COLS + ',class_master(id,name,subject)');
     if (!enrollments || !enrollments.length) {
       el.innerHTML = karteSecShell('✅ 授業の出席率', '<div style="font-size:12px;color:var(--muted)">受講中の授業がありません。</div>');
       return;
@@ -66769,8 +66793,9 @@ async function karteLoadAttendance(sid) {
     if (!myClassIds.length) { el.innerHTML = karteSecShell('✅ 授業の出席率', '<div style="font-size:12px;color:var(--muted)">受講中の授業がありません。</div>'); return; }
     const todayStr = getTodayJST();
     // 予定セッション
-    const sessions = await sbGet('class_sessions',
-      'class_master_id=in.(' + myClassIds.join(',') + ')&select=class_master_id,session_date,period,start_time,end_time&order=session_date,period') || [];
+    const inMine = fitMySessIn(enrollments, (typeof karteStudent === 'object' && karteStudent && karteStudent.id === sid) ? karteStudent : null);   // ks287: 始めの回より前などは数えない
+    const sessions = (await sbGet('class_sessions',
+      'class_master_id=in.(' + myClassIds.join(',') + ')&select=' + FIT_SESS_COLS + '&order=session_date,period') || []).filter(inMine);
     // 出欠記録
     const atts = await sbGet('session_attendance',
       'student_id=eq.' + sid + '&class_master_id=in.(' + myClassIds.join(',') + ')&select=class_master_id,session_date,period,status,note') || [];
@@ -66799,16 +66824,17 @@ async function karteLoadAttendance(sid) {
     myCheckins.forEach(c => {
       if (!ciByDate[c.checkin_date]) ciByDate[c.checkin_date] = [];
       const inMs = c.created_at ? new Date(c.created_at).getTime() : null;
-      const outMs = c.checkout_time ? new Date(c.checkout_time).getTime() : null;
+      const outMs = c.checkout_time ? new Date(c.checkout_time).getTime() : (c.checkin_date === todayStr ? Date.now() : null);   // ks287: 今日まだいる子は、今までいたとみる
       if (inMs) ciByDate[c.checkin_date].push({ inMs, outMs });
     });
     // マーク種別: 'present'|'video'|'makeup'|'absent'|'planned'
     // 手入力(session_attendance)を最優先。次にビデオ補習。未実施は planned。過去で記録なしは来塾から自動判定。
     function karteMarkOf(s) {
-      const isPast = s.session_date <= todayStr;
+      const isPast = fitSessDone(s.session_date, s.end_time);   // ks287: 今日の回は終わるまで「未実施」
       const k = s.class_master_id + '|' + s.session_date + '|' + perKey(s.period);
-      if (attMap[k]) return attMap[k].status; // 'present'|'makeup'|'absent'
-      if (makeupSet.has(s.class_master_id + '|' + s.session_date)) return 'video';
+      const made = makeupSet.has(s.class_master_id + '|' + s.session_date);
+      if (attMap[k] && !(made && attMap[k].status === 'absent')) return attMap[k].status; // 'present'|'makeup'|'absent'
+      if (made) return 'video';   // ks287: 承認ずみのビデオ補習は、欠席の記録より先に見る
       if (!isPast) return 'planned';
       if (s.start_time && s.end_time) {
         const startMs = jstTimeToMs(s.session_date, s.start_time);
@@ -66835,17 +66861,22 @@ async function karteLoadAttendance(sid) {
     }
     // 授業×日付でマークを1つに集約（同日に5限/6限など複数行がある授業対策：出席優先で1マーク）
     const MARK_RANK = { present: 5, video: 4, makeup: 3, absent: 2, planned: 1 };
-    const cellMap = {}; // cid|date -> mark
+    // ks287: ただし、同じ日の2コマの両方に出欠の記録があるときは、限ごとに別のマークにする
+    const recN = {};
+    sessions.forEach(s => { const d = s.class_master_id + '|' + s.session_date; if (attMap[d + '|' + perKey(s.period)]) recN[d] = (recN[d] || 0) + 1; });
+    const cellMap = {}; // cid|date（|限） -> mark
     sessions.forEach(s => {
       const cid = s.class_master_id;
       if (!classInfo[cid]) return;
-      const key = cid + '|' + s.session_date;
+      const d = cid + '|' + s.session_date, pk = perKey(s.period);
+      if (recN[d] > 1 && !attMap[d + '|' + pk]) return;
+      const key = d + (recN[d] > 1 ? '|' + pk : '');
       const m = karteMarkOf(s);
       if (!cellMap[key] || (MARK_RANK[m] || 0) > (MARK_RANK[cellMap[key]] || 0)) cellMap[key] = m;
     });
     const rows = Object.keys(cellMap).map(key => {
-      const i = key.indexOf('|');
-      return { cid: key.slice(0, i), date: key.slice(i + 1), mark: cellMap[key] };
+      const x = key.split('|');
+      return { cid: x[0], date: x[1], period: x[2] || '', mark: cellMap[key] };
     });
     const classes = myClassIds.map(cid => classInfo[cid]).filter(Boolean);
     karteAttData = { classes, rows };
@@ -67018,7 +67049,7 @@ function renderKarteAttendance() {
     const noHead = cellsForClass.map((r, i) =>
       '<th style="padding:3px 6px;font-size:9px;font-weight:700;color:var(--muted);border:1px solid var(--border);white-space:nowrap">' + (i + 1) + '</th>').join('');
     const dayHead = cellsForClass.map(r =>
-      '<td style="padding:3px 6px;font-size:9px;color:#555;border:1px solid var(--border);white-space:nowrap;text-align:center">' + ivFmtDate(r.date) + '</td>').join('');
+      '<td style="padding:3px 6px;font-size:9px;color:#555;border:1px solid var(--border);white-space:nowrap;text-align:center">' + ivFmtDate(r.date) + (r.period ? '<br>' + escapeHtml(r.period) + '限' : '') + '</td>').join('');
     const markRow = cellsForClass.map(r => karteAttMarkCell(r.mark, r.mark === 'planned')).join('');
     const summary = '出席' + p + (v ? '・ビデオ' + v : '') + (mk ? '・補習' + mk : '') + '・欠席' + ab;
     return '<div style="margin-bottom:16px">' +
