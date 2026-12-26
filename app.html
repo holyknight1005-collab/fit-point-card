@@ -39876,6 +39876,20 @@ function revSeasonFee(cat, koma) {
   return 0;
 }
 
+// ks287: 生徒1人の時期別の料金。冬期講習2026 の高校部は請求書と同じ料金（ivFeeCourses・ivFeeKoma3）、ほかは revSeasonFee
+//   stu＝{ grade, division }、koma＝合計コマ、cls＝講座の数。割引（ダブル受講など）は入れない
+function seasonWin26Grade(cat, year, stu) {
+  if (cat !== 'winter' || Number(year) !== 2026 || !stu || (stu.division || '高校部') !== '高校部') return '';
+  return ivGradeNum(stu.grade).charAt(0);
+}
+function seasonStuFee(cat, year, stu, koma, cls) {
+  const g = seasonWin26Grade(cat, year, stu);
+  if (g === '1' || g === '2') return ivFeeCourses(cls);
+  if (g === '3') return ivFeeKoma3(koma);
+  return revSeasonFee(cat, koma);
+}
+const SEASON_WIN26_NOTE = '冬期講習2026は請求書と同じ料金（高1・2＝1講座10,000円・2講座18,000円・3講座25,000円・4講座から1講座ごとに＋5,000円／高3＝4回14,000円・6回21,000円・8回28,000円・10回32,000円・12回36,000円・そこから2回ごとに＋3,000円）';
+
 // 20261024ks17: 講師別（時期別）の表示区分。'all' または CLASS_CATEGORIES の key
 let revSeasonCat = 'all';
 let revSeasonData = null;
@@ -39942,7 +39956,7 @@ function revSeasonHtml() {
   html += '<div style="font-size:10px;color:var(--muted);line-height:1.6;margin-bottom:8px">'
     + '※ 上のボタンで区分（共通テスト対策・夏期講習など）ごとに切り替えられます。<br>'
     + '※ <b>人×コマ</b>＝受講生ごとに、その子が出るコマ数を足したもの（理科の4回選択の子は選んだ回だけ）。コマ数＝授業日登録の授業日の数（補習は除く・これからの予定も含む）。<br>'
-    + '※ <b>売上</b>（参考）：生徒ごとに、その区分で出る合計コマから料金を出します（共通テスト対策＝1コマ4,000円・40コマ13万円・そこから2コマごとに＋6,000円／夏期・冬期・春期＝講習の料金表 4回15,000円〜28回74,000円・表にない回数は1つ下の段）。その料金を、その子が取っている<b>教科の数で均等</b>に割り、教科の中ではその子の授業で均等、授業の中では担当講師で均等に分けます。定期テスト対策・その他は料金がないので「—」。<br>'
+    + '※ <b>売上</b>（参考）：生徒ごとに、その区分で出る合計コマから料金を出します（共通テスト対策＝1コマ4,000円・40コマ13万円・そこから2コマごとに＋6,000円／夏期・冬期・春期＝講習の料金表 4回15,000円〜28回74,000円・表にない回数は1つ下の段。' + SEASON_WIN26_NOTE + '。割引は入れない）。その料金を、その子が取っている<b>教科の数で均等</b>に割り、教科の中ではその子の授業で均等、授業の中では担当講師で均等に分けます。定期テスト対策・その他は料金がないので「—」。<br>'
     + '※ 英語の講座は、講師個人に分けず全部「英語部」にまとめています。ほかの教科で複数講師の授業は、それぞれの講師に人数・授業数を入れます（合計は授業ごとの数）。<br>'
     + '※ 高校部の生徒が対象です（時期別のみの子を含む。高卒部の浪人生は入れていません）。</div>';
   return html;
@@ -39992,8 +40006,9 @@ async function renderRevTeacher() {
 
   // 高校部の生徒（除外は弾く）
   let allStu = [];
-  try { allStu = await sbGet('students', 'is_active=eq.true&division=eq.' + encodeURIComponent('高校部') + '&select=id,inactive_reason,withdraw_status,withdraw_effective_date,division,membership_status') || []; } catch (e) {}
+  try { allStu = await sbGet('students', 'is_active=eq.true&division=eq.' + encodeURIComponent('高校部') + '&select=id,grade,inactive_reason,withdraw_status,withdraw_effective_date,division,membership_status') || []; } catch (e) {}
   allStu = allStu.filter(s => (s.division || '高校部') === '高校部' && s.inactive_reason !== '除外');
+  const stuById = {}; allStu.forEach(s => { stuById[s.id] = s; });   // ks287: 冬期講習2026 の料金は学年で決まる
   // 通常：月謝の計算と同じ（在籍中・時期別のみ会員を除く）
   const validStu = new Set(allStu.filter(s => isEnrolledNow(s) && s.membership_status !== '時期別のみ').map(s => s.id));
   // 時期別：時期別のみ会員も含める（体験・デモは除く）
@@ -40092,12 +40107,12 @@ async function renderRevTeacher() {
   enrSeason.forEach(e => {
     const cat = cmById[e.class_master_id].category;
     const key = e.student_id + '|' + cat;
-    const o = stuCat[key] || (stuCat[key] = { cat, koma: 0, cls: [] });
+    const o = stuCat[key] || (stuCat[key] = { cat, sid: e.student_id, koma: 0, cls: [] });
     o.koma += stuKoma(e); o.cls.push(e.class_master_id);
   });
   Object.keys(stuCat).forEach(key => {
     const o = stuCat[key];
-    const fee = revSeasonFee(o.cat, o.koma);
+    const fee = seasonStuFee(o.cat, fy, stuById[o.sid], o.koma, o.cls.length);   // ks287
     if (!fee) return;
     cTot(o.cat).amt += fee;
     const bySubj = {};
@@ -40531,6 +40546,14 @@ function kshFee(n) {
   return KSH_FEE[lo];
 }
 function kshFeeIsExact(n) { return !!(n > 0 && KSH_FEE[n] != null); }
+// ks287: 講習状況の表も、上のカード・請求書と同じ料金で出す（共通テスト対策が夏期の料金表で計算されていた）
+function kshStuFee(stu, koma, cls) { return seasonStuFee(kshCategory, kshYear, stu, koma, cls); }
+function kshFeeNote() {
+  if (kshCategory === 'common_test') return '※ 料金は 1コマ4,000円・40コマで13万円・そこから2コマごとに＋6,000円の概算です。割引は入っていません。';
+  if (kshCategory === 'winter' && Number(kshYear) === 2026) return '※ ' + SEASON_WIN26_NOTE + 'の概算です。割引は入っていません。';
+  if (['summer', 'winter', 'spring'].indexOf(kshCategory) === -1) return '※ この区分には料金表がないので、料金は0円で出ます。';
+  return '※ 料金は基本料金表（4回=15,000円〜28回=74,000円）にもとづく概算です。表にない回数は直下の段を適用しています。';
+}
 
 let kshCategory = 'summer';
 let kshTab = 'school';
@@ -40568,7 +40591,7 @@ async function reloadKoushuAnalysis() {
     const yq = (kshYear != null) ? ('&school_year=eq.' + encodeURIComponent(kshYear)) : '';
     const classes = await sbGet('class_master',
       'category=eq.' + encodeURIComponent(kshCategory) + yq +
-      '&select=id,name,subject,grade_level,total_sessions,is_active,school_year&order=subject,name').catch(() => []) || [];
+      '&select=id,name,subject,grade_level,total_sessions,is_active,school_year,division&order=subject,name').catch(() => []) || [];
     let enrolls = [];
     if (classes.length) {
       const ids = classes.map(c => c.id).join(',');
@@ -40589,11 +40612,12 @@ async function reloadKoushuAnalysis() {
 function kshComputePerStudent() {
   const byClass = {};
   (kshData.classes || []).forEach(c => { byClass[c.id] = c; });
-  const sess = {}, unknown = {}, taken = {}, provOnly = {}, hasFixed = {};
+  const sess = {}, unknown = {}, taken = {}, provOnly = {}, hasFixed = {}, clsN = {};
   (kshData.enrolls || []).forEach(e => {
     const c = byClass[e.class_master_id];
     if (!c) return;
     taken[e.student_id] = true;
+    clsN[e.student_id] = (clsN[e.student_id] || 0) + 1;
     if (e.is_provisional) provOnly[e.student_id] = true; else hasFixed[e.student_id] = true;
     const n = parseInt(c.total_sessions, 10);
     if (n > 0) sess[e.student_id] = (sess[e.student_id] || 0) + n;
@@ -40602,7 +40626,7 @@ function kshComputePerStudent() {
   // 確定の受講が1件もなく、見込みだけの生徒を「見込み」とみなす
   const isProv = {};
   Object.keys(taken).forEach(id => { if (provOnly[id] && !hasFixed[id]) isProv[id] = true; });
-  return { sess, unknown, taken, isProv };
+  return { sess, unknown, taken, isProv, clsN };
 }
 function kshFilteredStudents() {
   return (kshData.students || []).filter(s => {
@@ -40642,7 +40666,7 @@ function renderKoushuAnalysis() {
 
 // --- タブ1: 学校×学年 ---
 function renderKshSchool(el) {
-  const { sess, unknown, taken, isProv } = kshComputePerStudent();
+  const { sess, unknown, taken, isProv, clsN } = kshComputePerStudent();
   const basePool = kshFilteredStudents();
   // 学年フィルタ（在籍者のいる学年だけチップを出す）
   const kshGradesAvail = {};
@@ -40664,7 +40688,7 @@ function renderKshSchool(el) {
     const r = rows[k] || (rows[k] = { n: 0, sess: 0, fee: 0, unk: 0, unkStu: 0, pn: 0, pfee: 0 });
     const sa = schoolAgg[sc] || (schoolAgg[sc] = { n: 0, fee: 0, pn: 0, pfee: 0 });
     const n = sess[s.id] || 0;
-    const f = kshFee(n);
+    const f = kshStuFee(s, n, clsN[s.id]);
     r.n++; r.sess += n; r.fee += f;
     sa.n++; sa.fee += f;
     if (isProv[s.id]) { r.pn = (r.pn || 0) + 1; r.pfee = (r.pfee || 0) + f; sa.pn++; sa.pfee += f; }
@@ -40709,7 +40733,7 @@ function renderKshSchool(el) {
       if (!taken[s.id]) return;
       const d = emxGradeDigit(s.grade); if (!d) return;
       const r = gRows[d] || (gRows[d] = { n: 0, sess: 0, fee: 0, pn: 0, pfee: 0 });
-      const n = sess[s.id] || 0, f = kshFee(n);
+      const n = sess[s.id] || 0, f = kshStuFee(s, n, clsN[s.id]);
       r.n++; r.sess += n; r.fee += f;
       if (isProv[s.id]) { r.pn++; r.pfee += f; }
     });
@@ -40819,7 +40843,7 @@ function renderKshSchool(el) {
       '⏳ 見込み（申込書が未提出だが参加している生徒）が ' + tpn + '名・¥' + tpf.toLocaleString() + ' 含まれています。' +
       '<span style="font-weight:400">申込書が届いたら「確定」に切り替えてください。</span></div>';
   }
-  h += '<div style="margin-top:8px;font-size:10px;color:var(--muted);line-height:1.5">※ 料金は基本料金表（4回=15,000円〜28回=74,000円）にもとづく概算です。表にない回数は直下の段を適用しています。</div>';
+  h += '<div style="margin-top:8px;font-size:10px;color:var(--muted);line-height:1.5">' + kshFeeNote() + '</div>';
   el.innerHTML = h;
 }
 
@@ -40850,7 +40874,7 @@ function renderKshSubject(el) {
   let grandFee = 0, grandSess = 0, grandSeats = 0;
   Object.keys(perStu).forEach(sid => {
     const r = perStu[sid];
-    const fee = kshFee(r.total);
+    const fee = kshStuFee(pool[sid], r.total, Object.keys(r.seats).reduce((x, k) => x + r.seats[k], 0));
     grandFee += fee; grandSess += r.total;
     Object.keys(r.seats).forEach(subj => {
       const a = agg[subj] || (agg[subj] = { seats: 0, sess: 0, fee: 0, stu: {} });
@@ -40941,7 +40965,7 @@ function renderKshClass(el) {
           'style="width:48px;font-size:11px;padding:3px 4px;border:1px solid ' + (ts ? 'var(--border)' : '#E0A0A0') + ';border-radius:6px;text-align:right">' +
       '</td>' +
       '<td style="border:1px solid var(--border);padding:5px 8px;text-align:right;color:var(--muted)">' +
-        (ts ? '¥' + kshFee(ts).toLocaleString() + (kshFeeIsExact(ts) ? '' : '<span style="color:#B84A4A">*</span>') : '<span style="color:#B84A4A">未設定</span>') + '</td>' +
+        (ts ? '¥' + kshStuFee({ grade: c.grade_level, division: c.division }, ts, 1).toLocaleString() + (kshFeeIsExact(ts) || kshCategory === 'common_test' || (kshCategory === 'winter' && Number(kshYear) === 2026) ? '' : '<span style="color:#B84A4A">*</span>') : '<span style="color:#B84A4A">未設定</span>') + '</td>' +
       '</tr>';
   });
   h += '</table></div>';
@@ -41010,7 +41034,7 @@ function renderKshPending(el) {
     return;
   }
 
-  const totalFee = list.reduce((a, r) => a + kshFee(r.sess), 0);
+  const totalFee = list.reduce((a, r) => a + kshStuFee(r.stu, r.sess, r.classes.length), 0);
   h += '<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:14px">' +
     '<div style="background:#FFF7E6;border:1px solid #E8C193;border-radius:10px;padding:10px 12px">' +
       '<div style="font-size:10px;color:#8F5F12;font-weight:700">未提出の生徒</div>' +
@@ -41029,7 +41053,7 @@ function renderKshPending(el) {
           '<span style="font-size:10px;color:var(--muted);margin-left:6px">' +
           escapeHtml((s.school || '') + ' ' + kshGradeLabel(s.grade, s.division)) + '</span></div>' +
         '<div style="font-size:12px;font-weight:800;color:#8F5F12">' + r.classes.length + '講座 / ' +
-          r.sess + '回 / ¥' + kshFee(r.sess).toLocaleString() + '</div>' +
+          r.sess + '回 / ¥' + kshStuFee(r.stu, r.sess, r.classes.length).toLocaleString() + '</div>' +
       '</div>' +
       '<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px">' +
         r.classes.map(c => {
@@ -41069,7 +41093,7 @@ function exportKshPendingCsv() {
       (a.stu.name_kana || a.stu.name || '').localeCompare(b.stu.name_kana || b.stu.name || '', 'ja'))
     .forEach(r => {
       lines.push([r.stu.school || '', kshGradeLabel(r.stu.grade, r.stu.division), r.stu.name,
-        r.classes.length, r.sess, kshFee(r.sess), r.classes.join('・')].map(esc).join(','));
+        r.classes.length, r.sess, kshStuFee(r.stu, r.sess, r.classes.length), r.classes.join('・')].map(esc).join(','));
     });
   const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
@@ -79367,11 +79391,11 @@ async function ex2RenderKoushuSum() {
     }
     const plan = await fitPlanMap(ids);
     // 20261109ks75: 高校部の生徒だけ（高卒部はフルパックなどで料金が別なので入れない。講師ごとの売上と同じ）
-    const hsStu = new Set();
+    const hsStu = new Set(), hsById = {};
     const enrSids = [...new Set(enr.map(e => e.student_id))];
     for (let i = 0; i < enrSids.length; i += 100) {
-      (await sbGet('students', 'id=in.(' + enrSids.slice(i, i + 100).join(',') + ')&select=id,division') || [])
-        .forEach(s0 => { if ((s0.division || '高校部') === '高校部') hsStu.add(s0.id); });
+      (await sbGet('students', 'id=in.(' + enrSids.slice(i, i + 100).join(',') + ')&select=id,division,grade') || [])
+        .forEach(s0 => { if ((s0.division || '高校部') === '高校部') { hsStu.add(s0.id); hsById[s0.id] = s0; } });
     }
     enr = enr.filter(e => hsStu.has(e.student_id));
     const stu = {};   // sid -> {koma, prov}
@@ -79379,12 +79403,12 @@ async function ex2RenderKoushuSum() {
     enr.forEach(e => {
       if (byAtt && !attended.has(e.student_id)) return;   // 出欠がついた人を受講者に
       const k = (sessDates[e.class_master_id] || []).filter(dt => fitPlanIn(plan, e.class_master_id, e.student_id, dt)).length;
-      const r = stu[e.student_id] || (stu[e.student_id] = { koma: 0, prov: false });
-      r.koma += k; if (e.is_provisional) r.prov = true;
+      const r = stu[e.student_id] || (stu[e.student_id] = { s: hsById[e.student_id], koma: 0, cls: 0, prov: false });
+      r.cls++; r.koma += k; if (e.is_provisional) r.prov = true;
     });
     const list = Object.values(stu);
     const n = list.length;
-    const total = list.reduce((a, r) => a + revSeasonFee(ex2KshCat, r.koma), 0);
+    const total = list.reduce((a, r) => a + seasonStuFee(ex2KshCat, fy, r.s, r.koma, r.cls), 0);   // ks287: 冬期講習2026 は請求書と同じ料金
     const koma = list.reduce((a, r) => a + r.koma, 0);
     const prov = list.filter(r => r.prov).length;
     const band = (lo, hi) => list.filter(r => r.koma >= lo && r.koma <= hi).length;
@@ -79395,7 +79419,7 @@ async function ex2RenderKoushuSum() {
         + '<div class="ex2-sum"><div><small>1人の平均</small><b>' + (n ? (Math.round(koma / n * 10) / 10) : '—') + '回</b></div><div><small>1回あたり</small><b>¥' + (koma ? Math.round(total / koma).toLocaleString() : '—') + '</b></div><div><small>申込書 未提出</small><b style="color:' + (prov ? '#D0503C' : '#2F8F56') + '">' + prov + '人</b></div></div>'
         + '<div style="font-size:11.5px;font-weight:900;color:#9A5A12;margin:8px 0 2px">回数ごとの人数</div>'
         + [['29回以上', list.filter(r => r.koma >= 29).length], ['17〜28', band(17, 28)], ['9〜16', band(9, 16)], ['8回まで', list.filter(r => r.koma <= 8).length]].map(x => '<div class="ex2-bar"><span>' + x[0] + '</span><div class="t"><i style="width:' + pctN(x[1]) + '%"></i></div><em>' + x[1] + '人</em></div>').join('')
-        + '<div class="ex2-note">数え方：今年度の' + escapeHtml(catLabel) + 'で、高校部の生徒（高卒部は入れない）のうち' + (byAtt ? '出欠がついた人' : '受講登録がある人（まだ出欠がないので見込み）') + 'を受講者にし、受けている授業の全回数（選択の回は選んだ回だけ）を数えて、講習の料金表（4回15,000円・6回22,500円 … 28回74,000円。表にない回数は1つ下の段・28回を超えると74,000円）で計算。割引は入っていません。</div>';
+        + '<div class="ex2-note">数え方：今年度の' + escapeHtml(catLabel) + 'で、高校部の生徒（高卒部は入れない）のうち' + (byAtt ? '出欠がついた人' : '受講登録がある人（まだ出欠がないので見込み）') + 'を受講者にし、受けている授業の全回数（選択の回は選んだ回だけ）を数えて、' + (ex2KshCat === 'winter' && Number(fy) === 2026 ? SEASON_WIN26_NOTE : '講習の料金表（4回15,000円・6回22,500円 … 28回74,000円。表にない回数は1つ下の段・28回を超えると74,000円）') + 'で計算。割引は入っていません。</div>';
       return;
     }
     const b40 = list.filter(r => r.koma >= 40).length, b34 = band(34, 39), b20 = band(20, 33), b0 = list.filter(r => r.koma < 20).length;
