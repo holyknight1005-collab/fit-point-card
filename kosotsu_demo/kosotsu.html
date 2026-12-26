@@ -501,6 +501,7 @@ const KP_INP = 'width:100%;box-sizing:border-box;border:1.5px solid var(--border
 
 // ---------- 面談カルテの「📋 学習計画」 ----------
 function kpWithNote(ps) { (ps || []).forEach(p => { const n = p && [].concat(p.kp_plan_notes || [])[0]; if (n) p.talk_note = n.note || ''; }); return ps || []; }   // 面談メモはスタッフだけの表 kp_plan_notes（SQL kp2）
+async function kpGetNote(get, table, q) { try { return await get(table, q); } catch (e) { return await get(table, q.replace('kp_plan_notes(note)', 'talk_note')); } }   // SQL md2 がまだのときは前の列を読む
 async function karteLoadKplan(sid) {
   const el = document.getElementById('karte-sec-kplan');
   if (!el) return;
@@ -829,7 +830,7 @@ async function kpMgLoadTab() {
   if (kpMg.tab === 'check') {
     const today = getTodayJST(), from = kpMonthOf(new Date(Date.now() - 40 * 86400000).toISOString());
     // まだ見ていない記録は全部、見た記録は from の1か月前から（下の「報告なし」「まだ記録していない人」に足りる分）
-    kpMg.reports = await sbGetAll('kp_reports', 'select=*,kp_plan_items(subject,material,how,due_date,amount),kp_plans(month,interview_date,kp_plan_notes(note))&or=(checked_at.is.null,created_at.gte.' + ktAdd(from, -31) + ')&order=created_at.desc,id.asc') || [];
+    kpMg.reports = await kpGetNote(sbGetAll, 'kp_reports', 'select=*,kp_plan_items(subject,material,how,due_date,amount),kp_plans(month,interview_date,kp_plan_notes(note))&or=(checked_at.is.null,created_at.gte.' + ktAdd(from, -31) + ')&order=created_at.desc,id.asc') || [];
     // 期限が過ぎて報告なし（今月と先月の、生徒に見せている計画）
     const plans = await sbGet('kp_plans', 'is_published=eq.true&month=gte.' + from + '&select=id,student_id,month') || [];
     const ids = plans.map(p => p.id);
@@ -1720,6 +1721,7 @@ async function openKzParent() {   // ko36: 生徒も同じ画面（自分の LIN
   const kzSid = currentStudent ? currentStudent.id : koKid ? koKid.id : '';
   showLoading('読み込み中...');
   await kzLoad();
+  if (!kzS.ready) { hideLoading(); showToast('読み込めませんでした。電波の良い場所でもう一度開いてください', 'error'); return; }
   let sends = [], notices = [];
   try {
     if (kzSid) notices = await sbGet('kosotsu_notices', 'student_id=eq.' + kzSid + (currentStudent ? '&to_who=in.(student,both)' : '&to_who=in.(parent,both)') + '&select=id,kind,body,status,channel,created_at&order=created_at.desc&limit=10') || [];
@@ -2936,7 +2938,7 @@ function kqBtns() {   // チェックを変えたときはボタンだけ直す�
 }
 async function kqSaveEmail(pid, btn) {   // きょうだいは同じ保護者の欄が2つ出るので、押した行の欄を使う
   const el = btn.previousElementSibling, v = (el.value || '').trim(), old = kqS.em[pid] || '';
-  if (v && !/^[^@\s<>"]+@[^@\s<>"]+\.[^@\s<>"]+$/.test(v)) { showToast('メールアドレスの形がちがいます', 'error'); return; }
+  if (v && !/^[^@\s<>",;]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(v)) { showToast('メールアドレスの形がちがいます', 'error'); return; }
   try {
     if (!v) { await sbDelete('kosotsu_parent_emails', 'parent_id=eq.' + pid); delete kqS.em[pid]; }
     else { await kfUpsert('kosotsu_parent_emails', 'parent_id', [{ parent_id: pid, email: v, updated_at: new Date().toISOString(), updated_by: currentStaff ? currentStaff.staff_id : null }]); kqS.em[pid] = v; }
@@ -3009,7 +3011,7 @@ function openKqMail() {
 }
 async function kqSaveMyMail() {
   const v = (document.getElementById('kq-pm').value || '').trim();
-  if (v && !/^[^@\s<>"]+@[^@\s<>"]+\.[^@\s<>"]+$/.test(v)) { showToast('メールアドレスの形がちがいます', 'error'); return; }
+  if (v && !/^[^@\s<>",;]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(v)) { showToast('メールアドレスの形がちがいます', 'error'); return; }
   try {
     if (v) await kfUpsert('kosotsu_parent_emails', 'parent_id', [{ parent_id: currentParent.id, email: v, updated_at: new Date().toISOString(), updated_by: 'parent' }]);   // 先に消すと、失敗したとき前の登録までなくなる
     else await sbDelete('kosotsu_parent_emails', 'parent_id=eq.' + currentParent.id);
@@ -3742,7 +3744,7 @@ async function openKyAtt(ym, sid, embed) {   // ko26: embed＝保護者のホー
       sbGet('checkins', 'student_id=eq.' + S.sid + '&checkin_date=gte.' + from + '&checkin_date=lte.' + to + '&select=checkin_date,created_at,checkout_time,stay_minutes&order=created_at.asc'),
       sbGet('kosotsu_contacts', 'student_id=eq.' + S.sid + '&contact_date=gte.' + from + '&contact_date=lte.' + to + '&select=contact_date,kind,at_time,reason,sender,entered_by,canceled_at,created_at&order=created_at.asc'),
       sbGet('events', 'blocks_class=eq.true&event_date=lte.' + to + '&select=title,event_date,end_date,all_day,period_from,target_schools,dept,scope').catch(() => [])]);
-    dl = await knDl();
+    [dl] = await Promise.all([knDl(), kmDays()]);
   } catch (e) { if (embed) return '<div class="card mut">出欠を読み込めませんでした。電波の良い場所でもう一度開いてください。</div>'; hideLoading(); showToast('出欠を読み込めませんでした'); return; }
   if (!embed) hideLoading();
   const closed = {};
@@ -4011,7 +4013,9 @@ function keFuHtml(rows, withName) {
 }
 async function keSeen(ids) { if (keS.sid && !keLeave()) return;   // 出した人に「担当の〇〇が確認しました」が返る（まとめた申請でも1通）
   const now = new Date().toISOString(), a = ids.split(','), nm = currentStaff ? currentStaff.name : '';
-  try { await sbPatch('kosotsu_contacts', 'id=in.(' + a.join(',') + ')&seen_at=is.null', { seen_at: now, seen_by: nm }); } catch (e) { showToast('記録できませんでした', 'error'); return; }
+  try { await sbPatch('kosotsu_contacts', 'id=in.(' + a.join(',') + ')&seen_at=is.null', { seen_at: now, seen_by: nm });
+    const bt = [...new Set(keS.fu.filter(c => a.indexOf(c.id) >= 0 && c.batch_id).map(c => c.batch_id))];   // 今日から続く申請は、今日の分にも印をつける
+    if (bt.length) await sbPatch('kosotsu_contacts', 'batch_id=in.(' + bt.join(',') + ')&canceled_at=is.null&seen_at=is.null', { seen_at: now, seen_by: nm }); } catch (e) { showToast('記録できませんでした', 'error'); return; }
   keS.fu.forEach(c => { if (a.indexOf(c.id) >= 0) c.seen_at = now; }); showToast('確認しました', 'success');
   if (keS.sid) keOne(); else keList();
 }
@@ -4061,7 +4065,7 @@ async function keOne() {
   showLoading('読み込み中...');
   let iv = [], plan = null;
   try { iv = await sbGet('student_interviews', 'student_id=eq.' + sid + '&select=*&order=interview_date.desc,created_at.desc&limit=30') || []; } catch (e) { iv = null; }
-  try { plan = kpWithNote(await sbGet('kp_plans', 'student_id=eq.' + sid + '&select=month,interview_date,made_by_name,kp_plan_notes(note)&order=month.desc&limit=3')); } catch (e) { plan = []; }
+  try { plan = kpWithNote(await kpGetNote(sbGet, 'kp_plans', 'student_id=eq.' + sid + '&select=month,interview_date,made_by_name,kp_plan_notes(note)&order=month.desc&limit=3')); } catch (e) { plan = []; }
   const pfHtml = keS.tab === 'pf' ? await kfStaffHtml(sid) : '';   // ko30
   hideLoading();
   ktCss();
@@ -4144,7 +4148,7 @@ async function keSaveIv() {
 async function knShareLoad() {
   if (!knMg) return;
   try { knMg.asa = await kaLoad(knMg.date, knMg.date); } catch (e) { knMg.asa = null; }
-  const el = document.getElementById('kn-share'); if (el) el.value = knShareText();
+  const el = document.getElementById('kn-share'); if (el && !(knMg.sh && knMg.sh.d === knMg.date)) el.value = knShareText();
 }
 function knShareText() {
   const m = knMg, d = m.date, w = '日月火水木金土'[new Date(d + 'T00:00:00Z').getUTCDay()];
@@ -4158,6 +4162,8 @@ function knShareText() {
     return knStu(sid) + (inner ? '（' + inner + '）' : '') + (k === 'late' && !m.checkin[sid] ? '未到着' : ''); });
   const ab = line('absent'), la = line('late'), ea = line('early');
   const told = new Set(live.filter(c => c.kind !== 'early').map(c => c.student_id));
+  const kdl = (m.settings && m.settings.deadline) || '09:00', lt = new Set(live.filter(c => c.kind === 'late').map(c => c.student_id));
+  (m.students || []).filter(s => m.checkin[s.id] && !lt.has(s.id) && !kmOff(d, s.id) && kcHM(m.checkin[s.id]) > kdl).forEach(s => la.push(s.name + '（' + kcHM(m.checkin[s.id]) + ' 入室・' + (told.has(s.id) ? '欠席の連絡のあとに来た' : '連絡なし') + '）'));
   const unk = (d > getTodayJST() ? [] : m.students || []).filter(s => !m.checkin[s.id] && !told.has(s.id) && !kmOff(d, s.id)).map(s => s.name);
   let asa = '';
   if (m.asa == null) asa = '（読み込み中）';
@@ -4170,8 +4176,8 @@ function knShareText() {
 }
 function knShareHtml() {
   return '<div style="' + KP_CARD + '"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><div style="flex:1;font-weight:800;font-size:13px">📋 浪人生出席の文（シェア用）</div>' +
-    '<button onclick="document.getElementById(\'kn-share\').value=knShareText()" style="' + KP_BTN + '">作り直す</button><button onclick="knShareCopy()" style="' + KP_BTN + ';background:var(--orange);color:#fff;border-color:var(--orange)">コピー</button></div>' +
-    '<textarea id="kn-share" style="width:100%;box-sizing:border-box;min-height:220px;border:1.5px solid var(--border);border-radius:10px;padding:8px;font-size:13px;line-height:1.6;font-family:inherit">' + kpEsc(knShareText()) + '</textarea>' +
+    '<button onclick="knMg.sh=null;document.getElementById(\'kn-share\').value=knShareText()" style="' + KP_BTN + '">作り直す</button><button onclick="knShareCopy()" style="' + KP_BTN + ';background:var(--orange);color:#fff;border-color:var(--orange)">コピー</button></div>' +
+    '<textarea id="kn-share" oninput="knMg.sh={d:knMg.date,t:this.value}" style="width:100%;box-sizing:border-box;min-height:220px;border:1.5px solid var(--border);border-radius:10px;padding:8px;font-size:13px;line-height:1.6;font-family:inherit">' + kpEsc(knMg.sh && knMg.sh.d === knMg.date ? knMg.sh.t : knShareText()) + '</textarea>' +
     '<div style="font-size:11px;color:var(--muted);margin-top:4px">連絡・入室（QR）・朝テストから自動で作ります。不明＝入室も連絡もない子（' + ((knMg.settings || {}).deadline || '09:00') + ' より前は、まだ来ていない子も入ります）。直してからコピーできます。</div></div>';
 }
 async function knShareCopy() { const el = document.getElementById('kn-share'); try { await navigator.clipboard.writeText(el.value); showToast('コピーしました'); } catch (e) { el.select(); document.execCommand('copy'); showToast('コピーしました'); } }
@@ -4720,7 +4726,7 @@ function krLine(pts, key, o) {
   const v = pts.filter(p => p[key] != null); if (v.length < 1) return '<div style="font-size:11px;color:var(--muted);padding:8px 0">まだ記録がありません</div>';
   const W = 300, H = 74, n = v.length, lo = o.lo, hi = o.hi, x = i => n === 1 ? W / 2 : 8 + i * (W - 16) / (n - 1), y = val => 6 + (hi - Math.max(lo, Math.min(hi, val))) * (H - 12) / (hi - lo);
   let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:78px;display:block">';
-  (o.grid || []).forEach(g => { s += '<line x1="0" x2="' + W + '" y1="' + y(g) + '" y2="' + y(g) + '" stroke="#EFE7DA" stroke-dasharray="3 3"/><text x="2" y="' + (y(g) - 2) + '" font-size="8" fill="#A89A86">' + g + o.unit + '</text>'; });
+  (o.grid || []).forEach(g => { s += '<line x1="0" x2="' + W + '" y1="' + y(g) + '" y2="' + y(g) + '" stroke="#EFE7DA" stroke-dasharray="3 3"/><text x="2" y="' + Math.max(8, y(g) - 2) + '" font-size="8" fill="#A89A86">' + g + o.unit + '</text>'; });
   s += (o.step ? '<polyline fill="none" stroke="' + o.color + '" stroke-width="2.4" points="' + v.map((p, i) => (i ? x(i) + ',' + y(v[i - 1][key]) + ' ' : '') + x(i) + ',' + y(p[key])).join(' ') + '"/>' : '<polyline fill="none" stroke="' + o.color + '" stroke-width="2" points="' + v.map((p, i) => x(i) + ',' + y(p[key])).join(' ') + '"/>');
   v.forEach((p, i) => { s += '<circle cx="' + x(i) + '" cy="' + y(p[key]) + '" r="3" fill="' + (key === 'p' && p.ng ? '#C0412E' : o.color) + '"><title>' + kpMD(p.d) + ' ' + p[key] + o.unit + '</title></circle>'; });
   return s + '</svg>';
@@ -4788,7 +4794,7 @@ function koCss() {
 #ko-home.mini .grid{grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px}
 #ko-home.mini .tile{min-height:0;padding:10px 12px;display:grid;grid-template-columns:auto 1fr;grid-template-areas:"i b" "s s" "n n";align-items:center;column-gap:8px;row-gap:3px;border-radius:14px}
 #ko-home.mini .tile .i{grid-area:i;font-size:22px}#ko-home.mini .tile b{grid-area:b;font-size:14px;line-height:1.3}
-#ko-home.mini .tile span{grid-area:s;font-size:11px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}#ko-home.mini .tile .n{grid-area:n;justify-self:start}
+#ko-home.mini .tile span{grid-area:s;font-size:11px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}#ko-home.mini .tile .n{grid-area:n;justify-self:start}
 #ko-home.mini .sec{margin:14px 0 6px}
 #ko-home .ko-c .kh-big+.sec,#ko-home .ko-c>.grid:first-of-type{margin-top:14px}
 #ko-home .kh-tabs{display:flex;gap:6px;margin:12px 0 8px}#ko-home .kh-tabs button{flex:1;min-height:44px;border-radius:12px;border:1.5px solid #E5D6BE;background:#fff;font-weight:800;font-size:14px;font-family:inherit;cursor:pointer}
@@ -5272,7 +5278,9 @@ async function ryConfirm(sid, on) {
   if (!on && !confirm('確認を取り消しますか？')) return;
   showLoading('記録しています…');
   try { await fitRpc('ry_confirm', { p_sid: sid, p_date: ryS.d.date, p_memo: el ? el.value : '', p_on: on }); hideLoading(); } catch (e) { hideLoading(); showToast(ryErr(e), 'error'); return; }
-  openRyTonight('tonight', ryS.date);
+  const keep = [...document.querySelectorAll('input[id^="ry-m-"]')].filter(e => e !== el && e.value).map(e => [e.id, e.value]);   // ほかの人の書きかけのメモを残す
+  await openRyTonight('tonight', ryS.date);
+  keep.forEach(([i, v]) => { const e = document.getElementById(i); if (e) e.value = v; });
 }
 function ryMemberHtml() {
   const m = ryS.mem;
@@ -5302,7 +5310,9 @@ function rySetHtml() {
 async function rySave(name, args, msg) {
   showLoading('保存中...');
   try { await fitRpc(name, args); hideLoading(); showToast(msg, 'success'); } catch (e) { hideLoading(); showToast(ryErr(e), 'error'); }
-  openRyTonight('set');
+  const keep = ['ry-mail', 'ry-cut', 'ry-wcut', 'ry-en'].map(i => document.getElementById(i)).filter(e => e && (e.type === 'checkbox' ? e.checked !== e.defaultChecked : e.value !== e.defaultValue)).map(e => [e.id, e.value, e.checked]);   // 書きかけを残す
+  await openRyTonight('set');
+  keep.forEach(([i, v, c]) => { const e = document.getElementById(i); if (e) { if (e.type === 'checkbox') e.checked = c; else e.value = v; } });
 }
 function rySetCn(el) {   // ko41
   if (el.checked && ryS.cn.live && !confirm('寮生が入室するたびに、保護者へ送ります。よいですか？')) { el.checked = false; return; }
@@ -5335,7 +5345,7 @@ async function openPkMe() {
 }
 async function openPkStaff(sid) {
   showLoading('読み込み中...');
-  try { const l = await fitRpc('pk_list', {}), one = sid ? await fitRpc('pk_one', { p_sid: sid }) : null; pkS = Object.assign({ date: getTodayJST(), sort: '' }, pkS || {}, { l: l, sid: sid || '', one: one }); hideLoading(); }
+  try { const l = await fitRpc('pk_list', {}), one = sid ? await fitRpc('pk_one', { p_sid: sid }) : null; pkS = Object.assign({ date: getTodayJST(), sort: '', day: getTodayJST() }, pkS && pkS.day === getTodayJST() ? pkS : pkS ? { sort: pkS.sort } : {}, { l: l, sid: sid || '', one: one }); hideLoading(); }
   catch (e) { hideLoading(); showToast(pkErr(e), 'error'); koHome(true); return; }
   if (location.hash !== '#point') history.replaceState(null, '', '#point');
   pkRender();
@@ -5803,10 +5813,12 @@ async function koParCounts() {
   if (hm && hm.style.display !== 'none' && (!ov || ov.style.display === 'none' || !ov.innerHTML)) koHome(true);
 }
 let koDay = getTodayJST();
-document.addEventListener('visibilitychange', () => {
+function koDayChk() {   // 日が変わったら、ホームを出しているときだけ読み直す（書いている途中の画面は消さない）
   const hm = document.getElementById('ko-home'), ov = document.getElementById('kp-ov');
-  if (!document.hidden && koDay !== getTodayJST() && hm && hm.style.display !== 'none' && !(ov && ov.style.display !== 'none' && ov.innerHTML)) location.reload();
-});
+  if (!document.hidden && navigator.onLine && koDay !== getTodayJST() && hm && hm.style.display !== 'none' && !(ov && ov.style.display !== 'none' && ov.innerHTML)) location.reload();
+}
+document.addEventListener('visibilitychange', koDayChk);
+setInterval(koDayChk, 5000);   // 開いたまま日をまたいだとき・ほかの画面からホームにもどったとき
 // ko43: 名前に「物理」が入った授業を今受けているか（中3の基礎力ブースターは除く。rika.html の isSubjClass と同じ決まり）
 const PHYS_KO_OPEN = true;   // rika.html の PHYS_OPEN とそろえる
 async function koPhysLoad() {
@@ -5821,7 +5833,7 @@ async function koCounts() {
   const [mo, kp, kn] = await Promise.all([c('moshi_results', 'status=eq.check'), c('kp_reports', 'checked_at=is.null'), c('kosotsu_contacts', 'canceled_at=is.null&contact_date=eq.' + today)]);
   const [asa, ry, kv] = await Promise.all([kaHomeLine(), ryCount(), kvStaffCount(), csHome()]);
   koS = Object.assign(koS, { ry: ry, kv: kv, kn: kn ? '今日 ' + kn + '件' : 0, kp: kp, mo: mo, asa: asa });
-  if (document.getElementById('ko-home') && document.getElementById('ko-home').style.display !== 'none' && !location.hash) koHome(true);
+  if (document.getElementById('ko-home') && document.getElementById('ko-home').style.display !== 'none' && !location.hash) koHome(true, true);
 }
 async function koStuCounts() {
   if (!currentStudent) return;
