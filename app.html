@@ -7591,7 +7591,7 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261226ks275';   // ks275: スマホの「▼ メニュー」も、ほかのメニューと同じく「責任者だけ」にそろえた（設定・入来塾管理）。責任者でない人には、設定のかわりに「🔑 パスワード・誕生日」だけを出す（SQL なし・Junki 12/26「そろえて」）
+const APP_VERSION = '20261226ks277';   // ks277: 学習計画の面談メモをスタッフだけの表に（SQL sec9）・使っていないビデオ補習のページを消す　ks275: スマホの「▼ メニュー」も、ほかのメニューと同じく「責任者だけ」にそろえた（設定・入来塾管理）。責任者でない人には、設定のかわりに「🔑 パスワード・誕生日」だけを出す（SQL なし・Junki 12/26「そろえて」）
 // (ks274) const APP_VERSION = '20261226ks274';   // ks274: 「📖 使い方」の文を今の画面に合わせた（全員を出席にする・ToDo の依頼・苗字と名前の欄・ノルマと企画書は admin だけ）。写真つきの説明ページ fit_guide も fg3 に（SQL なし）
 // (ks273) const APP_VERSION = '20261226ks273';   // ks273: 中学生がログインしたら中学部のページ（chugaku.html）へ・中学生の登録の申請を承認すると中学部の名簿の子につながる・メニューに「🏫 中学部のページ」（SQL なし・Junki 12/26）
 // (ks272) const APP_VERSION = '20261226ks272';   // ks272: 出席申請の理由を必ず文字として出す（脆弱性の再チェック・SQL sec8 とは別に動く・Junki 12/26）
@@ -14036,6 +14036,15 @@ function kpDueTag(due) {
   return kpTag(kpMD(due) + 'まで', (days <= 3) ? 'due' : '');
 }
 function kpTableMissing(e) { return /kp_|does not exist|relation|schema cache/i.test(String(e && e.message || e)); }
+// 面談で話したこと＝スタッフだけの表 kp_plan_notes（SQL sec9）。生徒が読める kp_plans には入れない。{計画の id: メモ}（読めなかったら null）
+async function kpNotes(ids) {
+  if (!ids.length) return {};
+  try { const m = {}; (await sbGet('kp_plan_notes', 'plan_id=in.(' + [...new Set(ids)].join(',') + ')&select=plan_id,talk_note') || []).forEach(r => { m[r.plan_id] = r.talk_note || ''; }); return m; } catch (e) { return null; }
+}
+async function kpSaveNote(pid, text) {
+  const res = await fetch(SB_URL + '/rest/v1/kp_plan_notes?on_conflict=plan_id', { method: 'POST', headers: { 'apikey': SB_KEY, 'Authorization': 'Bearer ' + SB_KEY, 'Content-Type': 'application/json', 'Prefer': 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ plan_id: pid, talk_note: text || null, updated_at: new Date().toISOString() }) });
+  if (!res.ok) throw new Error(await res.text());
+}
 function kpOverlay(html) {
   let ov = document.getElementById('kp-ov');
   if (!ov) {
@@ -14064,12 +14073,13 @@ async function karteLoadKplan(sid) {
   if (!el) return;
   const s = karteStudent || {};
   if (s.school !== '高卒') { el.innerHTML = karteSecShell('📋 学習計画', '<div style="font-size:12px;color:var(--muted)">高卒生だけで使います</div>'); el.style.display = 'none'; return; }
-  let plans = [], items = [], reps = [];
+  let plans = [], items = [], reps = [], talk = '';
   try {
     plans = await sbGet('kp_plans', 'student_id=eq.' + sid + '&select=*&order=month.desc') || [];
     if (plans[0]) {
       items = await sbGet('kp_plan_items', 'plan_id=eq.' + plans[0].id + '&select=*&order=sort_order,created_at') || [];
       reps = await sbGet('kp_reports', 'plan_id=eq.' + plans[0].id + '&select=id,item_id,progress,comment,created_at,checked_at,reply&order=created_at.desc') || [];
+      talk = ((await kpNotes([plans[0].id])) || {})[plans[0].id] || '';
     }
   } catch (e) {
     el.innerHTML = karteSecShell('📋 学習計画', '<div style="font-size:12px;color:#A04040">' + (kpTableMissing(e) ? '学習計画の表がまだありません（SQL kp1 が先です）' : '読み込めませんでした（担任だけが見られる設定のときは、担任と教室長だけ見られます）') + '</div>');
@@ -14087,7 +14097,7 @@ async function karteLoadKplan(sid) {
     const unchecked = reps.filter(r => !r.checked_at).length;
     h += '<div style="font-size:12px;margin-bottom:6px"><b>' + kpMonthLabel(p.month) + '</b>　' + (p.interview_date ? kpMD(p.interview_date) + ' 面談' : '') + (p.made_by_name ? '・' + kpEsc(p.made_by_name) : '') + '　' +
       (p.is_published ? kpTag('生徒に見せている', 'ok') : kpTag('下書き（生徒には見えない）', 'due')) + (unchecked ? kpTag('まだ見ていない報告 ' + unchecked + '件', 'rep') : '') + '</div>';
-    if (p.talk_note) h += '<div style="font-size:12px;background:var(--surface2);border-radius:8px;padding:7px 9px;margin-bottom:8px;line-height:1.6;white-space:pre-wrap">🗣 ' + kpEsc(p.talk_note) + '</div>';
+    if (talk) h += '<div style="font-size:12px;background:var(--surface2);border-radius:8px;padding:7px 9px;margin-bottom:8px;line-height:1.6;white-space:pre-wrap">🗣 ' + kpEsc(talk) + '</div>';
     h += items.map(it => {
       const r = reps.find(x => x.item_id === it.id);
       return '<div style="border-top:1px dashed var(--border);padding:6px 0;font-size:12px">' + kpChip(it.subject) + '<b>' + kpEsc(it.material) + '</b>' +
@@ -14102,13 +14112,14 @@ async function karteLoadKplan(sid) {
 // ---------- 作る・直す画面 ----------
 async function kpOpenEditor(sid, month) {
   showLoading('学習計画を読み込み中...');
-  let plan = null, items = [], templates = [], reps = [];
+  let plan = null, items = [], templates = [], reps = [], notes = {};
   try {
     const ps = await sbGet('kp_plans', 'student_id=eq.' + sid + '&month=eq.' + month + '&select=*') || [];
     plan = ps[0] || null;
     if (plan) {
       items = await sbGet('kp_plan_items', 'plan_id=eq.' + plan.id + '&select=*&order=sort_order,created_at') || [];
       reps = await sbGet('kp_reports', 'plan_id=eq.' + plan.id + '&select=item_id') || [];
+      notes = await kpNotes([plan.id]);
     }
     templates = await sbGet('kp_templates', 'select=id,name,items&order=sort_order,name') || [];
   } catch (e) { hideLoading(); showToast(kpTableMissing(e) ? '学習計画の表がまだありません（SQL kp1 が先です）' : '読み込めませんでした', 'error'); return; }
@@ -14117,7 +14128,7 @@ async function kpOpenEditor(sid, month) {
   kpEd = {
     sid, name, month, planId: plan ? plan.id : null,
     interview_date: plan ? (plan.interview_date || '') : getTodayJST(),
-    talk_note: plan ? (plan.talk_note || '') : '',
+    talk_note: plan && notes ? (notes[plan.id] || '') : '', talk0: plan && notes ? (notes[plan.id] || '') : '', talkNg: !notes,   // talk0＝開いたときのメモ（変えたときだけ保存する）
     goals: plan ? (plan.goals || {}) : {}, ratio: plan ? (plan.ratio || {}) : {},
     is_published: plan ? !!plan.is_published : false,
     items: items.map(it => ({ id: it.id, subject: it.subject, material: it.material || '', how: it.how || '', due_date: it.due_date || '', amount: it.amount || '' })),
@@ -14140,8 +14151,9 @@ function kpRenderEditor() {
     '<div style="color:var(--muted);font-weight:700">月</div><input type="month" value="' + e.month.slice(0, 7) + '" onchange="kpEd.month=this.value+\'-01\'" style="' + KP_INP + '">' +
     '<div style="color:var(--muted);font-weight:700">面談日</div><input type="date" value="' + kpEsc(e.interview_date) + '" onchange="kpEd.interview_date=this.value" style="' + KP_INP + '">' +
     '</div>' +
-    '<div style="font-size:11px;color:var(--muted);font-weight:700;margin:8px 0 4px">🗣 面談で話したこと（担任が見る・生徒には見えない）</div>' +
-    '<textarea rows="3" oninput="kpEd.talk_note=this.value" style="' + KP_INP + '" placeholder="例：数列は授業の前に例題だけ先に。物理は1日1コマ">' + kpEsc(e.talk_note) + '</textarea></div>';
+    '<div style="font-size:11px;color:var(--muted);font-weight:700;margin:8px 0 4px">🗣 面談で話したこと<span style="font-weight:400">　スタッフだけに見えます</span></div>' +
+    (e.talkNg ? '<div style="font-size:11px;color:#C0412E;margin-bottom:4px">面談のメモを読み込めませんでした。メモは変えずに、ほかの所だけ保存します</div>' : '') +
+    '<textarea rows="3"' + (e.talkNg ? ' disabled' : '') + ' oninput="kpEd.talk_note=this.value" style="' + KP_INP + '" placeholder="例：数列は授業の前に例題だけ先に。物理は1日1コマ">' + kpEsc(e.talk_note) + '</textarea></div>';
   h += '<div style="' + KP_CARD + '"><div style="font-size:12px;font-weight:700;margin-bottom:6px">ひな形・前の月から入れる</div><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
     '<select id="kp-tpl" style="' + KP_INP + ';width:auto;flex:1"><option value="">ひな形を選ぶ…</option>' + e.templates.map(t => '<option value="' + t.id + '">' + kpEsc(t.name) + '（' + ((t.items || []).length) + '項目）</option>').join('') + '</select>' +
     '<button style="' + KP_BTN + '" onclick="kpAddTemplate()">📄 足す</button>' +
@@ -14212,7 +14224,7 @@ async function kpSaveEditor(publish) {
   showLoading('保存中...');
   try {
     const body = {
-      student_id: e.sid, month: e.month, interview_date: e.interview_date || null, talk_note: (e.talk_note || '').trim() || null,
+      student_id: e.sid, month: e.month, interview_date: e.interview_date || null,
       goals: e.goals || {}, ratio: e.ratio || {}, is_published: !!publish, updated_at: new Date().toISOString()
     };
     let pid = e.planId;
@@ -14236,6 +14248,11 @@ async function kpSaveEditor(publish) {
       else { row.plan_id = pid; fresh.push(row); }
     }
     if (fresh.length) await sbPost('kp_plan_items', fresh);
+    const memo = (e.talk_note || '').trim();
+    if (!e.talkNg && memo !== e.talk0) {
+      try { await kpSaveNote(pid, memo); }
+      catch (err) { hideLoading(); kpClose(); alert('計画は保存しましたが、「面談で話したこと」のメモは保存できませんでした。\n下の文を写して残し、管理者に伝えてください。\n\n' + memo); if (typeof karteStudentId !== 'undefined' && karteStudentId === e.sid) karteLoadKplan(e.sid); if (kpMg) kpMgRender(); return; }
+    }
     hideLoading(); kpClose();
     showToast(publish ? '保存しました（生徒に見えます）' : '下書きで保存しました', 'success');
     if (typeof karteStudentId !== 'undefined' && karteStudentId === e.sid) karteLoadKplan(e.sid);
@@ -14360,7 +14377,8 @@ async function openKplanManage(tab) {
 }
 async function kpMgLoadTab() {
   if (kpMg.tab === 'check') {
-    kpMg.reports = await sbGet('kp_reports', 'select=*,kp_plan_items(subject,material,how,due_date,amount),kp_plans(month,talk_note,interview_date)&order=created_at.desc&limit=300') || [];
+    kpMg.reports = await sbGet('kp_reports', 'select=*,kp_plan_items(subject,material,how,due_date,amount),kp_plans(month,interview_date)&order=created_at.desc&limit=300') || [];
+    { const nt = (await kpNotes(kpMg.reports.map(r => r.plan_id).filter(Boolean))) || {}; kpMg.reports.forEach(r => { if (r.kp_plans) r.kp_plans.talk_note = nt[r.plan_id] || ''; }); }
     // 期限が過ぎて報告なし（今月と先月の、生徒に見せている計画）
     const today = getTodayJST(), from = kpMonthOf(new Date(Date.now() - 40 * 86400000).toISOString());
     const plans = await sbGet('kp_plans', 'is_published=eq.true&month=gte.' + from + '&select=id,student_id,month') || [];

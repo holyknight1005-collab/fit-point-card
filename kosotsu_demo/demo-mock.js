@@ -267,7 +267,8 @@
 
     // 学習計画
     var mon = today.slice(0, 7) + '-01';
-    d.kp_plans = [{ id: 'kp1', student_id: 'u1', month: mon, is_published: true, interview_date: add(today, -14), made_by_name: '見本 先生', talk_note: '英単語は毎朝のテストで9割をめざす。数学は計算をていねいに。', goals: { '英語': { mark: '150' }, '数学': { mark: '140' }, '国語': { mark: '130' }, '理科': { mark: '130' }, '情報': { mark: '60' } }, ratio: {}, created_at: add(today, -14) + 'T08:00:00Z' }];
+    d.kp_plans = [{ id: 'kp1', student_id: 'u1', month: mon, is_published: true, interview_date: add(today, -14), made_by_name: '見本 先生', goals: { '英語': { mark: '150' }, '数学': { mark: '140' }, '国語': { mark: '130' }, '理科': { mark: '130' }, '情報': { mark: '60' } }, ratio: {}, created_at: add(today, -14) + 'T08:00:00Z' }];
+    d.kp_plan_notes = [{ plan_id: 'kp1', talk_note: '英単語は毎朝のテストで9割をめざす。数学は計算をていねいに。' }];   // スタッフだけの表
     d.kp_plan_items = [
       { id: 'ki1', plan_id: 'kp1', subject: '英語', material: 'fit単語', how: '朝テストの範囲を前の日に1周', due_date: add(today, 7), amount: '毎日100語', sort_order: 1 },
       { id: 'ki2', plan_id: 'kp1', subject: '数学', material: '共テ対策問題集 ⅠA', how: '1日2題・まちがえた所はノートに', due_date: add(today, 10), amount: '40題', sort_order: 2 },
