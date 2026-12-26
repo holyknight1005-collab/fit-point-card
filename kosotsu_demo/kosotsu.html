@@ -33,7 +33,8 @@ body{margin:0;font-family:"Noto Sans JP",-apple-system,"Hiragino Kaku Gothic Pro
 <div id="gate" class="gate" style="display:none"></div>
 
 <script>
-const KOSOTSU_VERSION = '20261226ko34';   // ko34: スマホで成績の画面が横にはみ出すのを直した（SQL なし）
+const KOSOTSU_VERSION = '20261226ko35';   // ko35: 🏠 寮生の帰宅報告（寮に着いたら押す・帰らない届け・スタッフの一覧・報告がない人を高卒担当と担任にメール）（SQL ry1・関数 kosotsu-dorm-mail）
+// (ko34) KOSOTSU_VERSION = '20261226ko34';   // ko34: スマホで成績の画面が横にはみ出すのを直した（SQL なし）
 // (ko33) KOSOTSU_VERSION = '20261226ko33';   // ko33: 進研の A3 スキャンを左右に分けた大きい画像で AI に渡す（小さい字の読み間違い）・読んだ点の合計が合うかを自動で確かめる・科目名の書き方（SQL なし）
 // (ko32) KOSOTSU_VERSION = '20261225ko32';   // ko32: 📂 成績表を読み込むとき、模試の名前・会社・型・実施日も成績表から自動で（先に模試を作らなくてよい）・模試を直す/消す（SQL なし）
 // (ko31) KOSOTSU_VERSION = '20261225ko31';   // ko31: 🎯 志望校と判定（生徒の成績に「志望校と判定」・スタッフの模試の成績に全員の一覧）。進研の「あと◯点でB」・合格者平均に対応、成績表は3回に分けて読む（関数 ms-read v2・SQL なし）。保護者には出さない
@@ -3947,7 +3948,7 @@ async function kcCheckout() {
     hideLoading();
     showToast(done && done.length ? '🏠 おつかれさまでした' + (pts ? '（+' + pts + 'pt）' : '') : 'もう退室の記録が入っていました', done && done.length ? 'success' : 'info');
   } catch (e) { hideLoading(); showToast('記録できませんでした。もう一度押してください', 'error'); }
-  await kcLoad();
+  await Promise.all([kcLoad(), ryLoadMe()]);
   if (document.getElementById('ko-home') && document.getElementById('ko-home').style.display !== 'none') koHome(true);
 }
 // スタッフ：その日の登校と帰り（kn 画面）
@@ -4476,6 +4477,7 @@ function koHome(noHash) {
     h += '<div class="sec">毎日のこと</div><div class="grid">' +
       koTile('🧑‍🏫', '担任のページ', '受け持ちの生徒の今日・出欠・朝テスト・模試・面談で話したこと・保護者へのコメント', 'openKeTannin()', { main: true }) +
       koTile('🔔', '入退室・欠席連絡', '入室と退室・欠席・遅刻・早退の連絡と、9:00 未入室のお知らせ', 'openKnManage()', { main: true, n: koS.kn }) +
+      koTile('🏠', '寮生の帰宅', '寮に着いた報告の一覧・まだの人の確認・寮生を選ぶ・知らせ方', 'openRyTonight()', { n: koS.ry }) +   // ko35
       koTile('📋', '学習計画のチェック', '生徒の進み具合の報告をチェック・担任の割り当て・見せる範囲', 'openKplanManage()', { n: koS.kp }) +
       koTile('📣', 'お知らせ', '高卒生だけのお知らせを出す・確認した人とまだの人', 'openKwNews()') +
       koTile('🗓', '時間割', '高卒の授業の今日の流れ・2週間・月', 'openKtTimetable()') +
@@ -4493,7 +4495,7 @@ function koHome(noHash) {
       '</div><div class="note">高卒部の機能は、これからこのページに入れていきます。ログインとデータは fitアプリと同じです。面談カルテは、今は fitアプリのままです。保護者も fitアプリの保護者ホームの「🎓 高卒部のページ」からここを開けます。</div>';
   } else if (currentStudent) {
     // ko10: 毎日見るもの（朝テスト・お知らせ・時間割・連絡）を上に、記録と成績を下に分けた
-    h += khLayout('<div class="grid">' + kcCardHtml() + '</div>', '<div class="sec">毎日のこと</div><div class="grid">' +
+    h += khLayout('<div class="grid">' + kcCardHtml() + ryCardHtml() + '</div>', '<div class="sec">毎日のこと</div><div class="grid">' +
       koTile('☀', '朝テスト', koS.asa || '9:30〜10:00 の朝テストと、ふだんの練習', '', { href: 'asatest.html', main: true }) +
       kgTile(true) +
       koTile('📣', 'お知らせ', '高卒部からのお知らせ。読んだら「確認しました」', 'openKwNews()', { n: koS.kw ? '未読 ' + koS.kw : 0, main: !!koS.kw }) +
@@ -4515,6 +4517,162 @@ function koHome(noHash) {
   el.innerHTML = h;
   window.scrollTo(0, 0);
 }
+// ===== ko35: 🏠 寮生の帰宅報告（SQL ry1・関数 kosotsu-dorm-mail）。接頭 ry =====
+// 寮生だけ：寮に着いたら「寮に着きました」を1回押す／帰らない日は届け出る。保護者は見るだけ（届け出はできる）。スタッフは全員が一覧を見られる。
+// しめきりまでに報告がない人を、高卒担当と担任にメールで知らせる（Junki 12/26）。保護者には自動で知らせない。
+// 1日は朝5時で切りかわる（夜0時をすぎた報告は前の日の分）。日付と時刻はサーバーで決める
+let ryS = { me: null, d: null, tab: 'tonight', date: null, mem: null, rc: null, away: false };
+function ryMissing(e) { return /ry_|kosotsu_dorm|schema cache|PGRST202|42883/i.test(String(e && e.message || e)) && /404|does not exist|Could not find|schema cache/i.test(String(e && e.message || e)); }
+function ryErr(e) {
+  const s = String(e && e.message || e);
+  if (ryMissing(e)) return 'まだ準備中です（SQL ry1 が先です）';
+  if (/bad date/.test(s)) return '寮に戻る日は、明日から60日後までで選んでください';
+  if (/need place/.test(s)) return '泊まる場所を書いてください';
+  if (/admin only/.test(s)) return '変えられるのは教室長だけです';
+  if (/email_check/.test(s)) return 'メールアドレスの形を確かめてください';
+  return 'うまくいきませんでした。もう一度押してください';
+}
+async function ryLoadMe() { const me = koMe(); ryS.me = null; if (!me) return; try { ryS.me = await fitRpc('ry_me', { p_sid: me.id }); } catch (e) { ryS.me = null; } }
+function ryPlace(x) { return x.away_place === 'home' ? '実家' : (x.away_note || '外泊'); }
+function ryBox(icon, title, sub, bg, bd, more) {
+  return '<div style="grid-column:1/-1;background:' + bg + ';border:2px solid ' + bd + ';border-radius:18px;padding:14px 16px"><div style="display:flex;align-items:center;gap:12px"><div style="font-size:28px">' + icon + '</div><div style="flex:1;min-width:0"><b style="font-size:16px">' + title + '</b>' + (sub ? '<div style="font-size:12px;color:var(--muted);margin-top:2px">' + sub + '</div>' : '') + '</div></div>' + (more || '') + '</div>';
+}
+function ryBtn(label, act, main) {
+  return '<button onclick="' + act + '" style="width:100%;min-height:' + (main ? 58 : 44) + 'px;margin-top:10px;border-radius:14px;cursor:pointer;font-family:inherit;font-weight:900;font-size:' + (main ? 19 : 14) + 'px;' + (main ? 'border:none;color:#fff;background:linear-gradient(135deg,var(--orange),var(--orange-d))' : 'border:1.5px solid var(--orange);color:var(--orange-d);background:#fff') + '">' + label + '</button>';
+}
+// 生徒・保護者のホームに出すカード（寮生でなければ何も出ない）
+function ryCardHtml() {
+  const x = ryS.me; if (!x || !x.dorm) return '';
+  const stu = !!currentStudent;
+  if (x.state === 'home') {
+    const can = stu && Date.now() - new Date(x.home_at).getTime() < 9 * 60000;
+    return ryBox('✅', kcHM(x.home_at) + ' に寮に着きました', stu ? '報告しました。おつかれさまでした' : '本人の報告です', '#F0F8F0', '#9CCB9C', can ? '<button onclick="ryUndo()" style="border:none;background:none;color:var(--muted);text-decoration:underline;font-size:12px;cursor:pointer;font-family:inherit;padding:8px 0 0">まちがえて押した（取り消す）</button>' : '');
+  }
+  if (x.state === 'away') return ryBox('🧳', '今日は寮に帰りません（' + kpEsc(ryPlace(x)) + '）', kpMD(x.away_until) + ' に寮へ戻る届けが出ています', '#F1F8FD', '#9CC8E6',
+    (stu ? ryBtn('🏠 寮に着きました（早く戻った）', 'ryReport()') : '') + ryBtn('届けを取り消す', 'ryAwayCancel()'));
+  if (x.state === 'confirmed') return ryBox('✅', kcHM(x.confirmed_at) + ' に塾で確認しました', '塾のスタッフが確かめました', '#F0F8F0', '#9CCB9C', stu ? ryBtn('🏠 寮に着きました', 'ryReport()') : '');
+  if (ryS.away) return ryAwayForm();
+  if (!stu) {
+    if (x.state === 'off') return ryBox('🏠', '今日は入室していないので、帰宅の報告はありません', '', '#fff', '#F0E6D6', ryBtn('寮に帰らない日の届けを出す', 'ryAwayOpen()'));
+    return ryBox('🏠', '帰宅の報告はまだありません', x.over ? '塾から本人に確かめます' : x.cutoff + ' をすぎても報告がないときは、塾から本人に確かめます', '#fff', '#F0E6D6', ryBtn('今日は寮に帰りません（実家・外泊）', 'ryAwayOpen()'));
+  }
+  if (x.state === 'off') return ryBox('🏠', '寮生の帰宅報告', '塾に来た日は、寮に着いたら報告します', '#fff', '#F0E6D6', ryBtn('寮に帰らない日の届けを出す', 'ryAwayOpen()'));
+  const inRoom = !x.out_at;
+  return ryBox('🏠', '寮に着いたら報告してください', (x.over ? '<b style="color:#C0412E">' + x.cutoff + ' をすぎています。着いていたら、すぐに押してください</b>' : x.cutoff + ' までに押します。押した時刻が記録されます') + (inRoom ? '<br>退室の記録はまだありません。押し忘れていても、帰宅の報告はできます' : ''),
+    '#FFF9EE', 'var(--orange)', ryBtn('🏠 寮に着きました', 'ryReport()', !inRoom || x.over) + ryBtn('今日は寮に帰りません（実家・外泊）', 'ryAwayOpen()'));
+}
+function ryAwayForm() {
+  const d = ryS.me.date;
+  return ryBox('🧳', '今日は寮に帰りません', kpMD(d) + ' の夜から', '#FFF9EE', 'var(--orange)',
+    '<div style="margin-top:10px;font-size:14px"><label style="display:block;padding:8px 0"><input type="radio" name="ry-pl" value="home" checked onchange="document.getElementById(\'ry-note\').style.display=\'none\'"> 実家</label>' +
+    '<label style="display:block;padding:8px 0"><input type="radio" name="ry-pl" value="other" onchange="document.getElementById(\'ry-note\').style.display=\'block\'"> そのほか</label>' +
+    '<input id="ry-note" maxlength="100" placeholder="泊まる場所（例：祖母の家）" style="display:none;width:100%;box-sizing:border-box;font:inherit;font-size:16px;padding:10px;border:1.5px solid var(--border);border-radius:10px">' +
+    '<div style="margin-top:8px"><b>寮に戻る日</b> <input id="ry-until" type="date" value="' + ktAdd(d, 1) + '" min="' + ktAdd(d, 1) + '" max="' + ktAdd(d, 60) + '" style="font:inherit;font-size:16px;padding:8px;border:1.5px solid var(--border);border-radius:10px"></div></div>' +
+    ryBtn('届け出る', 'ryAwaySave()', true) + ryBtn('やめる', 'ryS.away=false;koHome(true)'));
+}
+function ryAwayOpen() { ryS.away = true; koHome(true); }
+async function ryDo(name, args, msg) {
+  showLoading('記録しています…');
+  try { ryS.me = await fitRpc(name, args); ryS.away = false; hideLoading(); showToast(msg, 'success'); koHome(true); }
+  catch (e) { hideLoading(); showToast(ryErr(e), 'error'); }
+}
+async function ryReport() {
+  const x = ryS.me || {};
+  if (x.state === 'missing' && !x.out_at && !confirm('まだ退室の記録がありません。寮に着きましたか？')) return;
+  await ryDo('ry_report', {}, '🏠 報告しました。おつかれさまでした');
+}
+async function ryUndo() { if (confirm('帰宅の報告を取り消しますか？')) await ryDo('ry_report_undo', {}, '取り消しました'); }
+async function ryAwaySave() {
+  const pl = (document.querySelector('input[name="ry-pl"]:checked') || {}).value || 'home', note = document.getElementById('ry-note').value.trim(), until = document.getElementById('ry-until').value;
+  if (pl === 'other' && !note) { showToast('泊まる場所を書いてください', 'error'); return; }
+  if (!until) { showToast('寮に戻る日を入れてください', 'error'); return; }
+  await ryDo('ry_away', { p_sid: koMe().id, p_until: until, p_place: pl, p_note: pl === 'other' ? note : '' }, '届け出ました');
+}
+async function ryAwayCancel() { if (confirm('寮に帰らない届けを取り消しますか？')) await ryDo('ry_away_cancel', { p_sid: koMe().id }, '取り消しました'); }
+
+// ---------- スタッフ ----------
+async function ryCount() { try { const d = await fitRpc('ry_list', {}); const n = d.rows.filter(r => r.state === 'missing').length; return d.over && n ? '報告なし ' + n : 0; } catch (e) { return 0; } }
+async function openRyTonight(tab, date) {
+  ryS.tab = tab || 'tonight'; ryS.date = date || null;
+  showLoading('読み込み中...');
+  try {
+    if (ryS.tab === 'member') {
+      const [st, mem] = await Promise.all([sbGet('students', 'school=eq.高卒&is_active=not.is.false&roster_only=not.is.true&select=id,name&order=name_kana.asc.nullslast,name'), sbGet('kosotsu_dorm_members', 'select=student_id')]);
+      ryS.mem = { st: st || [], on: new Set((mem || []).map(r => r.student_id)) };
+    } else if (ryS.tab === 'set') { const [rc, d] = await Promise.all([fitRpc('ry_receivers', {}), fitRpc('ry_list', {})]); ryS.rc = rc; ryS.d = d; }
+    else ryS.d = await fitRpc('ry_list', { p_date: ryS.date });
+    hideLoading();
+  } catch (e) { hideLoading(); showToast(ryMissing(e) ? ryErr(e) : '読み込めませんでした', 'error'); return; }
+  ryRender();
+}
+function ryRender() {
+  const T = [['tonight', '今夜の帰宅'], ['member', '寮生を選ぶ'], ['set', '⚙ 知らせ方']];
+  let h = moHead('🏠 寮生の帰宅') + '<div class="mo-bd" style="max-width:820px;margin:0 auto"><div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap">' + T.map(t => '<button class="btn ' + (ryS.tab === t[0] ? '' : 'o ') + 's" onclick="openRyTonight(\'' + t[0] + '\')">' + t[1] + '</button>').join('') + '</div>';
+  h += ryS.tab === 'member' ? ryMemberHtml() : ryS.tab === 'set' ? rySetHtml() : ryListHtml();
+  if (location.hash !== '#ryou') history.replaceState(null, '', '#ryou');
+  moShow(h + '</div>', true);
+}
+function ryListHtml() {
+  const d = ryS.d, isT = d.date === d.today, ord = { missing: 0, confirmed: 1, home: 2, away: 3, off: 4 };
+  const rows = d.rows.slice().sort((a, b) => ord[a.state] - ord[b.state]), n = s => rows.filter(r => r.state === s).length;
+  const nav = '<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px"><button class="btn o s" onclick="openRyTonight(\'tonight\',\'' + ktAdd(d.date, -1) + '\')">‹ 前の日</button><b style="flex:1;text-align:center;font-size:17px">' + kpMD(d.date) + (isT ? ' 今夜' : '') + '</b>' + (isT ? '<button class="btn o s" onclick="openRyTonight()">更新</button>' : '<button class="btn o s" onclick="openRyTonight(\'tonight\',\'' + ktAdd(d.date, 1) + '\')">次の日 ›</button>') + '</div>';
+  if (!rows.length) return nav + '<div class="card">寮生がまだ選ばれていません。<br><button class="btn" style="margin-top:10px" onclick="openRyTonight(\'member\')">寮生を選ぶ</button></div>';
+  const late = d.over, box = (v, l, red) => '<div style="border:1.5px solid ' + (red ? '#E8A49A' : '#F0E6D6') + ';background:' + (red ? '#FDECEA' : '#fff') + ';border-radius:12px;text-align:center;padding:6px"><div style="font-size:20px;font-weight:900;color:' + (red ? '#C0412E' : 'var(--text)') + '">' + v + '</div><div style="font-size:11px;color:var(--muted)">' + l + '</div></div>';
+  let h = nav + '<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-bottom:10px">' + box(n('home') + n('confirmed'), '着いた・確認') + box(n('missing'), late ? '報告なし' : 'まだ', late && n('missing')) + box(n('away'), '外泊') + box(n('off'), '入室なし') + '</div>';
+  const c = d.check, ST = { none: '全員の報告がそろっていました', pending: 'メールを送っています', sent: 'メールを送りました', partial: 'メールを一部の人に送れませんでした', no_address: 'メールを登録した高卒担当・担任がいないため、だれにも届いていません', failed: 'メールを送れませんでした' };
+  h += '<div class="sm" style="margin:0 2px 8px;color:' + (c && /partial|no_address|failed/.test(c.status) || !d.enabled ? '#C0412E' : 'var(--muted)') + '">しめきり ' + d.cutoff + '。' + (c ? kcHM(c.ran_at) + ' の判定で報告なし ' + c.missing + '人・' + (ST[c.status] || '') : d.enabled ? '' : '自動のお知らせはオフです') + '</div>';
+  h += rows.map(r => {
+    const red = r.state === 'missing' && late;
+    const s = r.state === 'home' ? '<b style="color:#2F8F56">' + kcHM(r.home_at) + ' 着いた</b>' : r.state === 'confirmed' ? '<b style="color:#2F8F56">' + kcHM(r.confirmed_at) + ' 確認</b>' : r.state === 'away' ? '<b style="color:#2D5FA6">' + kpEsc(ryPlace(r)) + '</b>' : r.state === 'off' ? '<span class="mut">入室なし</span>' : red ? '<b style="color:#C0412E">報告なし</b>' : '<span class="mut">まだ</span>';
+    const sub = r.state === 'away' ? kpMD(r.away_until) + ' に戻る' : r.state === 'confirmed' ? '確認：' + kpEsc(r.confirmed_by) : r.in_at ? (r.out_at ? kcHM(r.out_at) + ' 退室' : '退室の記録なし') : '';
+    return '<div class="card" style="padding:10px 12px;margin-bottom:6px;' + (red ? 'background:#FDECEA;border-color:#E8A49A' : '') + '"><div style="display:flex;gap:8px;align-items:center"><div style="flex:1;min-width:0"><b>' + kpEsc(r.name) + '</b><div class="sm mut">' + sub + (r.memo ? '　📝 ' + kpEsc(r.memo) : '') + '</div></div>' + s + '</div>' +
+      (r.state === 'missing' ? '<div style="display:flex;gap:6px;margin-top:8px"><input id="ry-m-' + r.student_id + '" maxlength="300" placeholder="メモ（例：電話で確認）" style="flex:1;min-width:0;font:inherit;font-size:16px;padding:8px;border:1.5px solid var(--border);border-radius:10px"><button class="btn s" onclick="ryConfirm(\'' + r.student_id + '\',true)">確認できた</button></div>'
+        : r.state === 'confirmed' ? '<button class="btn o s" style="margin-top:6px" onclick="ryConfirm(\'' + r.student_id + '\',false)">確認を取り消す</button>' : '') + '</div>';
+  }).join('');
+  return h + '<div class="sm mut" style="margin:8px 2px 20px">「着いた」は本人がボタンを押した記録です。夜0時をすぎた報告は、朝5時までは前の日の分になります。</div>';
+}
+async function ryConfirm(sid, on) {
+  const el = document.getElementById('ry-m-' + sid);
+  if (!on && !confirm('確認を取り消しますか？')) return;
+  showLoading('記録しています…');
+  try { await fitRpc('ry_confirm', { p_sid: sid, p_date: ryS.d.date, p_memo: el ? el.value : '', p_on: on }); hideLoading(); } catch (e) { hideLoading(); showToast(ryErr(e), 'error'); return; }
+  openRyTonight('tonight', ryS.date);
+}
+function ryMemberHtml() {
+  const m = ryS.mem;
+  return '<div class="card sm">寮生に印をつけると、その生徒と保護者の画面に帰宅報告が出ます。今 <b>' + m.on.size + '人</b></div><div class="card" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:2px 10px">' +
+    m.st.map(s => '<label style="display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer"><input type="checkbox" style="width:20px;height:20px"' + (m.on.has(s.id) ? ' checked' : '') + ' onchange="rySetMember(\'' + s.id + '\',this)">' + kpEsc(s.name) + '</label>').join('') + '</div>';
+}
+async function rySetMember(sid, el) {
+  const on = el.checked; el.disabled = true;
+  try { await fitRpc('ry_set_member', { p_sid: sid, p_on: on }); if (on) ryS.mem.on.add(sid); else ryS.mem.on.delete(sid); ryRender(); }
+  catch (e) { el.checked = !on; el.disabled = false; showToast(ryErr(e), 'error'); }
+}
+function rySetHtml() {
+  const r = ryS.rc, d = ryS.d, dis = r.admin ? '' : ' disabled';
+  const who = r.staff.filter(s => s.tanto || s.homeroom), nm = s => kpEsc(s.name) + (s.mail ? '' : '<span style="color:#C0412E">（メール未登録）</span>');
+  const tan = who.filter(s => s.tanto), hom = who.filter(s => s.homeroom && !s.tanto);
+  return '<div class="card"><b>届く人</b><div class="sm" style="margin-top:6px;line-height:1.9">高卒担当（全員分）：' + (tan.map(nm).join('・') || '<span style="color:#C0412E">まだ選ばれていません</span>') + '<br>担任（受け持ちの寮生の分）：' + (hom.map(nm).join('・') || 'なし') + '</div></div>' +
+    '<div class="card"><b>自分のメール</b><div class="sm mut" style="margin:4px 0 8px">高卒担当・担任の人は、ここに登録するとお知らせが届きます。ほかの人には見えません。</div><div style="display:flex;gap:6px"><input id="ry-mail" type="email" value="' + kpEsc(r.mine || '') + '" placeholder="name@example.com" style="flex:1;min-width:0;font:inherit;font-size:16px;padding:8px;border:1.5px solid var(--border);border-radius:10px"><button class="btn s" onclick="rySaveMail()">保存</button></div></div>' +
+    '<div class="card"><b>自動のお知らせ</b>' + (r.admin ? '' : '<div class="sm mut">変えられるのは教室長だけです</div>') +
+    '<label style="display:flex;gap:8px;align-items:center;min-height:44px"><input id="ry-en" type="checkbox" style="width:20px;height:20px"' + (d.enabled ? ' checked' : '') + dis + '> しめきりに報告がない人をメールで知らせる</label>' +
+    '<div>しめきり <input id="ry-cut" type="time" min="18:00" max="23:59" value="' + d.cutoff + '"' + dis + ' style="font:inherit;font-size:16px;padding:8px;border:1.5px solid var(--border);border-radius:10px"> <span class="sm mut">18:00〜23:59</span></div>' + (r.admin ? '<button class="btn" style="margin-top:10px" onclick="rySaveSet()">保存する</button>' : '') + '</div>' +
+    '<div class="card"><b>高卒担当</b><div class="sm mut" style="margin:4px 0">印をつけた人に、寮生全員分のお知らせが届きます。担任は「担任のページ」の割り当てから自動で入ります。</div><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:0 10px">' +
+    r.staff.map(s => '<label style="display:flex;align-items:center;gap:8px;min-height:40px"><input type="checkbox" style="width:18px;height:18px"' + (s.tanto ? ' checked' : '') + dis + ' onchange="rySetTanto(\'' + s.id + '\',this.checked)">' + kpEsc(s.name) + '</label>').join('') + '</div></div>';
+}
+async function rySave(name, args, msg) {
+  showLoading('保存中...');
+  try { await fitRpc(name, args); hideLoading(); showToast(msg, 'success'); } catch (e) { hideLoading(); showToast(ryErr(e), 'error'); }
+  openRyTonight('set');
+}
+function rySaveMail() { rySave('ry_my_mail', { p_email: document.getElementById('ry-mail').value }, '保存しました'); }
+function rySetTanto(id, on) { rySave('ry_set_tanto', { p_staff: id, p_on: on }, '保存しました'); }
+function rySaveSet() {
+  const c = document.getElementById('ry-cut').value;
+  if (!/^(1[89]|2[0-3]):[0-5]\d$/.test(c)) { showToast('しめきりは 18:00〜23:59 で入れてください', 'error'); return; }
+  rySave('ry_set_settings', { p_enabled: document.getElementById('ry-en').checked, p_cutoff: c }, '保存しました');
+}
+// ===== /ko35 =====
 // ===== ko30: 📝 プロフィール（生徒が自分で）・👪 保護者の登録（SQL pf1）=====
 // 生徒：kp_student_info の exam（受験）・person（人がら）・self_care（本人が書く気をつけること）を自分で読み書き。スタッフの生徒情報シートと同じ中身
 // 保護者：kosotsu_family_profile（子のスマホ・日中の電話・欠席連絡はだれから）と kp_student_info の parent_care（保護者が書く気をつけること）
@@ -4750,6 +4908,7 @@ function koParentHtml() {
   if (koKids.length > 1) h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">' + koKids.map(k => '<button onclick="koPickKid(\'' + k.id + '\')" style="min-height:40px;border-radius:20px;padding:0 16px;font-size:14px;font-weight:800;cursor:pointer;font-family:inherit;' + (k.id === koKid.id ? 'border:2px solid var(--orange);background:#FFF3DC' : 'border:1.5px solid var(--border);background:#fff') + '">' + kpEsc(k.name) + ' さん</button>').join('') + '</div>';
   // ko26: 保護者のホームは 🗓 出欠の記録が中心（Junki 12/23：詳細はいらない・どこまで見せるかは相談）
   const pc = (koS.pc || []).filter(c => c.contact_date >= getTodayJST() && !c.canceled_at);
+  const ry = ryCardHtml(); if (ry) h += '<div class="grid" style="margin-bottom:12px">' + ry + '</div>';   // ko35
   h += '<div class="ko-par"><div id="ko-par-att">' + (koS.att || '<div class="card mut">出欠を読み込み中...</div>') + '</div><div class="ko-par-m"><div class="grid">' +
     koTile('📮', '欠席・遅刻・早退の連絡', pc.length ? '送った連絡：' + pc.slice(0, 2).map(c => kpMD(c.contact_date) + ' ' + (KN_KIND[c.kind] || c.kind)).join('・') + (pc.length > 2 ? ' ほか' : '') : '休むとき・遅れるときは、9:00 までにここから', "knOpenForm('" + koKid.id + "','parent')", { main: true }) +
     koTile('📣', 'お知らせ', '高卒部から保護者へのお知らせ。読んだら「確認しました」', 'openKwNews()', { n: koS.kw ? '未読 ' + koS.kw : 0, main: !!koS.kw }) +
@@ -4769,7 +4928,7 @@ async function koParAtt(ym) {
 function koPickKid(id) {
   const k = koKids.find(x => x.id === id); if (!k) return;
   koKid = k; try { fitDemoLS.setItem('ko_kid', id); } catch (e) {}
-  kcS.loaded = false; koS = Object.assign(koS, { tt: '', asa: '', kw: 0, pc: [], rv: null, att: '' }); kwS = null; kyS = null;
+  kcS.loaded = false; koS = Object.assign(koS, { tt: '', asa: '', kw: 0, pc: [], rv: null, att: '' }); ryS.me = null; ryS.away = false; kwS = null; kyS = null;
   koHome(true); koParCounts();
 }
 async function koParCounts() {
@@ -4777,7 +4936,7 @@ async function koParCounts() {
   const [tt, asa] = await Promise.all([ktTodayLine().then(async x => { await khLoad(); return x; }), kaHomeLine(), kcLoad(),
     (async () => { try { kwS = await kwLoad(); } catch (e) { kwS = { news: [], rd: {}, err: e }; } })(),
     (async () => { try { koS.pc = await knLoadFamilyRows(koKid.id) || []; } catch (e) { koS.pc = []; } })(),
-    kqParentCounts(), kgHomeLoad(), koParAtt(), kfParentLoad()]);
+    kqParentCounts(), kgHomeLoad(), koParAtt(), kfParentLoad(), ryLoadMe()]);
   koS.tt = tt; koS.asa = asa; koS.kw = kwUnreadN();
   const hm = document.getElementById('ko-home'), ov = document.getElementById('kp-ov');
   if (hm && hm.style.display !== 'none' && (!ov || ov.style.display === 'none' || !ov.innerHTML)) koHome(true);
@@ -4788,13 +4947,13 @@ async function koCounts() {
   const today = getTodayJST();
   const c = async (t, q) => { try { const r = await fetch(SB_URL + '/rest/v1/' + t + '?' + q + '&select=id&limit=1', { headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY, Prefer: 'count=exact' } }); const m = (r.headers.get('content-range') || '').split('/')[1]; return r.ok ? (+m || 0) : 0; } catch (e) { return 0; } };
   const [mo, kp, kn] = await Promise.all([c('moshi_results', 'status=eq.check'), c('kp_reports', 'checked_at=is.null'), c('kosotsu_contacts', 'contact_date=eq.' + today)]);
-  const asa = await kaHomeLine();
-  koS = Object.assign(koS, { kn: kn ? '今日 ' + kn + '件' : 0, kp: kp, mo: mo, asa: asa });
+  const [asa, ry] = await Promise.all([kaHomeLine(), ryCount()]);
+  koS = Object.assign(koS, { ry: ry, kn: kn ? '今日 ' + kn + '件' : 0, kp: kp, mo: mo, asa: asa });
   if (document.getElementById('ko-home') && document.getElementById('ko-home').style.display !== 'none' && !location.hash) koHome(true);
 }
 async function koStuCounts() {
   if (!currentStudent) return;
-  const [tt, asa] = await Promise.all([ktTodayLine().then(async x => { await khLoad(); return x; }), kaHomeLine(), kcLoad(), (async () => { try { kwS = await kwLoad(); } catch (e) { kwS = { news: [], rd: {}, err: e }; } })(), kgHomeLoad()]);
+  const [tt, asa] = await Promise.all([ktTodayLine().then(async x => { await khLoad(); return x; }), kaHomeLine(), kcLoad(), (async () => { try { kwS = await kwLoad(); } catch (e) { kwS = { news: [], rd: {}, err: e }; } })(), kgHomeLoad(), ryLoadMe()]);
   koS.tt = tt; koS.asa = asa; koS.kw = kwUnreadN();
   if (document.getElementById('ko-home') && document.getElementById('ko-home').style.display !== 'none' && !location.hash) koHome(true);
 }
@@ -4813,6 +4972,7 @@ function koRoute() {
     if (want === 'login') { koHome(true); openKlLogin(); return; }
     if (want === 'asa') { koHome(true); openKrRecord(); return; }
     if (want === 'tannin') { hide(); openKeTannin(); return; }
+    if (want === 'ryou') { hide(); openRyTonight(); return; }
   } else if (currentStudent) {
     if (want === 'mine') { hide(); moOpenMine(); return; }
     if (want === 'plan') { koHome(true); kpOpenStudent(); return; }
