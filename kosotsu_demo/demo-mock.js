@@ -215,7 +215,7 @@
     // ko37: ビデオ補習（休んだ授業・動画・報告）。動画は見本なので実在しない ID
     var past = d.class_sessions.filter(function (x) { return x.session_date < today && x.session_date > add(today, -21) && !x.is_makeup; }).sort(function (a, b) { return b.session_date.localeCompare(a.session_date); });
     var nth = function (c, n) { return past.filter(function (x) { return x.class_master_id === c; })[n]; };
-    d.session_attendance = []; d.video_makeups = []; d.attendance_appeals = []; d.video_views = []; d.video_temp_access = [];
+    d.session_attendance = []; d.video_makeups = []; d.attendance_appeals = []; d.video_views = [];
     [['u1', 'c5', 0, 'absent'], ['u1', 'c2', 1, 'absent'], ['u1', 'c1', 1, 'absent', 'reported'], ['u1', 'c3', 2, 'makeup', 'approved'], ['u2', 'c5', 0, 'absent'], ['u3', 'c5', 0, 'absent'], ['u3', 'c2', 2, 'absent', 'reserved']].forEach(function (z) {
       var x = nth(z[1], z[2]); if (!x) return;
       d.session_attendance.push({ id: uid(), student_id: z[0], class_master_id: z[1], session_date: x.session_date, period: x.period, status: z[3] });
