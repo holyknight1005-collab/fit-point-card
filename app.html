@@ -7599,7 +7599,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261227ks282';   // ks282: 総点検の直し③（報告書）：報告書の入力は「授業・日付・学校」で1行（同じ日2コマで先の文が消える／学校別の報告書が直らない）・まとめ印刷に全部の学校の分／報告書の保存に失敗したら次の回へ進まない／監督報告を1つ出しても、ほかの書きかけが消えない（SQL なし）
+const APP_VERSION = '20261227ks283';   // ks283: 総点検の直し④（請求書）：退塾した子は最後の日の次の月から請求に入れない（外した子は画面に出す）／講習の請求書で高1〜3に中1〜3が混ざらない（SQL なし）
+// (ks282) const APP_VERSION = '20261227ks282';   // ks282: 総点検の直し③（報告書）：報告書の入力は「授業・日付・学校」で1行（同じ日2コマで先の文が消える／学校別の報告書が直らない）・まとめ印刷に全部の学校の分／報告書の保存に失敗したら次の回へ進まない／監督報告を1つ出しても、ほかの書きかけが消えない（SQL なし）
 // (ks281) const APP_VERSION = '20261227ks281';   // ks281: 総点検の直し②（出欠・回番号）：同じ日2コマの授業で片方を保存してももう片方が欠席にならない／時間変更で限が変わったら出欠も一緒に動く／学校別の回がある授業で回番号を直しても他校・合同の回がずれない／出席表で月の最初の回より前の補習が消えない（SQL なし）
 // (ks280) const APP_VERSION = '20261227ks280';   // ks280: 総点検の直し①：単発・一括で足した授業日の続き番号が、年明けに「1月1回目」に戻る／「Google とくらべる」で足した1〜3月の回の年度が1年ずれる／「🚪 来塾・あと追い」のボタンの画面が裏に開く（SQL cy1 とセット）
 // (ks279) const APP_VERSION = '20261227ks279';   // ks279（作ったときは ks269）: 📷 高校生が自分で成績を入れる：じぶんタブ「わたしの成績」→ 成績表を撮る → AI が読む → 本人が確かめて提出（確認待ち）。スタッフの「📈 成績の承認」に写真・生徒が直した所の印・直す・まとめて承認。写真は承認か差し戻しで消す（SQL ph1・関数 exam-read が先・Junki 12/26）
@@ -38503,7 +38504,8 @@ async function ivLoad() {
       'category=eq.' + encodeURIComponent(ivs.cat) + '&school_year=eq.' + encodeURIComponent(ivs.year) +
       '&select=id,name,subject,total_sessions,division,is_active,grade_level&order=subject,name') || [];
     ivs.classes = classes.filter(c => c.division !== '中学部');   // ks233: 高校部の請求書なので中学部の講座は出さない
-    const clsById = {}; classes.forEach(c => { clsById[c.id] = c; });
+    const clsById = {}; ivs.classes.forEach(c => { clsById[c.id] = c; });   // ks283: 受講登録も高校部の講座だけを数える（中1〜3が高1〜3の一覧とエクセルに混ざっていた）
+    ivs.left = [];
     let enr = [];
     if (classes.length) {
       enr = await sbGetAll('class_enrollments',
@@ -38520,6 +38522,7 @@ async function ivLoad() {
       stus = stus.concat(part || []);
     }
     stus = await excludeDemoRows(stus, 'id');
+    stus = stus.filter(s => s.division !== '中学部');   // ks283
     const stuById = {}; stus.forEach(s => { stuById[s.id] = s; });
     const by = {};
     enr.forEach(e => {
@@ -38573,18 +38576,23 @@ async function ivLoadNormal() {
     for (let i = 0; i < sids.length; i += 100) {
       const ids = sids.slice(i, i + 100).join(',');
       let part;
-      try { part = await sbGet('students', 'id=in.(' + ids + ')&is_active=eq.true&division=eq.' + encodeURIComponent('高校部') + '&select=id,name,name_kana,school,grade,division,is_active,guardian_name,sibling_discount_start'); }
-      catch (e) { ivs.guardOk = false; part = await sbGet('students', 'id=in.(' + ids + ')&is_active=eq.true&division=eq.' + encodeURIComponent('高校部') + '&select=id,name,name_kana,school,grade,division,is_active'); }
+      try { part = await sbGet('students', 'id=in.(' + ids + ')&is_active=eq.true&division=eq.' + encodeURIComponent('高校部') + '&select=id,name,name_kana,school,grade,division,is_active,guardian_name,sibling_discount_start,withdraw_status,withdraw_effective_date'); }
+      catch (e) { ivs.guardOk = false; part = await sbGet('students', 'id=in.(' + ids + ')&is_active=eq.true&division=eq.' + encodeURIComponent('高校部') + '&select=id,name,name_kana,school,grade,division,is_active,withdraw_status,withdraw_effective_date'); }
       stus = stus.concat(part || []);
     }
     stus = await excludeDemoRows(stus, 'id');
     const stuById = {}; stus.forEach(x => { stuById[x.id] = x; });
     const by = {}, cal = ivCalYm(fy, m);
+    // ks283: 退塾した子は、最後の日の次の月から請求に入れない（受講の終了を入れ忘れても請求されないように）。外した子は画面に出す
+    const monthFirst = Math.floor(cal / 12) + '-' + String(m).padStart(2, '0') + '-01';
+    const hasLeft = st => (st.withdraw_status === '確定' || st.withdraw_status === '退塾') && st.withdraw_effective_date && String(st.withdraw_effective_date).slice(0, 10) < monthFirst;
+    const left = {};
     enr.forEach(e => {
       const st = stuById[e.student_id], c = clsById[e.class_master_id];
       if (!st || !c) return;
       const mk = ivMonthKomas(e, fy, m);
       if (!mk.k) return;
+      if (hasLeft(st)) { (left[st.id] = left[st.id] || { stu: st, names: [] }).names.push(c.name); return; }
       const r = by[e.student_id] || (by[e.student_id] = { stu: st, items: [] });
       let label = '', free = false;
       if (isFreeAfterLapClass(c.name) || revIsEnshuClass(c.name)) {
@@ -38596,6 +38604,7 @@ async function ivLoadNormal() {
       }
       r.items.push({ cls: c, komas: mk.k, from: mk.from, to: mk.to, prov: false, enrollId: e.id, label: label, free: free });
     });
+    ivs.left = Object.keys(left).map(k => left[k]);
     ivs.rows = Object.keys(by).map(k => by[k]);
     ivs.rows.forEach(r => r.items.sort((a, b) => ivSubjOrder(a.cls.subject) - ivSubjOrder(b.cls.subject) || (a.cls.name || '').localeCompare(b.cls.name || '', 'ja')));
     ivs.rows.sort((a, b) => (a.stu.name_kana || a.stu.name || '').localeCompare(b.stu.name_kana || b.stu.name || '', 'ja'));
@@ -38844,6 +38853,12 @@ function ivRender() {
     '<div style="font-size:11px;color:var(--muted);margin:2px 0 6px">講師が出席をつけた授業に、受講登録（請求書）がありません。申込書をたしかめて、📝 から登録してください。</div>' +
     extra.map(x => '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:3px"><b>' + escapeHtml(x.stu.name || '') + '</b><span style="color:var(--muted)">' + escapeHtml(x.cls.name || '') + '・出席 ' + x.n + '回</span>' +
       ((ivs.allStu || []).some(s => String(s.id) === String(x.stu.id)) || true ? '<button onclick="ivOpenForm(\'' + escapeHtml(String(x.stu.id)) + '\')" style="' + btn + 'padding:3px 9px;font-size:11px;border:1px solid #1E4F86;background:#fff;color:#1E4F86">📝 登録する</button>' : '') + '</div>').join('') + '</div>';
+  // ks283: 退塾の日を過ぎているので請求から外した子
+  const leftG = ivIsNormal() ? (ivs.left || []).filter(x => ivGradeNum(x.stu.grade) === ivs.grade) : [];
+  if (leftG.length) h += '<div style="border:1px solid #E8C193;background:#FFF7E6;border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:12px">' +
+    '<b style="color:#8F5F12">🚪 退塾しているので請求から外した子（' + leftG.length + '名）</b>' +
+    '<div style="font-size:11px;color:var(--muted);margin:2px 0 4px">受講の終了がまだ入っていません。生徒の詳細で、授業ごとに終了を入れてください。</div>' +
+    leftG.map(x => '<div style="margin-top:3px"><b>' + escapeHtml(x.stu.name || '') + '</b> <span style="color:var(--muted)">' + escapeHtml(String(x.stu.withdraw_effective_date).slice(0, 10).replace(/-/g, '/')) + ' まで・' + escapeHtml(x.names.join('、')) + '</span></div>').join('') + '</div>';
   if (!inGrade.length) {
     h += '<div style="font-size:12px;color:var(--muted);text-align:center;padding:20px">' + escapeHtml(ivCatLabel(ivs.cat)) + '（' + ivs.year + '年度）に受講登録している高' + ivs.grade.charAt(0) + 'の子はいません。</div>';
     body.innerHTML = h; return;
