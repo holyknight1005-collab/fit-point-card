@@ -12399,6 +12399,14 @@ async function enrollEndDateFromCycle(classId, y, m, no) {
   if (m != null) return toJSTDateStr(new Date(fitCycCalYear(y, m), m, 0));
   return getTodayJST();
 }
+// ks287: 終了の回として保存してよいか。よければ ''、だめなら画面に出す文を返す。
+//   月が空でよいのは、月のない回（講習・共通テスト対策など）の授業日が見つかるときだけ（見つからないと、今日で終了になってしまうため）
+async function enrollEndCycError(classId, y, m, no) {
+  if (no == null) return '';
+  if (m != null && !(m >= 1 && m <= 12)) return '終了の月は1〜12で入れてください';
+  if (m == null && !(await enrollCycSessionDate(classId, y, null, no, true))) return '終了の「月」を入れてください（' + no + '回目）';
+  return '';
+}
 async function enrollStartDateFromCycle(classId, y, m, no) { return await enrollCycSessionDate(classId, y, m, no, false); }
 // 開始・終了の2行（事務の受講一括と同じ見た目）。pfx-s / pfx-e のクラスで読む。
 function fitCycRowsHtml(pfx, start, end, fy) {
@@ -37265,7 +37273,7 @@ async function saveKarteStartCycles() {
   const el = document.getElementById('ck-students');
   const rowEls = el.querySelectorAll('[data-crow]');
   const updates = [];
-  let lapDoneToConfirm = 0;
+  let lapDoneToConfirm = 0, badEnd = '';
   rowEls.forEach(rowEl => {
     const i = parseInt(rowEl.dataset.crow);
     const r = ckStuRows[i];
@@ -37289,6 +37297,8 @@ async function saveKarteStartCycles() {
       // 終了は「回」が入っていれば有効。空欄は「元々設定あり→クリア／元々無し→無変更(null)」。
       if (ecN && ecY && (!ckStuIsNormal || (ecM >= 1 && ecM <= 12))) {
         endCyc = { year: ecY, month: ckStuIsNormal ? ecM : null, no: ecN };
+      } else if (ecN && ecY) {
+        badEnd = badEnd || (r.student && r.student.name) || '？';   // ks287: 回だけ入って月が空・1〜12でない（前は終了が消えて受講中に戻っていた）
       } else {
         endCyc = (r.endCyc && r.endCyc.no != null) ? 'clear' : null;   // 未入力：既設のみクリア、元々空は無変更
       }
@@ -37311,6 +37321,7 @@ async function saveKarteStartCycles() {
     if (startPart == null && endCyc == null && lapDone == null) return;
     updates.push({ enrollId: r.enrollId, startPart, endCyc, lapDone });
   });
+  if (badEnd) { showToast(badEnd + 'さんの終了の「月」を1〜12で入れてください（まだ保存していません）', 'error'); return; }   // ks287
   if (!updates.length) { showToast('入力がありません', 'error'); return; }
   // 人間確認：1周完了(以降無料)を新たにONにした行があれば最終確認
   if (lapDoneToConfirm > 0) {
@@ -37420,7 +37431,8 @@ async function initCycleBulk() {
     // 受講（active）を全件。開始/終了サイクルも取得。
     let enrolls = [];
     try {
-      enrolls = await excludeDemoRows(await sbGetActiveEnrollments(
+      // ks287: 先の日付で終了を入れた受講も、終了の日までは出す（ここで直せるように）
+      enrolls = await excludeDemoRows(await sbGetEnrollmentsUntilEnd(
         'select=id,student_id,class_master_id,start_cycle_year,start_cycle_month,start_cycle_no,end_cycle_year,end_cycle_month,end_cycle_no'));
     } catch (e) {
       enrolls = await excludeDemoRows(await sbGetActiveEnrollments(
@@ -37679,7 +37691,7 @@ async function saveCycleBulkAll() {
       const nRaw = (courseEl.querySelector('.' + pfx + '-n') || {}).value;
       const m = mRaw ? parseInt(mRaw) : null;
       const no = nRaw ? parseInt(nRaw) : null;
-      return { y: isNaN(y) ? null : y, m: (m && m >= 1 && m <= 12) ? m : (mRaw ? null : null), no: no };
+      return { y: isNaN(y) ? null : y, m: (m && m >= 1 && m <= 12) ? m : null, no: no, bad: !!mRaw && !(m >= 1 && m <= 12) };
     };
     const s = readCyc('cbcyc-' + enrollId + '-s');
     const e = readCyc('cbcyc-' + enrollId + '-e');
@@ -37700,7 +37712,7 @@ async function saveCycleBulkAll() {
     } else if (orig && orig.end.no != null) {
       body.end_cycle_year = null; body.end_cycle_month = null; body.end_cycle_no = null;
     }
-    if (Object.keys(body).length) enrollUpdates.push({ enrollId, body, classId: orig ? orig.class_master_id : null });
+    if (Object.keys(body).length) enrollUpdates.push({ enrollId, body, classId: orig ? orig.class_master_id : null, bad: (s.no && s.bad) || (e.no && e.bad) });   // ks287: bad＝月が1〜12でない
   });
 
   // --- 兄弟割引（students） ---
@@ -37723,6 +37735,15 @@ async function saveCycleBulkAll() {
 
   showLoading('保存中...');
   try {
+    // ks287: 終了の月が空・1〜12でないときは、だれのどの講座かを出して、何も保存しないで止める
+    for (const u of enrollUpdates) {
+      const err = u.bad ? '月は1〜12で入れてください' : (u.body.end_cycle_no != null ? await enrollEndCycError(u.classId, u.body.end_cycle_year, u.body.end_cycle_month, u.body.end_cycle_no) : '');
+      if (!err) continue;
+      const sid = Object.keys(cbEnrollByStu).find(k => (cbEnrollByStu[k] || []).some(x => x.enrollId === u.enrollId));
+      hideLoading();
+      alert(((cbStudents.find(x => x.id === sid) || {}).name || '') + 'さん「' + ((cbClassMap[u.classId] || {}).name || '') + '」\n' + err + '\n\nまだ何も保存していません。');
+      return;
+    }
     // 受講サイクル：該当回の授業日があれば started_on/ended_on も自動セット（回優先）
     let saved = 0;
     for (const u of enrollUpdates) {
@@ -44654,6 +44675,8 @@ async function saveEnrollEdit() {
   if (st.no != null && st.y == null) { showToast('開始の年度を入れてください', 'error'); return; }
   if (en.no != null && en.y == null) { showToast('終了の年度を入れてください', 'error'); return; }
   if (st.no != null && en.no != null && fitCycKey(en) < fitCycKey(st)) { showToast('終了の回が開始の回より前になっています', 'error'); return; }
+  const enErr = await enrollEndCycError(classId, en.y, en.m, en.no);   // ks287
+  if (enErr) { showToast(enErr, 'error'); return; }
   showLoading('保存中...');
   try {
     const body = {};
@@ -46060,6 +46083,8 @@ async function saveEnrollBackfill() {
   const st = fitReadCyc(root, 'bf-s'), en = fitReadCyc(root, 'bf-e');   // 20261012ec1: 回で入れる
   if (st.bad || en.bad) { showToast('月は1〜12で入れてください', 'error'); return; }
   if (st.no != null && en.no != null && fitCycKey(en) < fitCycKey(st)) { showToast('終了の回が開始の回より前になっています', 'error'); return; }
+  const enErr = en.y != null ? await enrollEndCycError(classId, en.y, en.m, en.no) : '';   // ks287
+  if (enErr) { showToast(enErr, 'error'); return; }
   showLoading('追加中...');
   try {
     const body = { class_master_id: classId, student_id: detailStudent.id, started_on: null, ended_on: null };
@@ -46278,6 +46303,8 @@ async function confirmEndCyc() {
   const m = mRaw ? parseInt(mRaw) : null;
   const n = parseInt(document.getElementById('end-cyc-n').value);
   if (!y || !n) { showToast('終了回（年・回）を入力してください', 'error'); return; }
+  const enErr = await enrollEndCycError(endCycClassId, y, m, n);   // ks287
+  if (enErr) { showToast(enErr, 'error'); return; }
   // 20261012ec1: ended_on は終了の回の授業日（無ければその月の月末。年度の1〜3月は翌年）
   const endedOn = await enrollEndDateFromCycle(endCycClassId, y, m, n);
   const body = {
