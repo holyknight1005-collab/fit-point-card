@@ -40554,7 +40554,7 @@ function kshFeeIsExact(n) { return !!(n > 0 && KSH_FEE[n] != null); }
 // ks287: 講習状況の表も、上のカード・請求書と同じ料金で出す（共通テスト対策が夏期の料金表で計算されていた）
 function kshStuFee(stu, koma, cls) { return seasonStuFee(kshCategory, kshYear, stu, koma, cls); }
 function kshFeeNote() {
-  if (kshCategory === 'common_test') return '※ 料金は 1コマ4,000円・40コマで13万円・そこから2コマごとに＋6,000円の概算です。割引は入っていません。';
+  if (kshCategory === 'common_test') return '※ 料金は 1コマ4,000円・40コマで13万円・そこから2コマごとに＋6,000円の概算です（コマ数は授業日登録から）。割引は入っていません。この表は受講登録のある人の全員、代表モードの上のカードは出欠がついた人だけです。';
   if (kshCategory === 'winter' && Number(kshYear) === 2026) return '※ ' + SEASON_WIN26_NOTE + 'の概算です。割引は入っていません。';
   if (['summer', 'winter', 'spring'].indexOf(kshCategory) === -1) return '※ この区分には料金表がないので、料金は0円で出ます。';
   return '※ 料金は基本料金表（4回=15,000円〜28回=74,000円）にもとづく概算です。表にない回数は直下の段を適用しています。';
@@ -40610,13 +40610,31 @@ async function reloadKoushuAnalysis() {
     const students = await excludeDemoRows(
       ((await sbGetAll('students', 'or=(is_active.eq.true,withdraw_status.eq.' + encodeURIComponent('確定') + ',withdraw_status.eq.' + encodeURIComponent('退塾') + ')&select=id,name,name_kana,school,grade,roster_only,division,is_active,inactive_reason,inactive_at,withdraw_status,withdraw_effective_date').catch(() => [])) || []).filter(s => isEnrolledNow(s)),
       'id');
-    kshData = { classes, students, enrolls };
+    // ks287: 共通テスト対策のコマ数は、上のカード・講師別の売上と同じく「授業日登録の回数（理科の4回選択は選んだ回だけ）」で数える。授業日がまだない講座は、入れてある回数
+    let sessDates = null, plan = null;
+    if (kshCategory === 'common_test' && classes.length) {
+      try {
+        const cids = classes.map(c => c.id), sd = {};
+        for (let i = 0; i < cids.length; i += 60) {
+          (await sbGetAll('class_sessions', 'class_master_id=in.(' + cids.slice(i, i + 60).join(',') + ')&is_makeup=not.is.true&select=class_master_id,session_date') || [])
+            .forEach(x => { (sd[x.class_master_id] || (sd[x.class_master_id] = [])).push(x.session_date); });
+        }
+        plan = await fitPlanMap(cids); sessDates = sd;
+      } catch (e) { sessDates = null; }
+    }
+    kshData = { classes, students, enrolls, sessDates, plan };
     renderKoushuAnalysis();
   } catch (e) {
     if (el) el.innerHTML = '<div style="font-size:12px;color:#B84A4A;padding:10px">読み込み失敗: ' + escapeHtml(e.message) + '</div>';
   }
 }
 
+// ks287: その子の、その講座の回数（e を省くと講座の全回数）
+function kshKoma(c, e) {
+  const ds = kshData.sessDates && kshData.sessDates[c.id];
+  if (ds && ds.length) return e ? ds.filter(dt => fitPlanIn(kshData.plan, c.id, e.student_id, dt)).length : ds.length;
+  return parseInt(c.total_sessions, 10) || 0;
+}
 // 生徒ごとの受講回数と、回数未設定の講座数を集計
 function kshComputePerStudent() {
   const byClass = {};
@@ -40628,7 +40646,7 @@ function kshComputePerStudent() {
     taken[e.student_id] = true;
     clsN[e.student_id] = (clsN[e.student_id] || 0) + 1;
     if (e.is_provisional) provOnly[e.student_id] = true; else hasFixed[e.student_id] = true;
-    const n = parseInt(c.total_sessions, 10);
+    const n = kshKoma(c, e);
     if (n > 0) sess[e.student_id] = (sess[e.student_id] || 0) + n;
     else unknown[e.student_id] = (unknown[e.student_id] || 0) + 1;
   });
@@ -40872,7 +40890,7 @@ function renderKshSubject(el) {
     if (!pool[e.student_id]) return;
     const c = byClass[e.class_master_id];
     if (!c) return;
-    const n = parseInt(c.total_sessions, 10) || 0;
+    const n = kshKoma(c, e);
     const subj = (c.subject || 'その他').trim();
     const r = perStu[e.student_id] || (perStu[e.student_id] = { total: 0, bySubj: {}, seats: {} });
     r.total += n;
@@ -40979,7 +40997,7 @@ function renderKshClass(el) {
       '</tr>';
   });
   h += '</table></div>';
-  const noSet = list.filter(c => (cnt[c.id] || 0) > 0 && !parseInt(c.total_sessions, 10));
+  const noSet = list.filter(c => (cnt[c.id] || 0) > 0 && !kshKoma(c));   // ks287: 授業日があれば数えられる
   if (noSet.length) {
     h += '<div style="margin-top:10px;font-size:11px;color:#B84A4A;background:#FDECEC;border:1px solid #E0A0A0;border-radius:8px;padding:8px 10px;font-weight:700;line-height:1.6">' +
       '⚠️ 受講者がいるのに回数が未設定の講座が ' + noSet.length + '件あります。<br><span style="font-weight:400">' +
@@ -41026,7 +41044,7 @@ function renderKshPending(el) {
     if (!s || !c) return;
     const r = rows[e.student_id] || (rows[e.student_id] = { stu: s, classes: [], sess: 0 });
     r.classes.push(c);
-    r.sess += (parseInt(c.total_sessions, 10) || 0);
+    r.sess += kshKoma(c, e);
   });
   const list = Object.keys(rows).map(k => rows[k]).sort((a, b) =>
     (a.stu.school || '').localeCompare(b.stu.school || '', 'ja') ||
@@ -41090,7 +41108,7 @@ function exportKshPendingCsv() {
     if (!s || !c) return;
     const r = rows[e.student_id] || (rows[e.student_id] = { stu: s, classes: [], sess: 0 });
     r.classes.push(c.name);
-    r.sess += (parseInt(c.total_sessions, 10) || 0);
+    r.sess += kshKoma(c, e);
   });
   const list = Object.keys(rows).map(k => rows[k]);
   if (!list.length) { showToast('出力する内容がありません', 'error'); return; }
