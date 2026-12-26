@@ -6031,6 +6031,7 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
           <span style="font-size:11px;color:var(--muted);white-space:nowrap">メモ(任意)</span>
           <input type="text" id="sv-wish-note" class="form-input" placeholder="例：18時以降OK（この後タップしたコマに付きます）" style="font-size:12px;padding:6px 8px;flex:1">
         </div>
+        <div id="sv-fulloff-note" style="display:none;font-size:12px;line-height:1.6;color:#8A2B25;background:#FBEFEF;border:1px solid #E3B4B0;border-radius:8px;padding:9px 12px;margin-bottom:8px"></div>
         <div id="sv-week-grid" style="overflow-x:auto"><div style="font-size:12px;color:var(--muted)">読み込み中...</div></div>
         <!-- dlm92: ×の日の理由入力 -->
         <div id="sv-day-reasons"></div>
@@ -55654,6 +55655,7 @@ async function svRenderWeek() {
   }
 
   grid.innerHTML = '<div style="font-size:12px;color:var(--muted)">読み込み中...</div>';
+  { const fo = document.getElementById('sv-fulloff-note'); if (fo) fo.style.display = 'none'; }
 
   const sid = svMyStaffId();
   _svMyClassCells = {};
@@ -55708,6 +55710,7 @@ async function svRenderWeek() {
   const ab = document.getElementById('sv-allunavail-bar'); if (ab) ab.style.display = 'block';
   svPaintGrid();
   svRenderDayReasons();
+  svRenderFullOff();   // ks287
 }
 
 // 下書き(_svDraft)からグリッドを描くだけ（DBアクセスなし）
@@ -55875,11 +55878,43 @@ function svOnReasonInput(iso, val) {
   svMarkDirty(true);
 }
 
+// ks287: この週を全休で申請しているか（本人の画面にも出す・取り消せるようにする）
+const SV_FULLOFF_TEXT = '今週は全休（1コマも入れません）';
+function svIsFullOff() { return !!_svWeekMonday && String(_svDayReasonsOrig[svIsoFromDate(_svWeekMonday)] || '').indexOf(SV_FULLOFF_TEXT) >= 0; }
+function svRenderFullOff() {
+  const el = document.getElementById('sv-fulloff-note'); if (!el) return;
+  const on = _svEmploymentType !== 'excluded' && svIsFullOff();
+  el.style.display = on ? 'block' : 'none';
+  el.innerHTML = on ? '<b>🚫 この週は「全休」で申請しています。</b><br>入れるコマができたら、○か△を入れて保存すると全休は取り消されます。' +
+    '<div style="margin-top:6px"><button onclick="svCancelFullOff()" style="font-size:12px;font-weight:700;background:#fff;color:#B03A34;border:1px solid #E3B4B0;border-radius:8px;padding:6px 12px;cursor:pointer;font-family:inherit">全休を取り消す</button></div>' : '';
+}
+async function svCancelFullOff() {
+  if (!svIsFullOff()) return;
+  if (!confirm((_svDirty ? '保存していない変更は消えます。\n' : '') + 'この週の「全休」の申請を取り消しますか？')) return;
+  showLoading('取り消し中...');
+  try {
+    const mon = svIsoFromDate(_svWeekMonday);
+    await svUpsert('supervision_day_notes', 'staff_id,sv_date',
+      { staff_id: svMyStaffId(), sv_date: mon, reason: String(_svDayReasonsOrig[mon]).split(SV_FULLOFF_TEXT).join('').trim(), updated_at: new Date().toISOString() });
+    hideLoading();
+    showToast('全休を取り消しました', 'success');
+    await svRenderWeek();
+    if (canDecideSupervision()) svLoadDecide();
+    svRenderView();
+  } catch (e) { hideLoading(); showToast('取り消しに失敗しました', 'error'); }
+}
+
 // 保存：下書きとDBの差分を計算し、変わったコマだけ書き込む＋日理由をupsert
 async function svSaveWishes() {
   if (!canWishSupervision()) { showToast('希望を出せる権限がありません', 'error'); return; }
   const sid = svMyStaffId();
   if (!sid) { showToast('スタッフ情報が取得できません', 'error'); return; }
+  // ks287: ○か△を入れたら、先に出した「全休」は取り消す（決める人の画面で全部×のままになっていた）
+  if (svIsFullOff() && Object.values(_svDraft).some(d => d && (d.type === 'circle' || d.type === 'triangle'))) {
+    const mon = svIsoFromDate(_svWeekMonday);
+    const rest = String(_svDayReasons[mon] || '').split(SV_FULLOFF_TEXT).join('').trim();
+    if (rest) _svDayReasons[mon] = rest; else delete _svDayReasons[mon];
+  }
   showLoading('保存中...');
   try {
     // --- コマ単位の差分 ---
@@ -55959,7 +55994,7 @@ async function svRequestFullWeekOff() {
     }
     // 週の月曜に「全休」理由を1件入れる（決定画面の理由バナー＆回答済み判定に使われる）
     await svUpsert('supervision_day_notes', 'staff_id,sv_date',
-      { staff_id: sid, sv_date: fromIso, reason: '今週は全休（1コマも入れません）', updated_at: new Date().toISOString() });
+      { staff_id: sid, sv_date: fromIso, reason: SV_FULLOFF_TEXT, updated_at: new Date().toISOString() });
     hideLoading();
     showToast('🚫 全休で申請しました', 'success');
     await svRenderWeek();
@@ -56154,7 +56189,7 @@ async function svLoadDecide() {
   // 未入力者：監督対象（社会人・大学生）のうち、この週に希望も×理由も1件も出していない人。
   const submittedIds = new Set();
   wishes.forEach(w => { if (w.staff_id) submittedIds.add(String(w.staff_id)); });
-  dayNotes.forEach(n => { if (n.staff_id) submittedIds.add(String(n.staff_id)); });
+  dayNotes.forEach(n => { if (n.staff_id && String(n.reason || '').trim()) submittedIds.add(String(n.staff_id)); });   // ks287: 取り消して空になったものは数えない
   const notSubmitted = svPerms
     .map(p => String(p.staff_id))
     .filter(sid => sid && !submittedIds.has(sid) && sid !== 'fit001'); // fit001は監督に入らない
@@ -56627,11 +56662,11 @@ async function svRemindUnsubmitted(fromIso, toIso) {
     // その週に希望 or ×理由を1件でも出している人を除く
     const [ws, dn] = await Promise.all([
       sbGet('supervision_wishes', 'sv_date=gte.' + fromIso + '&sv_date=lte.' + toIso + '&withdrawn=eq.false&select=staff_id').catch(() => []),
-      sbGet('supervision_day_notes', 'sv_date=gte.' + fromIso + '&sv_date=lte.' + toIso + '&select=staff_id').catch(() => [])
+      sbGet('supervision_day_notes', 'sv_date=gte.' + fromIso + '&sv_date=lte.' + toIso + '&select=staff_id,reason').catch(() => [])
     ]);
     const done = new Set();
     (ws || []).forEach(w => { if (w.staff_id) done.add(String(w.staff_id)); });
-    (dn || []).forEach(n => { if (n.staff_id) done.add(String(n.staff_id)); });
+    (dn || []).forEach(n => { if (n.staff_id && String(n.reason || '').trim()) done.add(String(n.staff_id)); });
     const codes = targetCodes.filter(c => !done.has(c));
     if (!codes.length) { showToast('未入力の人はいません', 'success'); return; }
     // コード→UUID
