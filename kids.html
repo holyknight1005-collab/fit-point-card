@@ -2580,6 +2580,21 @@ async function paneCls() {
   if (KC.bulk && KC.filter !== 'left') { kcBulkWire(); return; }
   pane.querySelectorAll('[data-kce]').forEach(d => d.onclick = () => kcEnrForm(KC.enr.find(e => e.id === d.dataset.kce)));
 }
+// kd66：休会・退会にした子に、その日より先の席が残っていれば、外すか聞く（SQL kc13。前は関数がないので何も聞かない）
+async function kcSeatsOffAsk(ids) {
+  let r = null; try { r = await rpc('kc_enr_seats_off', { p_enr: ids, p_go: false }); } catch (e) { return ''; }
+  if (!r || !r.n) return '';
+  const by = {}; (r.items || []).forEach(x => { (by[x.enrollment_id] || (by[x.enrollment_id] = { id: x.child_id, d: [] })).d.push(dateLabel(x.date) + (x.kind === 'makeup' ? '振替' : '')); });
+  if (!(await confirmBox('休会・退会の日より先に、参加の予定が残っています。<div style="margin:8px 0;max-height:40vh;overflow:auto">' + Object.values(by).map(o => '<div><b>' + esc((KC.kids[o.id] || {}).name || '') + '</b>：' + esc(o.d.join('・')) + '</div>').join('') + '</div>この予定を外しますか？（外すと、出欠と定員に数えられなくなります。振替は権利にもどります。「やめる」を押すと、予定はそのまま残ります）'))) return '予定は、そのまま残しました。';
+  try { const g = await rpc('kc_enr_seats_off', { p_enr: ids, p_go: true }); return '先の予定 ' + g.n + '回を外しました。'; } catch (e) { return '予定を外せませんでした：' + e.message; }
+}
+const kcEnrErr = e => /23505|kc_enrollments_one_live|duplicate/.test(e.message) ? 'この子は、同じ教室にもう在籍（または休会）の登録があります。そちらを使ってください。' : e.message;   // kd66
+// kd66：教室に入れる。前に退会した登録があれば、新しく作らずに在籍にもどす（同じ教室の行が2つにならないように）
+async function kcEnrAdd(childId, roomId, classId) {
+  const old = (await api('kc_enrollments?child_id=eq.' + encodeURIComponent(childId) + '&room_id=eq.' + encodeURIComponent(roomId) + '&status=eq.left&select=id&order=left_on.desc.nullslast,created_at.desc&limit=1') || [])[0];
+  if (old) { await apiPatch('kc_enrollments', 'id=eq.' + encodeURIComponent(old.id), { status: 'active', left_on: null, paused_from: null, updated_at: new Date().toISOString() }); return true; }
+  await apiPost('kc_enrollments', { child_id: childId, room_id: roomId, class_id: classId, created_by: ME.row.id }); return false;
+}
 // kd17：一括設定（チェックした所属に、クラス・コースを一度に入れる）
 function kcBulkBar() {
   const sel = KC.enr.filter(e => KC.sel.has(e.id));
@@ -2630,6 +2645,7 @@ function kcBulkWire() {
       if (Object.keys(body).length) for (let i = 0; i < ids.length; i += 60) await apiPatch('kc_enrollments', 'id=in.(' + ids.slice(i, i + 60).join(',') + ')', Object.assign({ updated_at: now }, body));
       if (Object.keys(kid).length) for (let i = 0; i < cids.length; i += 60) await apiPatch('kids_children', 'id=in.(' + cids.slice(i, i + 60).join(',') + ')', Object.assign({ updated_at: now }, kid));
       const n = ids.length; KC.sel = new Set(); await paneCls();
+      if (st === 'paused' || st === 'left') { const m = await kcSeatsOffAsk(ids); if (m) said.push(m); }   // kd66
       kcOkBox(n + '人に入れました。' + said.join('　'));
     } catch (e) { busy(go, false); showMsg('kcb-msg', '入れられませんでした：' + e.message); }
   };
@@ -3786,8 +3802,9 @@ function kcEnrForm(e) {
     if (body.status === 'paused' && !body.paused_from) return showMsg('ke-msg', '休会の開始日を入れてください');
     if (body.status === 'left' && !body.left_on) return showMsg('ke-msg', '退会日を入れてください');
     const btn = $('#ke-go'); busy(btn, true);
-    try { await apiPatch('kc_enrollments', 'id=eq.' + encodeURIComponent(e.id), Object.assign(body, { updated_at: new Date().toISOString() })); closeOv(); paneCls(); }
-    catch (er) { busy(btn, false); showMsg('ke-msg', '保存できませんでした：' + er.message); }
+    try { await apiPatch('kc_enrollments', 'id=eq.' + encodeURIComponent(e.id), Object.assign(body, { updated_at: new Date().toISOString() })); closeOv(); await paneCls();
+      if (body.status !== 'active') { const m = await kcSeatsOffAsk([e.id]); if (m) (/外せません/.test(m) ? alertBox : kcOkBox)(m); } }   // kd66
+    catch (er) { busy(btn, false); showMsg('ke-msg', '保存できませんでした：' + kcEnrErr(er)); }
   };
 }
 // 子どもの登録・直す（新しい子は教室もえらぶ）
