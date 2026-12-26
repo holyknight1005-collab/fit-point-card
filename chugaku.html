@@ -135,7 +135,8 @@ table.sc{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;m
 <div id="loading" class="hidden"><span id="loading-text">読み込み中...</span></div>
 <div id="app"></div>
 <script>
-const CHU_VERSION = '20261226ch4';   // ch4: 生徒のチェックイン・スタッフの「通知表と志望高校」「人数と追いかけ」「中学部 MT の議事録」（SQL ch4）
+const CHU_VERSION = '20261226ch5';   // ch5: 保護者の画面（ホーム・授業・成績・連絡。見るだけ。兄弟の切りかえ。スタッフも生徒を選んで同じ画面を見られる）（SQL ch5）
+// (ch4) 20261226ch4: 生徒のチェックイン・スタッフの「通知表と志望高校」「人数と追いかけ」「中学部 MT の議事録」（SQL ch4）
 // (ch3) 20261226ch3: 県模試の PDF を読み込んで全員ぶん入れる（スタッフ・AI なし）・生徒の成績に偏差値の推移と志望校の判定（SQL ch3）
 // (ch2) 20261226ch2: ログインを高校部と同じ形に（はじめての人は登録ページへ・パスワードを忘れたときはメールの確認コードで決め直す）・名前・ロゴ・色を f i t Jr.（緑）に・f i t のタブに f i t Jr. のサイトへの入口（SQL なし）
 // (ch1) 20261226ch1: 中学生がログインして使う画面（ホーム・授業・勉強・f i t・じぶん）。スタッフは生徒を選んで同じ画面を見られる（SQL ch1）
@@ -458,8 +459,10 @@ function closeModal() { const o = $('ov'); if (o) o.remove(); if (S.poll) { clea
 let ME = null;          // 画面に出す生徒
 let PV = false;         // スタッフが見ているとき true（見るだけ・書きこまない）
 let STAFF = null;
+let PAR = null;         // 保護者の画面のとき { name, kids:[], other:高校部の子がいるか, demo:スタッフが見ている }
 let S = {};
 const TABS = [['home', 'ホーム', 'img/chu_nav_home.png'], ['class', '授業', 'img/chu_nav_class.png'], ['study', '勉強', 'img/chu_nav_study.png'], ['fit', 'f i t', 'img/chu_mark.png'], ['me', 'じぶん', 'img/chu_nav_me.png']];
+const PTABS = [['home', 'ホーム', 'img/chu_nav_home.png'], ['class', '授業', 'img/chu_nav_class.png'], ['score', '成績', 'img/chu_nav_study.png'], ['tel', '連絡', 'img/chu_mark.png']];
 function fresh() {
   return { tab: 'home', view: 'cal', mon: getTodayJST().slice(0, 7), day: getTodayJST(), cls: {}, ses: [], att: {}, mk: {}, visit: new Set(), hw: [], hwOk: true, ev: {}, ovr: [], nt: [], exams: [], hopes: null, logs: [], total: null, unread: 0, targets: [], other: null, poll: null, sub: '', min: 30, failed: false };
 }
@@ -477,7 +480,7 @@ function loginView(msg) {
     + '<div id="lg-err" class="err" role="alert">' + E(msg || '') + '</div>'
     + '<button class="btn">ログイン</button><p style="text-align:center;margin:12px 0 0"><a href="#" onclick="fgOpen();return false">パスワードを忘れたとき</a></p></form>'
     + '<div class="card" style="text-align:center"><b>はじめての人</b><a class="btn sub" style="margin-top:8px" href="fit_register.html?d=chu">登録する</a></div>'
-    + '<p class="mut" style="text-align:center;margin-top:14px"><a href="app.html">高校生・保護者・スタッフの入口</a></p></div>';
+    + '<p class="mut" style="text-align:center;margin-top:14px"><a href="app.html">高校生・スタッフの入口</a></p></div>';
 }
 async function doLogin(ev) {
   ev.preventDefault();
@@ -486,7 +489,7 @@ async function doLogin(ev) {
   showLoading('ログイン中...');
   const j = await fitLogin('student', id, pw);
   if (!j.ok) { hideLoading(); $('lg-err').textContent = fitLoginErrorText(j, 'ID かパスワードが違います'); return; }
-  try { localStorage.setItem('fit_email', id); localStorage.setItem('fit_role', 'student'); } catch (e) {}
+  try { localStorage.setItem('fit_email', id); localStorage.setItem('fit_role', j.kind || 'student'); } catch (e) {}
   await start();
 }
 /* パスワードを忘れたとき（高校部と同じ：メールの確認コード → 新しいパスワード） */
@@ -529,7 +532,7 @@ function doLogout() {
   if (!confirm('ログアウトしますか？')) return;
   fitLogout();
   try { localStorage.removeItem('fit_email'); localStorage.removeItem('fit_role'); } catch (e) {}
-  ME = null; S = fresh(); loginView();
+  ME = null; PAR = null; S = fresh(); loginView();
 }
 function gate(msg, retry) {
   $('app').innerHTML = '<div class="login">' + logoImg('logo') + '<div class="card" style="text-align:center">' + msg
@@ -542,6 +545,7 @@ async function start() {
   hideLoading();
   if (!r) { loginView(); return; }
   if (r.kind === 'staff') { STAFF = r.row; staffPick(); return; }
+  if (r.kind === 'parent') { await parStart(r.row); return; }
   if (r.kind !== 'student') { gate('ここは中学生のページです。'); return; }
   if (r.row.login_blocked) { fitLogout(); loginView('このアカウントは現在ご利用いただけません。f i t までお問い合わせください。'); return; }
   if (!isChu(r.row)) { gate('ここは中学生のページです。<br>高校生は f i t アプリを使ってください。'); return; }
@@ -551,7 +555,7 @@ async function start() {
 async function openAs(row, pv) {
   ME = row; PV = pv; S = fresh();
   shell(); render();
-  ckLoad(true);   // チェックイン（ck）
+  if (!PAR) ckLoad(true);   // チェックイン（ck）
   await loadAll();
   render();
 }
@@ -559,7 +563,7 @@ async function openAs(row, pv) {
 /* ==== スタッフ：生徒を選んで同じ画面を見る ==== */
 let stList = null, stQ = { g: '', q: '' };
 async function staffPick() {
-  ME = null; PV = false;
+  ME = null; PV = false; PAR = null;
   if (!stList) {
     showLoading();
     try { stList = await sbGetAll('students', 'division=eq.' + encodeURIComponent('中学部') + '&is_active=not.is.false&select=id,name,name_kana,school,grade,points,login_streak,birthday,club,gender,univ1,faculty1&order=grade,name_kana.asc.nullslast,name'); }
@@ -1318,7 +1322,7 @@ async function loadAll() {
     st.ses = ses.filter(s => { const k = s.class_master_id + '|' + s.session_date + '|' + s.period; if (seen[k] || (skip[s.class_master_id] && skip[s.class_master_id].has(s.session_date))) return false; seen[k] = 1; return true; });
     // 宿題：授業の報告の「宿題」だけ。生徒は関数から（生徒の様子などは渡らない）、スタッフは表から
     try {
-      const hw = PV ? await sbGetAll('class_reports', 'class_master_id=in.(' + ids.join(',') + ')&homework=not.is.null&session_date=gte.' + addDay(T, -120) + '&select=class_master_id,session_date,theme,homework') : await fitRpc('fit_my_homework', {});
+      const hw = STAFF ? await sbGetAll('class_reports', 'class_master_id=in.(' + ids.join(',') + ')&homework=not.is.null&session_date=gte.' + addDay(T, -120) + '&select=class_master_id,session_date,theme,homework') : await fitRpc('fit_my_homework', {});
       const seenHw = {};
       st.hw = (hw || []).filter(h => { const k = h.class_master_id + h.session_date + h.homework; if (!String(h.homework || '').trim() || !st.cls[h.class_master_id] || seenHw[k]) return false; seenHw[k] = 1; return true; })
         .map(h => { const n = st.ses.find(s => s.class_master_id === h.class_master_id && s.session_date > h.session_date); return Object.assign({ due: n ? n.session_date : null }, h); });
@@ -1346,6 +1350,7 @@ async function loadAll() {
     safe(async () => { try { st.hopes = await sbGet('student_hopes', q + '&select=kind,rank,school,course,method&order=kind,rank') || []; } catch (e) { st.hopes = null; } })
   ];
   if (!PV) rest.push(safe(async () => { st.unread = (await sbGet('fit_stu_msgs', q + '&from_student=is.false&read_at=is.null&select=id&limit=99') || []).length; }));
+  if (PAR) rest.push(parLoad(st, id));
   const err = await core;
   await Promise.all(rest);
   st.failed = !!err; st.ready = true;
@@ -1416,7 +1421,8 @@ const HWNG = '宿題の欄は準備中です。';
 
 /* ==== 画面 ==== */
 function shell() {
-  $('app').innerHTML = (PV ? '<div class="pv">生徒の画面を見ています（見るだけ）<button onclick="staffPick()">生徒を選びなおす</button></div>' : '')
+  if (PAR) { parShell(); return; }
+  $('app').innerHTML = (PV ? '<div class="pv">生徒の画面を見ています（見るだけ）<button onclick="staffPick()">生徒を選びなおす</button><button onclick="parDemo()">保護者の画面</button></div>' : '')
     + '<div class="top"><div>' + logoImg() + '<div class="nm">' + E(ME.name) + '<small>' + E(ME.school || '') + '　' + E(ME.grade || '') + '</small></div></div></div><main class="wrap" id="main"></main>'
     + '<nav class="nav" aria-label="メニュー"><div>' + TABS.map(t => '<button data-t="' + t[0] + '" onclick="go(this.dataset.t)"><img src="' + t[2] + '" alt="">' + t[1] + '<span class="bd" id="bd-' + t[0] + '" hidden></span></button>').join('') + '</div></nav>';
 }
@@ -1424,8 +1430,82 @@ function go(t) { S.tab = t; render(); window.scrollTo(0, 0); }
 function render() {
   if (!ME || !$('main')) return;
   document.querySelectorAll('.nav button').forEach(b => { const on = b.dataset.t === S.tab; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
-  const b = $('bd-fit'); b.hidden = !S.unread; b.textContent = S.unread || '';
-  $('main').innerHTML = (S.failed ? '<div class="card err" style="margin:0 0 10px">授業を読み込めませんでした。電波の良い場所で開きなおしてください。</div>' : '') + ({ home: vHome, class: vClass, study: vStudy, fit: vFit, me: vMe })[S.tab]();
+  const b = $('bd-fit'); if (b) { b.hidden = !S.unread; b.textContent = S.unread || ''; }
+  $('main').innerHTML = (S.failed ? '<div class="card err" style="margin:0 0 10px">授業を読み込めませんでした。電波の良い場所で開きなおしてください。</div>' : '') + (PAR ? { home: pHome, class: pClass, score: pScore, tel: pTel } : { home: vHome, class: vClass, study: vStudy, fit: vFit, me: vMe })[S.tab]();
+}
+
+/* ==== 保護者の画面（ch5・par） ====
+   見るだけ。PV と同じ扱いにして、何も書きこまない。読めるのは権限（fit_visible_sids）で自分の子のぶんだけ。
+   先生とのメッセージ・目安箱・授業の報告の「生徒の様子」・スタッフのメモは、読みにも行かない。 */
+async function parStart(row) {
+  let all;
+  showLoading('読み込み中...');
+  try { all = await fitRpc('fit_my_students', {}) || []; } catch (e) { hideLoading(); gate('通信がうまくいきませんでした。<br>電波の良い場所でもう一度開いてください。', true); return; }
+  hideLoading();
+  const kids = all.filter(s => isChu(s) && !s.login_blocked);
+  if (!kids.length) { gate('中学生のお子さまの登録がまだありません。<br>f i t までお問い合わせください。'); return; }
+  PAR = { name: row.name || '', kids, other: all.length > kids.length, demo: false };
+  let w = ''; try { w = localStorage.getItem('chu_kid') || ''; } catch (e) {}
+  await openAs(kids.find(k => String(k.id) === w) || kids[0], true);
+}
+async function parKid(id) {
+  const k = PAR.kids.find(x => String(x.id) === id); if (!k || k === ME) return;
+  try { localStorage.setItem('chu_kid', id); } catch (e) {}
+  const t = S.tab; await openAsTab(k, t);
+}
+async function openAsTab(k, t) { const p = openAs(k, true); S.tab = t; render(); await p; }
+async function parDemo() { if (!STAFF || !ME) return; PAR = { name: ME.name + ' さんの保護者', kids: [ME], other: false, demo: true }; window.scrollTo(0, 0); await openAs(ME, true); }
+function parShell() {
+  $('app').innerHTML = (PAR.demo ? '<div class="pv">保護者の画面を見ています（見るだけ）<button onclick="PAR=null;openAs(ME,true)">生徒の画面</button><button onclick="staffPick()">生徒を選びなおす</button></div>' : '')
+    + '<div class="top"><div>' + logoImg() + '<div class="nm">' + E(PAR.name) + '<small>保護者</small></div></div></div>'
+    + '<div class="wrap" style="padding-bottom:0">' + (PAR.kids.length > 1 ? '<div class="chips">' + PAR.kids.map(k => '<button data-id="' + E(k.id) + '" class="' + (k === ME ? 'on' : '') + '"' + (k === ME ? ' aria-current="true"' : '') + ' style="min-height:44px" onclick="parKid(this.dataset.id)">' + E(k.name) + '（' + E(k.grade) + '）</button>').join('') + '</div>' : '<b>' + E(ME.name) + '</b> <span class="mut">' + E(ME.school || '') + '　' + E(ME.grade || '') + '</span>') + '</div>'
+    + '<main class="wrap" id="main"></main><nav class="nav" aria-label="メニュー"><div>' + PTABS.map(t => '<button data-t="' + t[0] + '" onclick="go(this.dataset.t)"><img src="' + t[2] + '" alt="">' + t[1] + '</button>').join('') + '</div></nav>';
+}
+// 今日の来た・帰った と、先生のコメント（SQL ch5 の関数。スタッフが見るときは表から、同じ条件で）
+async function parLoad(st, id) {
+  const T = getTodayJST();
+  await Promise.all([
+    (async () => { try { st.pin = await sbGet('checkins', 'student_id=eq.' + id + '&checkin_date=eq.' + T + '&select=created_at,checkout_time&order=created_at') || []; } catch (e) { console.warn(e); st.pin = null; } })(),
+    (async () => { try { st.cmt = (STAFF ? await sbGet('student_month_comments', 'student_id=eq.' + id + '&confirmed=is.true&on_hold=not.is.true&select=student_id,cmt_year,cmt_month,comment') : await fitRpc('fit_my_month_comments', {}) || []).filter(c => String(c.student_id) === String(id) && String(c.comment || '').trim()); } catch (e) { console.warn(e); st.cmt = null; } })()
+  ]);
+}
+const hmJ = iso => new Date(Date.parse(iso) + 9 * 3600e3).toISOString().slice(11, 16);
+function parNow() {
+  if (!S.ready) return '<div class="card mut">読み込み中…</div>';
+  if (!S.pin) return '<div class="card mut">来た記録を読み込めませんでした。</div>';
+  const l = S.pin[S.pin.length - 1], big = (t, m) => '<div class="hero" style="display:block"><b style="color:var(--main-d)">' + t + '</b><div style="margin-top:2px">' + m + '</div></div>', B = t => '<b style="font-size:26px;font-variant-numeric:tabular-nums">' + t + '</b>';
+  if (!l) return '<div class="card"><b>今日は、まだ来た記録がありません</b><div class="mut">お子さまがチェックインすると、ここに時刻が出ます。</div></div>';
+  if (l.checkout_time) return big('今日は帰りました', B(hmJ(S.pin[0].created_at)) + ' に来て、' + B(hmJ(l.checkout_time)) + ' に帰りました');
+  if (hmJ(new Date().toISOString()) >= '22:10') return big('今日は来ました', B(hmJ(l.created_at)) + ' に来ました。<div class="mut">帰った時刻の記録は、まだありません。</div>');
+  return big('いま f i t にいます', B(hmJ(l.created_at)) + ' に来ました');
+}
+function pHome() {
+  const T = getTodayJST(), hw = hwNow(), today = S.ses.filter(s => s.session_date === T), next = S.ses.filter(s => s.session_date > T).slice(0, 3);
+  return parNow() + '<h2>今日の授業　' + mdw(T) + '</h2>' + box(today.map(s => sesRow(s, true)), '今日の授業はありません。') + (S.ev[T] ? '<div class="card">' + S.ev[T].map(evRow).join('') + '</div>' : '')
+    + '<h2>出ている宿題</h2>' + (S.hwOk ? box(hw.map(hwRow), '今、出ている宿題はありません。') : '<div class="card mut">' + HWNG + '</div>')
+    + '<h2>これからの授業</h2>' + box(next.map(s => sesRow(s)), 'まだ予定がありません。')
+    + (S.nt.length ? '<h2>お子さまに出ているお知らせ</h2>' + ntH(() => false) : '');
+}
+function pClass() {
+  const T = getTodayJST(), l = S.ses.filter(s => s.session_date.slice(0, 7) === S.mon), n = k => l.filter(s => s.session_date <= T && stOf(s)[1] === k).length, y = +S.mon.slice(0, 4), m = +S.mon.slice(5);
+  const c = (S.cmt || []).find(x => +x.cmt_year === y && +x.cmt_month === m);
+  return '<h1>授業と出席</h1><div class="card"><div class="calh"><button onclick="calMove(-1)" aria-label="前の月">‹</button><span>' + y + '年 ' + m + '月</span><button onclick="calMove(1)" aria-label="次の月">›</button></div>'
+    + '<div style="display:grid;grid-template-columns:repeat(3,1fr);text-align:center;margin-top:8px">' + [['出席', 'ok'], ['休み', 'ng'], ['補習', 'mk']].map(x => '<div><div class="mut">' + x[0] + '</div><b style="font-size:24px">' + n(x[1]) + '</b><span class="mut"> 回</span></div>').join('') + '</div></div>'
+    + '<h2>先生から（' + m + '月）</h2><div class="card">' + (!S.ready ? '<span class="mut">読み込み中…</span>' : S.cmt === null ? '<span class="mut">先生のコメントは準備中です。</span>' : c ? E(c.comment).replace(/\n/g, '<br>') : '<span class="mut">この月のコメントは、まだありません。</span>') + '</div>'
+    + '<h2>' + m + '月の授業</h2>' + box(l.map(s => sesRow(s)), 'この月の授業はありません。') + '<p class="mut">「記録なし」は、まだスタッフが出欠を入れていない日です。</p>';
+}
+function pScore() {
+  const by = t => S.exams.filter(x => x.exam_type === t), ot = S.exams.filter(x => x.exam_type !== '県模試' && x.exam_type !== '通知表');
+  const sec = (t, l, none) => '<h2>' + t + '</h2>' + (l.length ? l.slice(0, S.allEx ? 99 : 2).map(examH).join('') : '<div class="card mut">' + (S.ready ? none : '読み込み中…') + '</div>');
+  return '<h1>成績</h1>' + sec('県模試', by('県模試'), 'まだ成績が入っていません。') + kenGraph(by('県模試')) + sec('通知表', by('通知表'), 'まだ入っていません。') + (ot.length ? sec('ほかのテスト', ot, '') : '')
+    + (!S.allEx && [by('県模試'), by('通知表'), ot].some(l => l.length > 2) ? '<button class="btn sub" onclick="S.allEx=true;render()">前の成績も見る</button>' : '') + '<h2>志望高校</h2>' + hopeH();
+}
+function pTel() {
+  return '<h1>連絡</h1><div class="card"><b>欠席・遅刻・相談</b><p class="mut" style="margin:4px 0 0">アプリからの連絡は、準備中です。今は電話でお知らせください。</p><a class="btn" href="tel:0899339877">電話する（089-933-9877）</a></div>'
+    + '<h2>中学部の時間割</h2><a class="row" href="' + E(ttUrl()) + '" target="_blank" rel="noopener"><span class="t"><b>時間割を見る</b></span>›</a>'
+    + (PAR.other ? '<a class="row" href="app.html"><span class="t"><b>高校部のお子さまのページ</b></span>›</a>' : '')
+    + '<h2>f i t Jr. のサイト</h2>' + JR.map(x => '<a class="row" href="' + x[1] + '" target="_blank" rel="noopener"><span class="t"><b>' + x[0] + '</b></span>›</a>').join('')
+    + (PAR.demo ? '' : '<h2>設定</h2><button class="row" onclick="doLogout()"><span class="t"><b>ログアウト</b></span>›</button>') + '<p class="mut" style="text-align:center">' + CHU_VERSION + '</p>';
 }
 
 /* ==== チェックイン／チェックアウト（担当 a・ck） ====
@@ -1644,13 +1724,14 @@ function rankH(total) {
 }
 function safeUrl(u) { u = String(u || '').trim(); return /^(https:\/\/|[\w./-]+\.html)/i.test(u) ? u : ''; }
 function ntClose(id) { try { localStorage.setItem('fit_notice_closed_' + id, '1'); } catch (e) {} render(); }
+const ntH = closed => S.nt.filter(n => n.closable === false || PV || !closed(n.id)).map(n => { const u = safeUrl(n.link_url), im = safeUrl(n.image_url) || (/^[\w./-]+$/.test(n.image_url || '') ? n.image_url : ''); return '<div class="nt"><b style="color:#355F0E">📢 お知らせ</b>' + (im ? '<img src="' + E(im) + '" alt="">' : '') + '<div>' + (n.title ? '<b>' + E(n.title) + '</b><br>' : '') + E(n.body || '').replace(/\n/g, '<br>') + '</div>' + (u ? '<a href="' + E(u) + '" target="_blank" rel="noopener">' + E(n.link_label || 'くわしく見る') + ' ›</a>' : '') + (n.closable !== false && !PV ? '<button class="x" onclick="ntClose(' + (+n.id) + ')" aria-label="お知らせを閉じる">✕</button>' : '') + '</div>'; }).join('');
 function vHome() {
   const T = getTodayJST(), sk = +ME.login_streak || 0;
   const today = S.ses.filter(s => s.session_date === T), next = S.ses.filter(s => s.session_date > T).slice(0, 3), hw = hwNow();
   const closed = id => { try { return localStorage.getItem('fit_notice_closed_' + id) === '1'; } catch (e) { return false; } };
   return ckCard() + '<div class="hero"><div><div class="l">使えるポイント</div><div class="v">' + (+ME.points || 0).toLocaleString() + '<i>pt</i></div></div><div><div class="l">これまでの合計</div><div class="v s">' + (S.total == null ? '—' : S.total.toLocaleString()) + '<i>pt</i></div></div>'
     + (sk ? '<div class="mut" style="grid-column:1/-1;color:#6B5327">🔥 連続 ' + sk + ' 日ログイン中</div>' : '') + rankH(S.total || 0) + '</div>'
-    + S.nt.filter(n => n.closable === false || PV || !closed(n.id)).map(n => { const u = safeUrl(n.link_url), im = safeUrl(n.image_url) || (/^[\w./-]+$/.test(n.image_url || '') ? n.image_url : ''); return '<div class="nt"><b style="color:#355F0E">📢 お知らせ</b>' + (im ? '<img src="' + E(im) + '" alt="">' : '') + '<div>' + (n.title ? '<b>' + E(n.title) + '</b><br>' : '') + E(n.body || '').replace(/\n/g, '<br>') + '</div>' + (u ? '<a href="' + E(u) + '" target="_blank" rel="noopener">' + E(n.link_label || 'くわしく見る') + ' ›</a>' : '') + (n.closable !== false && !PV ? '<button class="x" onclick="ntClose(' + (+n.id) + ')" aria-label="お知らせを閉じる">✕</button>' : '') + '</div>'; }).join('')
+    + ntH(closed)
     + '<h2>今日の授業　' + mdw(T) + '</h2>' + box(today.map(s => sesRow(s, true)), '今日の授業はありません。')
     + (S.ev[T] ? '<div class="card">' + S.ev[T].map(evRow).join('') + '</div>' : '')
     + '<h2>宿題</h2>' + (S.hwOk ? box(hw.slice(0, 4).map(hwRow), '今、出ている宿題はありません。') : '<div class="card mut">' + HWNG + '</div>') + (hw.length > 4 ? '<button class="btn sub" onclick="go(\'study\')">宿題をぜんぶ見る（' + hw.length + '）</button>' : '')
@@ -1807,7 +1888,7 @@ const HK = [['県立・国立', 2], ['私立', 3]];
 function hopeH() {
   if (S.hopes === null) return '<div class="card mut">' + (S.ready ? '志望高校の欄は準備中です。' : '読み込み中…') + '</div>';
   const l = HK.flatMap(k => S.hopes.filter(h => h.kind === k[0]));
-  return box(l.map(h => '<div class="ls"><div class="d">' + E(h.kind) + '<small>第' + (+h.rank) + '志望</small></div><div class="b"><b>' + E(h.school) + '</b>' + (h.course || h.method ? '<div class="mut">' + E([h.course, h.method].filter(Boolean).join('・')) + '</div>' : '') + '</div></div>'), 'まだ入っていません。行きたい高校が決まっていなくても、気になる高校を入れてみよう。') + '<button class="btn sub" onclick="hopeEdit()">志望高校を' + (l.length ? '変える' : '入れる') + '</button>';
+  return box(l.map(h => '<div class="ls"><div class="d">' + E(h.kind) + '<small>第' + (+h.rank) + '志望</small></div><div class="b"><b>' + E(h.school) + '</b>' + (h.course || h.method ? '<div class="mut">' + E([h.course, h.method].filter(Boolean).join('・')) + '</div>' : '') + '</div></div>'), PAR ? 'まだ入っていません。お子さまが自分のページで入れると、ここに出ます。' : 'まだ入っていません。行きたい高校が決まっていなくても、気になる高校を入れてみよう。') + (PAR ? '' : '<button class="btn sub" onclick="hopeEdit()">志望高校を' + (l.length ? '変える' : '入れる') + '</button>');
 }
 function vMe() {
   const ty = ['県模試', '通知表'], ot = S.exams.filter(x => ty.indexOf(x.exam_type) === -1);
