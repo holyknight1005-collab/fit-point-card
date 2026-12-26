@@ -25967,15 +25967,22 @@ async function sbS(method, table, query, body) {
   };
   if (body) opts.body = JSON.stringify(body);
   const res = await fetch(url, opts);
+  if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 200));   // ks287: 保存できなかったのに「記録！」と出さない
   if (method === 'DELETE') return null;
   const text = await res.text();
   return text ? JSON.parse(text) : null;
 }
 
+// ks287: 学習のポイントは30分で1pt・1回10ptまで（サーバーの fit_award_points と同じ）
+function stStudyPts(min) { return Math.min(10, Math.floor(min / 30)); }
+let stTimerOwner = null;   // タイマーを始めた生徒
+function stTimerClear() { clearInterval(stTimerInterval); stTimerInterval = null; stStartTime = null; stElapsedSeconds = 0; stTimerOwner = null; }
 function openStudyScreen() {
   document.getElementById('screen-study').style.display = 'flex';
   document.getElementById('study-header').textContent = '勉強記録';
   switchStudyTab('record');
+  if (stStartTime && currentStudent && stTimerOwner === currentStudent.id) return;   // ks287: 計測中・保存前なら、その画面のまま出す
+  if (stStartTime) stTimerClear();
   resetStudyForm();
 }
 function closeStudyScreen() {
@@ -26024,7 +26031,8 @@ function resetFlow() {
     const el = document.getElementById(id); if (el) el.style.display = 'none';
   });
   document.querySelectorAll('.flow-subj-btn,.flow-content-btn').forEach(b => {
-    b.style.background = b.classList.contains('flow-content-btn') ? '' : '#fff';
+    if (b.classList.contains('flow-content-btn')) { b.style.outline = 'none'; return; }
+    b.style.background = '#fff'; b.style.borderColor = '#C5E3B8'; b.style.color = '#2C2C2A';   // ks287: 文字の色も戻す（白地に白になっていた）
   });
   const ci = document.getElementById('st-flow-custom'); if (ci) ci.value = '';
   const mi = document.getElementById('st-flow-min'); if (mi) mi.value = '';
@@ -26118,7 +26126,7 @@ function flowStartTimer() {
   document.getElementById('st-form-box').style.display = 'none';
   document.getElementById('st-manual-form').style.display = 'none';
   document.getElementById('st-end-form').style.display = 'none';
-  stStartTime = new Date();
+  stStartTime = new Date(); stTimerOwner = currentStudent ? currentStudent.id : null;
   stElapsedSeconds = 0;
   document.getElementById('st-timer-box').style.display = 'block';
   document.getElementById('st-timer-subject').textContent = flowSubject;
@@ -26139,6 +26147,7 @@ function flowStartTimer() {
 function flowQuickSaveInput() {
   const min = parseInt(document.getElementById('st-flow-min').value);
   if (!min || min <= 0) { showToast('分を入力してください', 'error'); return; }
+  if (min > 600) { showToast('1回の記録は600分までです', 'error'); return; }   // ks287: 打ちまちがい（生徒は消せない）
   flowQuickSave(min);
 }
 
@@ -26146,7 +26155,8 @@ async function flowQuickSave(minutes) {
   if (!currentStudent) return;
   if (!flowContent) { showToast('内容を選んでください', 'error'); return; }
   const label = flowRecordLabel(), subject = flowSubject, isReading = flowIsReading, tbId = flowTextbookId;
-  const pts = Math.floor(minutes / 30);
+  const pts = stStudyPts(minutes);
+  let got = 0;   // ks287: 実際に付いた点（1日の上限がある）
   const today = getTodayJST();
   const now = new Date().toISOString();
   showLoading('記録中...');
@@ -26165,14 +26175,14 @@ async function flowQuickSave(minutes) {
     });
     if (pts > 0) {
       const r = await fitAwardPoints('study', pts, '学習記録');
-      currentStudent.points = r.points;
+      currentStudent.points = r.points; got = r.awarded || 0;
       const ptEl = document.getElementById('student-points');
       if (ptEl) ptEl.textContent = (r.points || 0).toLocaleString();
     }
     let readCount = 0;
     if (isReading) readCount = await autoCheckReadingItems();
     hideLoading();
-    showToast('📝 ' + label + ' ' + minutes + '分記録！' + (pts > 0 ? '+' + pts + 'pt' : '') + (readCount > 0 ? '（音読✓）' : ''), 'success');
+    showToast('📝 ' + label + ' ' + minutes + '分記録！' + (got > 0 ? '+' + got + 'pt' : '') + (pts > got ? '（今日のポイントは上限まで付きました）' : '') + (readCount > 0 ? '（音読✓）' : ''), 'success');
     switchStudyTab('history');
   } catch(e) { hideLoading(); showToast('エラー: ' + e.message, 'error'); }
 }
@@ -26359,13 +26369,13 @@ function stVisibilityHandler() {
 }
 
 function stopStudy() {
-  clearInterval(stTimerInterval);
+  clearInterval(stTimerInterval); stTimerInterval = null;
   // 最終的な経過時間を実時間で確定
   if (stStartTime) {
     stElapsedSeconds = Math.floor((Date.now() - stStartTime.getTime()) / 1000);
   }
   const min = Math.floor(stElapsedSeconds / 60);
-  const pts = Math.floor(min / 30);  // 30分ごとに1pt
+  const pts = stStudyPts(min);  // 30分ごとに1pt（1回10ptまで）
   document.getElementById('st-timer-box').style.display = 'none';
   document.getElementById('st-end-form').style.display = 'block';
   document.getElementById('st-end-summary').textContent =
@@ -26375,7 +26385,8 @@ function stopStudy() {
 async function saveStudyLog() {
   const endTime = new Date();
   const min = Math.floor(stElapsedSeconds / 60);
-  const pts = Math.floor(min / 30);
+  const pts = stStudyPts(min);
+  let got = 0;   // ks287: 実際に付いた点
   const pageTo = parseInt(document.getElementById('st-page-to').value) || null;
   const pageFrom = parseInt(document.getElementById('st-page-from').value) || null;
   const memo = document.getElementById('st-memo').value.trim();
@@ -26399,15 +26410,16 @@ async function saveStudyLog() {
     });
     if (pts > 0) {
       const r = await fitAwardPoints('study', pts, '学習記録');
-      currentStudent.points = r.points;
+      currentStudent.points = r.points; got = r.awarded || 0;
       document.getElementById('student-points').textContent = (r.points || 0).toLocaleString();
       loadTotalEarnedPoints();
     }
     hideLoading();
-    showToast('📝 ' + min + '分記録！' + (pts > 0 ? '+' + pts + 'pt獲得！' : ''), 'success');
+    showToast('📝 ' + min + '分記録！' + (got > 0 ? '+' + got + 'pt獲得！' : '') + (pts > got ? '（今日のポイントは上限まで付きました）' : ''), 'success');
     document.getElementById('st-end-form').style.display = 'none';
     document.getElementById('st-memo').value = '';
     document.getElementById('st-page-to').value = '';
+    stTimerClear();   // ks287
     resetStudyForm();
     switchStudyTab('history');
     // ミッション自動チェック
@@ -26442,6 +26454,15 @@ function stGetWeekRange(offset) {
 function stPrevWeek() { stWeekOffset--; loadStudyHistory(); }
 function stNextWeek() { if (stWeekOffset < 0) { stWeekOffset++; loadStudyHistory(); } }
 
+// ks287: 履歴の「授業出席」は、今の出欠の記録（session_attendance の出席・補習）から出す（前の class_attendance は使っていない表）
+async function stClassAttend(from, to) {
+  try {
+    const rows = await sbGet('session_attendance', 'student_id=eq.' + currentStudent.id + '&status=in.(present,makeup)&session_date=gte.' + from + '&session_date=lte.' + to + '&select=class_master_id,session_date,period,status&order=session_date,period') || [];
+    const ids = [...new Set(rows.map(r => r.class_master_id))], nm = {};
+    if (ids.length) (await sbGet('class_master', 'id=in.(' + ids.join(',') + ')&select=id,name') || []).forEach(c => { nm[c.id] = c.name; });
+    return rows.map(r => ({ date: r.session_date, name: nm[r.class_master_id] || '授業', period: r.period, status: r.status }));
+  } catch (e) { return []; }
+}
 async function loadStudyHistory() {
   if (!currentStudent) return;
   const { start, end, days } = stGetWeekRange(stWeekOffset);
@@ -26453,17 +26474,16 @@ async function loadStudyHistory() {
     (s.getMonth()+1) + '/' + s.getDate() + '〜' + (e.getMonth()+1) + '/' + e.getDate();
   document.getElementById('st-next-week-btn').style.opacity = stWeekOffset < 0 ? '1' : '0.3';
 
-  const [logs, attendance] = await Promise.all([
+  const [logs, weekAtt] = await Promise.all([
     sbS('GET', 'study_logs', 'student_id=eq.' + currentStudent.id + '&log_date=gte.' + start + '&log_date=lte.' + end + '&order=log_date,created_at'),
-    sbS('GET', 'class_attendance', 'student_id=eq.' + currentStudent.id + '&select=*,classes(name,subject,class_date)')
+    stClassAttend(start, end)
   ]);
 
   const weekLogs = logs || [];
-  const weekAtt = (attendance || []).filter(a => a.classes && a.classes.class_date >= start && a.classes.class_date <= end);
 
   // 集計
   const totalMin = weekLogs.reduce((a,b) => a + (b.duration_min||0), 0);
-  const totalPts = weekLogs.reduce((a,b) => a + (b.points_earned||0), 0) + weekAtt.length * 3;
+  const totalPts = weekLogs.reduce((a,b) => a + (b.points_earned||0), 0);   // ks287: 授業の出席にはポイントが付かないので足さない
   const studyDays = new Set(weekLogs.map(l => l.log_date)).size;
 
   document.getElementById('st-week-total').textContent = Math.floor(totalMin/60) + '時間' + (totalMin%60) + '分';
@@ -26523,13 +26543,12 @@ async function stShowDayDetail(date) {
   const dateLabel = (dt.getMonth()+1) + '月' + dt.getDate() + '日（' + ['日','月','火','水','木','金','土'][dt.getDay()] + '）';
   document.getElementById('st-day-detail-title').textContent = dateLabel + ' の記録';
 
-  const [logs, attendance] = await Promise.all([
+  const [logs, dayAtt] = await Promise.all([
     sbS('GET', 'study_logs', 'student_id=eq.' + currentStudent.id + '&log_date=eq.' + date + '&order=created_at'),
-    sbS('GET', 'class_attendance', 'student_id=eq.' + currentStudent.id + '&select=*,classes(name,subject,class_date)')
+    stClassAttend(date, date)
   ]);
 
   const dayLogs = logs || [];
-  const dayAtt = (attendance || []).filter(a => a.classes && a.classes.class_date === date);
   const totalMin = dayLogs.reduce((a,b) => a+(b.duration_min||0), 0);
 
   html = '';
@@ -26538,9 +26557,8 @@ async function stShowDayDetail(date) {
   dayAtt.forEach(a => {
     html += '<div style="display:flex;align-items:center;gap:10px;padding:10px 12px;background:#E8F5E8;border-left:3px solid #3B6D11;border-radius:10px">' +
       '<span style="font-size:18px">🏫</span>' +
-      '<div style="flex:1"><div style="font-size:13px;font-weight:500;color:#2C2C2A">' + escapeHtml(a.classes.name||'授業') + '</div>' +
-      '<div style="font-size:11px;color:#7A7770">授業出席</div></div>' +
-      '<span style="font-family:DM Mono,monospace;font-size:12px;color:#3B6D11;font-weight:500">+3pt</span>' +
+      '<div style="flex:1"><div style="font-size:13px;font-weight:500;color:#2C2C2A">' + escapeHtml(a.name) + '</div>' +
+      '<div style="font-size:11px;color:#7A7770">' + (hasPer(a.period) ? a.period + '限・' : '') + (a.status === 'makeup' ? '補習' : '授業出席') + '</div></div>' +
     '</div>';
   });
 
@@ -26633,9 +26651,10 @@ async function loadStudentDashboard() {
   const startD = new Date(now.getFullYear(), now.getMonth() - 5, 1);
   const startStr = startD.getFullYear() + '-' + String(startD.getMonth()+1).padStart(2,'0') + '-01';
   try {
-    const [studyLogs, ptLogs] = await Promise.all([
+    const [studyLogs, ptLogs, earned] = await Promise.all([
       sbGet('study_logs', 'student_id=eq.' + currentStudent.id + '&log_date=gte.' + startStr + '&select=subject,duration_min,log_date') || [],
-      sbGet('point_logs', 'student_id=eq.' + currentStudent.id + '&order=created_at&select=points,created_at') || []
+      sbGet('point_logs', 'student_id=eq.' + currentStudent.id + '&order=created_at&select=points,created_at,type') || [],
+      fitEarnedTotal(currentStudent.id)
     ]);
     box.style.display = 'block';
 
@@ -26654,7 +26673,7 @@ async function loadStudentDashboard() {
     // 月末時点の累計ポイント（point_logs を時系列で積み上げ）
     const ptCumByMonth = months.map(mo => {
       const end = new Date(mo.y, mo.m + 1, 1);
-      return (ptLogs || []).filter(p => p.created_at && new Date(p.created_at) < end)
+      return (ptLogs || []).filter(p => p.created_at && new Date(p.created_at) < end && p.type !== 'use')
         .reduce((a,b) => a + (b.points||0), 0);
     });
 
@@ -26662,7 +26681,7 @@ async function loadStudentDashboard() {
     const thisMonthMin = studyByMonth[5];
     document.getElementById('dash-month-min').textContent = Math.floor(thisMonthMin/60) + 'h' + (thisMonthMin%60) + 'm';
     document.getElementById('dash-month-att').textContent = attByMonth[5] + '日';
-    document.getElementById('dash-total-pts').textContent = (currentStudent.points || 0).toLocaleString();
+    document.getElementById('dash-total-pts').textContent = earned.toLocaleString();   // ks287: ホームの「累計獲得」と同じ数え方（使った分は引かない）
 
     // 月別勉強時間バー
     const maxStudy = Math.max(...studyByMonth, 1);
