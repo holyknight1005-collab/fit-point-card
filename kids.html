@@ -2805,14 +2805,27 @@ function kcSesForm(s) {
     body.coach_staff = co.length === cc.length && co.every(x => cc.indexOf(x) >= 0) ? null : co;
     const b = $('#kcs-go'); busy(b, true);
     try {
+      const off = !!s && s.status === 'open' && $('#kcs-off').checked, who = off ? await kcSesPeople(s.id) : [];   // kd66：休講にする前に、参加する子を読む
       if (s) await apiPatch('kc_sessions', 'id=eq.' + encodeURIComponent(s.id), Object.assign(body, { status: $('#kcs-off').checked ? 'cancelled' : 'open', updated_at: new Date().toISOString() }));
       else await apiPost('kc_sessions', Object.assign(body, { class_id: $('#kcs-c').value, cycle_month: ym, cycle_no: Number($('#kcs-no').value), created_by: ME.row.id }));
-      closeOv(); paneClsMonth();
+      closeOv(); await paneClsMonth();
+      if (who.length) kcOkBox('休講にしました。この回に入っていた子：' + kcPeopleText(who) + '。' + await kcMkBackText(who) + '保護者へのお知らせは自動では送らないので、ご連絡ください。');
     } catch (e) { busy(b, false); showMsg('kcs-msg', /23505|duplicate/.test(e.message) ? 'このクラスには、同じ日の回か、同じ「何回目」の回が、もうあります（休みにした回は、かさなってもかまいません）' : '保存できませんでした：' + e.message); }
   };
 }
+// kd66：その回に入っている子（断られた席はのぞく）・名前の文・休講／削除のあとに振替の権利がもどったか
+async function kcSesPeople(id) { return (await api('kc_seats?session_id=eq.' + encodeURIComponent(id) + '&status=neq.rejected&select=*') || []).sort((a, b) => String((KC.kids[a.child_id] || {}).name).localeCompare(String((KC.kids[b.child_id] || {}).name), 'ja')); }
+function kcPeopleText(list) { return list.map(x => ((KC.kids[x.child_id] || {}).name || '') + (x.kind === 'makeup' ? '（振替）' : '') + (x.status === 'pending' ? '（確認待ち）' : x.status === 'offered' ? '（提案中）' : x.status === 'absent' ? '（欠席の連絡）' : '')).join('・'); }
+async function kcMkBackText(list) {
+  const mk = list.filter(x => x.kind === 'makeup' && x.credit_id && !x.attend && x.status !== 'absent'); if (!mk.length) return '';
+  let cr = []; try { cr = await api('kc_credits?id=in.(' + mk.map(x => x.credit_id).join(',') + ')&select=id,status') || []; } catch (e) {}
+  const back = mk.filter(x => (cr.find(c => c.id === x.credit_id) || {}).status === 'available'), no = mk.filter(x => back.indexOf(x) < 0), nm = a => a.map(x => (KC.kids[x.child_id] || {}).name || '').join('・');
+  return (back.length ? nm(back) + ' の振替の権利は「未使用」にもどりました。' : '') + (no.length ? nm(no) + ' の振替の権利はもどっていません（🎫 振替権利の「追加付与」でつけてください）。' : '');
+}
 // kd23：回を削除する（SQL kc2b の kc_delete_session）。後ろの回の番号を1つずつ前へ詰める（③→②、④→③…）
-function kcSesDelAsk(s) {
+async function kcSesDelAsk(s) {
+  let who = []; try { who = await kcSesPeople(s.id); } catch (e) { return showMsg('kcs-msg', 'この回に入っている子を読めませんでした：' + e.message); }   // kd66
+  const rec = who.filter(x => x.attend || x.status === 'absent').length;
   const ym = KC.month, c = kcClass(s.class_id) || {};
   const after = KC.ses.filter(x => x.class_id === s.class_id && x.cycle_no > s.cycle_no).sort((a, b) => a.cycle_no - b.cycle_no);
   const same = KC.ses.some(x => x.id !== s.id && x.class_id === s.class_id && x.cycle_no === s.cycle_no);
@@ -2822,11 +2835,14 @@ function kcSesDelAsk(s) {
     '<div class="row">' + kcRoomChip(kcRoom(c.room_id)) + '<b>' + esc(kcClassLabel(c)) + '</b></div>' +
     '<div style="margin-top:8px">この回を日程から消します。' + esc(shift) + '</div>' +
     '<div class="muted" style="margin-top:6px">「休みにする」とちがい、保護者の画面にも残りません。' + (KC.mon && KC.mon.status === 'published' ? '公開中の月なので、保護者の画面もすぐ変わります。' : '') + '</div>' +
+    (who.length ? '<div class="msg bad" style="display:block">⚠ この回には ' + who.length + '人が入っています：<b>' + esc(kcPeopleText(who)) + '</b><br>削除すると、この子たちの参加' + (rec ? 'と、出席・欠席の記録（' + rec + '人）' : '') + 'も消えて、元にもどせません（月2回の子は、残りの1回だけになります）。お休みにするだけなら、「やめる」でもどって「この回を休講にする」を使ってください。</div>' : '') +
     '<div class="msg bad" id="kcd-msg" style="display:none"></div><div class="row" style="margin-top:14px"><button class="btn ghost" id="kcd-back">やめる</button><button class="btn" id="kcd-go" style="background:var(--red)">削除する</button></div>');
   $('#kcd-back').onclick = () => kcSesForm(s);
   $('#kcd-go').onclick = async () => {
-    const b = $('#kcd-go'); busy(b, true);
-    try { await rpc('kc_delete_session', { p_id: s.id }); closeOv(); paneClsMonth(); }
+    const b = $('#kcd-go');
+    if (who.length && !confirmTwice(b)) return showMsg('kcd-msg', who.length + '人が入っている回です。本当に削除するときは、もう一度「削除する」を押してください。');
+    busy(b, true);
+    try { await rpc('kc_delete_session', { p_id: s.id }); closeOv(); await paneClsMonth(); if (who.length) kcOkBox('削除しました。この回に入っていた子：' + kcPeopleText(who) + '。' + await kcMkBackText(who) + '保護者へのお知らせは自動では送らないので、ご連絡ください。'); }
     catch (e) { busy(b, false); showMsg('kcd-msg', /kc_delete_session|PGRST202|function/.test(e.message) ? '削除できませんでした（SQL kc2b がまだかもしれません）：' + e.message : '削除できませんでした：' + e.message); }
   };
 }
