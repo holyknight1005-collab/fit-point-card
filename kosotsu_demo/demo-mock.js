@@ -4,7 +4,7 @@
   'use strict';
   var SB = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
   var realFetch = window.fetch.bind(window);
-  var DB_KEY = 'fit_demo_db_v12';
+  var DB_KEY = 'fit_demo_db_v13';
   var FB = '6b1d0c3e-0000-4000-8000-000000000b20';
   var G1 = '6b1d0c3e-0000-4000-8000-000000000c01', G2 = '6b1d0c3e-0000-4000-8000-000000000c02';
   var SET_K = '6b1d0c3e-4a2f-4e8b-9c51-202612190a01', SET_B = '6b1d0c3e-4a2f-4e8b-9c51-202612190a02', SET_E = '6b1d0c3e-4a2f-4e8b-9c51-202612240a03';
@@ -259,7 +259,12 @@
     d.kosotsu_dorm_members = ['u1', 'u2', 'u3', 'u4', 'u5'].map(function (x) { return { student_id: x }; });
     d.ry_reports = [{ sid: 'u2', d: today, home_at: today + 'T00:46:00Z' }];
     d.ry_aways = [{ sid: 'u4', from: today, until: add(today, 2), place: 'home', note: null }];
-    d.ry_set = { enabled: true, cutoff: '22:00' }; d.ry_mails = [{ id: 'st1', tanto: true, mail: 'demo@example.com' }];
+    // ko39: 今朝の起床（u1 はまだ・u5 は起床の報告なし）とこの6日の記録
+    d.ry_wakes = [{ sid: 'u2', d: today, woke_at: add(today, -1) + 'T21:41:00Z', tries: 1 }, { sid: 'u3', d: today, woke_at: add(today, -1) + 'T23:12:00Z', tries: 3 }];
+    for (var wi = 1; wi <= 6; wi++) { if (wi === 4) continue; d.ry_wakes.push({ sid: 'u1', d: add(today, -wi), woke_at: add(today, -wi - 1) + 'T21:' + (30 + wi * 4) + ':00Z', tries: 1 }); d.ry_reports.push({ sid: 'u1', d: add(today, -wi), home_at: add(today, -wi) + 'T12:' + (40 + wi) + ':00Z' }); }
+    d.kosotsu_contacts.push({ id: uid(), student_id: 'u3', contact_date: add(today, 2), kind: 'late', at_time: '10:30', reason: '通院のため', sender: 'parent', created_at: today + 'T01:00:00Z', seen_at: null });
+    [3, 4, 5].forEach(function (k) { d.kosotsu_contacts.push({ id: uid(), student_id: 'u1', contact_date: add(today, k), kind: 'absent', at_time: null, reason: '家族の用事で帰省', sender: 'parent', created_at: today + 'T02:00:00Z', seen_at: null, batch_id: 'demo-batch-1' }); });
+    d.ry_set = { enabled: true, cutoff: '22:00', wake: '08:00' }; d.ry_mails = [{ id: 'st1', tanto: true, mail: 'demo@example.com' }];
 
     // 学習計画
     var mon = today.slice(0, 7) + '-01';
@@ -439,6 +444,17 @@
     return { student_id: sid, name: db.students.filter(function (s) { return s.id === sid; })[0].name, in_at: ci[0] ? ci[0].created_at : null, out_at: l ? l.checkout_time : null, home_at: r.home_at || null, confirmed_at: r.confirmed_at || null, confirmed_by: r.confirmed_by || null, memo: r.memo || null,
       away_place: a ? a.place : null, away_note: a ? a.note : null, away_until: a ? a.until : null, state: r.home_at ? 'home' : r.confirmed_at ? 'confirmed' : a ? 'away' : ci.length ? 'missing' : 'off' };
   }
+  function ryWk(sid, d, mk) { var w = db.ry_wakes.filter(function (x) { return x.sid === sid && x.d === d; })[0]; if (!w && mk) { w = { sid: sid, d: d, tries: 0 }; db.ry_wakes.push(w); } return w || {}; }
+  function ryWakeRow(sid, d) {
+    var w = ryWk(sid, d), r = ryRow(sid, d), aw = db.ry_aways.some(function (x) { return x.sid === sid && x.from < d && x.until >= d; });
+    return { student_id: sid, name: r.name, woke_at: w.woke_at || null, tries: w.tries || 0, in_at: r.in_at, state: w.woke_at ? 'up' : sid === 'u1' && d === today ? 'missing' /* 見本：まだの人 */ : db.kosotsu_contacts.some(function (c) { return c.student_id === sid && c.contact_date === d && c.kind === 'absent' && !c.canceled_at; }) ? 'off' : r.in_at ? 'came' : aw ? 'away' : 'missing' };
+  }
+  function ryWakeMe(sid) {
+    if (!db.kosotsu_dorm_members.some(function (m) { return m.student_id === sid; })) return { dorm: false };
+    var x = ryWakeRow(sid, today), days = [];
+    for (var i = 0; i < 7; i++) { var d = add(today, -i), r = ryRow(sid, d); days.push({ d: d, woke_at: ryWk(sid, d).woke_at || null, home_at: r.home_at, confirmed_at: r.confirmed_at, away: r.state === 'away' }); }
+    return { dorm: true, woke_at: x.woke_at, state: x.state, date: today, cutoff: db.ry_set.wake, can: true, over: false, days: days };
+  }
   function ryRep(sid, d) { var r = db.ry_reports.filter(function (x) { return x.sid === sid && x.d === d; })[0]; if (!r) { r = { sid: sid, d: d }; db.ry_reports.push(r); } return r; }
   function ryOver(d) { return new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 16) >= d + 'T' + db.ry_set.cutoff; }
   function ryMe(sid) { if (!db.kosotsu_dorm_members.some(function (m) { return m.student_id === sid; })) return { dorm: false }; return Object.assign(ryRow(sid, today), { dorm: true, date: today, cutoff: db.ry_set.cutoff, over: ryOver(today) }); }
@@ -455,7 +471,14 @@
     ry_receivers: function () { return { mine: (db.ry_mails.filter(function (m) { return m.id === 'st1'; })[0] || {}).mail || null, admin: true, staff: db.staff.map(function (s) { var m = db.ry_mails.filter(function (x) { return x.id === s.id; })[0] || {}; return { id: s.id, name: s.name, tanto: !!m.tanto, mail: !!m.mail, homeroom: db.kosotsu_homeroom.some(function (h) { return h.staff_id === s.id; }) }; }) }; },
     ry_my_mail: function (a) { var m = db.ry_mails.filter(function (x) { return x.id === 'st1'; })[0]; if (!m) db.ry_mails.push(m = { id: 'st1' }); m.mail = a.p_email; return null; },
     ry_set_tanto: function (a) { var m = db.ry_mails.filter(function (x) { return x.id === a.p_staff; })[0]; if (!m) db.ry_mails.push(m = { id: a.p_staff }); m.tanto = a.p_on; return null; },
-    ry_set_settings: function (a) { db.ry_set = { enabled: a.p_enabled, cutoff: a.p_cutoff }; return null; },
+    ry_set_settings: function (a) { db.ry_set = Object.assign(db.ry_set, { enabled: a.p_enabled, cutoff: a.p_cutoff }); return null; },
+    // ko39: 起床（SQL ry2 のまね。デモでは時間に関係なく押せる）
+    ry_wake_me: function () { return ryWakeMe(me()[1]); },
+    ry_wake_start: function () { var w = ryWk(me()[1], today, true); w.q = [0, 0, 0].map(function () { return 12 + Math.floor(Math.random() * 87); }); return { q: w.q }; },
+    ry_wake_answer: function (a) { var w = ryWk(me()[1], today, true); if (!w.q) throw 'no question'; w.tries = (w.tries || 0) + 1; if (a.p_answer === w.q[0] + w.q[1] + w.q[2]) { w.woke_at = nowIso(); return { ok: true, me: ryWakeMe(me()[1]) }; } return { ok: false, q: RPC.ry_wake_start().q }; },
+    ry_wake_list: function (a) { var d = a.p_date || today; return { date: d, today: today, cutoff: db.ry_set.wake, over: true, rows: db.kosotsu_dorm_members.map(function (m) { return ryWakeRow(m.student_id, d); }) }; },
+    ry_set_wake: function (a) { if (!/^(0[5-9]|1[01]):[0-5]\d$/.test(a.p_cutoff)) throw 'bad time'; db.ry_set.wake = a.p_cutoff; return null; },
+    kn_contact_add_range: function (a) { var b = uid(), n = 0; for (var d = a.p_from; d <= a.p_to; d = add(d, 1)) { if (new Date(d + 'T00:00:00Z').getUTCDay() === 5) continue; n++; db.kosotsu_contacts.push({ id: uid(), student_id: a.p_sid, contact_date: d, kind: 'absent', at_time: null, reason: a.p_reason, sender: me()[0] === 'parent' ? 'parent' : 'student', created_at: nowIso(), batch_id: b }); } if (!n) throw 'no days'; return n; },
     fit_my_students: function () { var r = me(); if (r[0] === 'student') return db.students.filter(function (s) { return s.id === r[1]; }); if (r[0] === 'parent') { var ids = db.parent_students.filter(function (x) { return x.parent_id === r[1]; }).map(function (x) { return x.student_id; }); return db.students.filter(function (s) { return ids.indexOf(s.id) >= 0; }); } return []; },
     kn_my_kosotsu: function () { return RPC.fit_my_students(); },
     kw_parent_kids: function () { return RPC.fit_my_students(); },
