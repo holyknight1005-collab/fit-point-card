@@ -28061,10 +28061,25 @@ async function loadStaffMonitor() {
     const today = getTodayJST();
     const monthStart = today.substring(0,7) + '-01';
 
-    const [reports, todos] = await Promise.all([
+    // ks287: 今の報告書（class_reports・授業ごと）を数える。古い staff_reports は、残っていれば出席記入・メモだけ合わせて出す
+    const [oldReports, todos, crAll] = await Promise.all([
       sbGet('staff_reports', 'staff_id=eq.' + staffId + '&report_date=gte.' + monthStart + '&order=report_date.desc'),
-      sbGet('staff_todos', 'to_staff_id=eq.' + staffId + '&order=created_at.desc&select=*,from:from_staff_id(name)')
+      sbGet('staff_todos', 'to_staff_id=eq.' + staffId + '&order=created_at.desc&select=*,from:from_staff_id(name)'),
+      sbGetAll('class_reports', 'staff_id=eq.' + staffId + '&session_date=gte.' + monthStart + '&session_date=lte.' + today + '&select=class_master_id,session_date,school,theme,content,student_notes,homework,created_at&order=session_date')
     ]);
+    const cr = (crAll || []).filter(r => [r.theme, r.content, r.student_notes, r.homework].some(x => x && String(x).trim()));
+    const crCids = [...new Set(cr.map(r => r.class_master_id))];
+    const crNames = {};
+    if (crCids.length) (await sbGet('class_master', 'id=in.(' + crCids.join(',') + ')&select=id,name') || []).forEach(c => { crNames[c.id] = c.name; });
+    const recBy = {};
+    (oldReports || []).forEach(r => { recBy[r.report_date] = r; });
+    cr.forEach(r => {
+      const o = recBy[r.session_date] || (recBy[r.session_date] = { report_date: r.session_date });
+      if (!o._items) { o._items = []; o.report_checked = true; o.no_class = false; o.submitted_at = r.created_at; }
+      if (r.created_at > o.submitted_at) o.submitted_at = r.created_at;
+      o._items.push({ name: (crNames[r.class_master_id] || '（授業なし）') + (r.school ? '（' + r.school + '）' : ''), theme: r.theme || '', content: r.content || '' });
+    });
+    const reports = Object.values(recBy);
 
     hideLoading();
     const el = document.getElementById('monitor-content');
@@ -28072,7 +28087,7 @@ async function loadStaffMonitor() {
     // 今月の記録状況
     const reportDays = (reports||[]).map(r => r.report_date);
     const daysInMonth = new Date(new Date().getFullYear(), new Date().getMonth()+1, 0).getDate();
-    let calHtml = '<div class="card-box"><div style="font-size:12px;font-weight:700;color:var(--text);margin-bottom:8px">📅 今月の報告書（' + reports?.length + '件）</div>' +
+    let calHtml = '<div class="card-box"><div style="font-size:12px;font-weight:700;color:var(--text);margin-bottom:8px">📅 今月の報告書（' + cr.length + '件）</div>' +
       '<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:3px">' +
       ['日','月','火','水','木','金','土'].map(d => '<div style="text-align:center;font-size:9px;color:var(--muted);font-weight:700">' + d + '</div>').join('');
     const firstDow = new Date(new Date().getFullYear(), new Date().getMonth(), 1).getDay();
@@ -28096,7 +28111,7 @@ async function loadStaffMonitor() {
         }
       } else if (!isFut) dotHtml = '<div style="font-size:7px;color:var(--border)">·</div>';
         const hasRec = (!isFut && rec);
-      const cellOnclick = hasRec ? ' onclick="showMonitorDetail(' + JSON.stringify(ds) + ')"' : '';
+      const cellOnclick = hasRec ? ' onclick="showMonitorDetail(\'' + ds + '\')"' : '';   // ks287: 引用符がこわれて押しても開かなかった
       calHtml += '<div' + cellOnclick + ' style="text-align:center;padding:3px;border-radius:4px;cursor:' + (hasRec?'pointer':'default') + '">' +
         '<div style="font-size:10px;color:' + (isFut?'var(--border)':'var(--text)') + '">' + d + '</div>' +
         dotHtml +
@@ -28159,6 +28174,8 @@ function showMonitorDetail(date) {
         '<button onclick="closeMonitorDetail()" style="background:none;border:none;color:var(--muted);font-size:18px;cursor:pointer">×</button>' +
       '</div>' +
       (checkItems.length ? '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">' + checkItems.join('') + '</div>' : '') +
+      (rec._items || []).map(x => '<div style="border-top:1px solid var(--border);padding:7px 0;font-size:12px;line-height:1.6"><b>' + escapeHtml(x.name) + '</b>' + (x.theme ? '　' + escapeHtml(x.theme) : '') +
+        (x.content ? '<div style="color:var(--muted);white-space:pre-wrap">' + escapeHtml(x.content) + '</div>' : '') + '</div>').join('') +
       (rec.memo ? '<div style="margin-bottom:8px"><div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:4px">💬 気になったこと</div>' +
         '<div style="font-size:13px;color:var(--text);white-space:pre-wrap;line-height:1.6;padding:8px;background:var(--surface2);border-radius:6px">' + escapeHtml(rec.memo) + '</div></div>' : '') +
       (!rec.memo && !checkItems.length ? '<div style="font-size:12px;color:var(--muted);text-align:center">記録なし</div>' : '') +
