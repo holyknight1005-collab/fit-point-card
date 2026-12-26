@@ -15022,6 +15022,26 @@ function sxZoomUrl(url, pdf) {
   d.innerHTML = '<img src="' + url + '" alt="成績表の写真" style="display:block;width:100%;max-width:1400px;margin:0 auto"><button style="position:fixed;top:12px;right:12px;border:none;border-radius:99px;background:#fff;padding:10px 16px;font-weight:800;font-size:14px;font-family:inherit">✕ 閉じる</button>';
   d.querySelector('button').onclick = () => d.remove(); document.body.appendChild(d);
 }
+function sxParts(file) {   // 大きい紙（模試の A3 など）の小さい字用：長い方を2つに分けた写真も AI に見せる（提出する写真には入れない）
+  return new Promise(ok => {
+    const url = URL.createObjectURL(file), img = new Image(), end = v => { URL.revokeObjectURL(url); ok(v); };
+    img.onerror = () => end([]);
+    img.onload = () => {
+      const w = img.width, h = img.height, L = Math.max(w, h); if (L < 2400) return end([]);
+      const len = Math.round(L * 0.56), out = [];
+      try {
+        [0, L - len].forEach(o => {
+          const cw = w >= h ? len : w, ch = w >= h ? h : len, sc = Math.min(1, 2000 / Math.max(cw, ch)), cv = document.createElement('canvas');
+          cv.width = Math.round(cw * sc); cv.height = Math.round(ch * sc);
+          cv.getContext('2d').drawImage(img, w >= h ? o : 0, w >= h ? 0 : o, cw, ch, 0, 0, cv.width, cv.height);
+          out.push(cv.toDataURL('image/jpeg', 0.85).split(',')[1]);
+        });
+        end(out);
+      } catch (e) { end([]); }
+    };
+    img.src = url;
+  });
+}
 async function sxPick(list) {
   const F = sxF; if (!F) return;
   for (const f of Array.from(list || [])) {
@@ -15033,7 +15053,7 @@ async function sxPick(list) {
         const u = URL.createObjectURL(f); sxUrls.push(u); F.files.push({ media_type: 'application/pdf', data: b64, url: u, pdf: true });
       } else {
         const b64 = await kpShrinkImage(f, 2000);
-        F.files.push({ media_type: 'image/jpeg', data: b64, url: 'data:image/jpeg;base64,' + b64 });
+        F.files.push({ media_type: 'image/jpeg', data: b64, url: 'data:image/jpeg;base64,' + b64, parts: await sxParts(f) });
       }
     } catch (e) { showToast('この写真は開けませんでした。撮り直してください', 'error'); }
   }
@@ -15058,7 +15078,7 @@ async function sxRead() {
   const subs = F.rows.length ? F.rows.map(r => r.subject) : sxKnownSubs();
   let j = null;
   try {
-    const r = await fetch(SX_READ_FN, { method: 'POST', headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'read', files: F.files.map(f => ({ media_type: f.media_type, data: f.data })), context: { kind: F.kind, subjects: subs } }) });
+    const r = await fetch(SX_READ_FN, { method: 'POST', headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'read', files: F.files.map(f => ({ media_type: f.media_type, data: f.data, parts: F.kind === 'moshi' && F.files.length <= 2 ? f.parts || [] : [] })), context: { kind: F.kind, name: F.name, subjects: subs } }) });
     j = await r.json().catch(() => null);
   } catch (e) { j = null; }
   hideLoading();
