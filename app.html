@@ -6649,11 +6649,12 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
         <div class="section-title" style="margin-top:20px">💾 データバックアップ</div>
         <div class="card-box" style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px">
           <div style="font-size:12px;color:var(--muted);line-height:1.6">
-            アプリの全データを一括ダウンロードします。万一に備えた定期バックアップ用です。<br>
-            ・<b>JSON</b>（復旧用の原本）と <b>ZIP</b>（テーブルごとのCSV・閲覧用）の2ファイルが保存されます。<br>
+            アプリのおもなデータ（生徒・保護者・授業・出欠・成績・請求・面談・高卒部・fit kids など）を一括ダウンロードします。手元に置く控え用です。<br>
+            ・<b>入っていないもの</b>：教科アプリの問題と記録・メッセージ・写真・動作の記録。全部をもどすときは Supabase のバックアップを使います。<br>
+            ・<b>JSON</b>（そのままの控え）と <b>ZIP</b>（テーブルごとのCSV・閲覧用）の2ファイルが保存されます。<br>
             ・件数が多いと数分かかることがあります。完了までこの画面を閉じないでください。
           </div>
-          <button id="backup-btn" onclick="runFullBackup()" style="width:100%;padding:12px;background:linear-gradient(135deg,#2D5FA6,#1E4276);border:none;border-radius:var(--radius-sm);color:white;font-size:14px;font-weight:700;cursor:pointer;font-family:'Noto Sans JP',sans-serif">📦 全データをダウンロード</button>
+          <button id="backup-btn" onclick="runFullBackup()" style="width:100%;padding:12px;background:linear-gradient(135deg,#2D5FA6,#1E4276);border:none;border-radius:var(--radius-sm);color:white;font-size:14px;font-weight:700;cursor:pointer;font-family:'Noto Sans JP',sans-serif">📦 おもなデータをダウンロード</button>
           <div id="backup-progress" style="display:none;font-size:12px;color:var(--text);line-height:1.7;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px;max-height:220px;overflow-y:auto"></div>
         </div>
       </div>
@@ -7599,7 +7600,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261227ks285';   // ks285: 受講の終了を先の日付で入れても、その日までは生徒のカレンダー・出席・カルテ・売上に残す（総点検の直し⑥）
+const APP_VERSION = '20261227ks286';   // ks286: 成績依頼を学校・学年で分ける・学年一括更新（高校部だけ・卒業の理由と日付・2回目は止める）・データバックアップの範囲と説明（総点検の直し⑦）
+// (ks285) const APP_VERSION = '20261227ks285';   // ks285: 受講の終了を先の日付で入れても、その日までは生徒のカレンダー・出席・カルテ・売上に残す（総点検の直し⑥）
 // (ks284) const APP_VERSION = '20261227ks284';   // ks284: 登録の2度押しで2件にならない・来塾から入塾の学年と部門をそろえる・名簿の CSV（Excel の文字・ない列はさわらない）（総点検の直し⑤）
 // (ks283) const APP_VERSION = '20261227ks283';   // ks283: 総点検の直し④（請求書）：退塾した子は最後の日の次の月から請求に入れない（外した子は画面に出す）／講習の請求書で高1〜3に中1〜3が混ざらない（SQL なし）
 // (ks282) const APP_VERSION = '20261227ks282';   // ks282: 総点検の直し③（報告書）：報告書の入力は「授業・日付・学校」で1行（同じ日2コマで先の文が消える／学校別の報告書が直らない）・まとめ印刷に全部の学校の分／報告書の保存に失敗したら次の回へ進まない／監督報告を1つ出しても、ほかの書きかけが消えない（SQL なし）
@@ -29400,11 +29402,8 @@ async function loadPromotePreview() {
   const el = document.getElementById('promote-preview');
   if (!el) return;
   try {
-    const active = staffStudents.filter(s => s.is_active !== false);
-    const g1 = active.filter(s => s.grade === '1年').length;
-    const g2 = active.filter(s => s.grade === '2年').length;
-    const g3 = active.filter(s => s.grade === '3年').length;
-    el.innerHTML = '現在：1年 ' + g1 + '人 / 2年 ' + g2 + '人 / 3年 ' + g3 + '人' +
+    const { g1, g2, g3 } = promoteTargets();   // ks286
+    el.innerHTML = '高校部だけが変わります。現在：1年 ' + g1 + '人 / 2年 ' + g2 + '人 / 3年 ' + g3 + '人' +
       '<br>更新後：1年 0人 / 2年 ' + g1 + '人 / 3年 ' + g2 + '人 / 卒業 +' + g3 + '人';
   } catch(e) { el.textContent = ''; }
 }
@@ -29502,24 +29501,38 @@ async function cleanupDeleteStudent(studentId) {
   }
 }
 
+// ks286: 高校部だけ。3年は手作業の卒業と同じ「卒業」の理由と日付を入れる。入塾日がまだ先の子は動かさない（新しい学年で登録ずみ）
+function promoteTargets() {
+  const today = getTodayJST();
+  const act = staffStudents.filter(s => s.is_active !== false && (s.division || '高校部') === '高校部' && s.inactive_reason !== '除外');
+  const now = act.filter(s => !(s.enroll_date && s.enroll_date > today));
+  const of = g => now.filter(s => s.grade === g).length;
+  return { g1: of('1年'), g2: of('2年'), g3: of('3年'), later: act.length - now.length };
+}
+let promoteStep = 0, promoteAt = null;   // 途中で止まったとき、もう一度押すと続きから
 async function runGradePromotion() {
-  const active = staffStudents.filter(s => s.is_active !== false);
-  const g3 = active.filter(s => s.grade === '3年').length;
-  const g2 = active.filter(s => s.grade === '2年').length;
-  const g1 = active.filter(s => s.grade === '1年').length;
-  if (g1 + g2 + g3 === 0) { showToast('対象の生徒がいません', 'error'); return; }
-  if (!confirm('学年を一括更新します。\n\n・1年→2年（' + g1 + '人）\n・2年→3年（' + g2 + '人）\n・3年→卒業（' + g3 + '人）\n\nこの操作は元に戻せません。本当に実行しますか？')) return;
-  // 二重確認
-  if (!confirm('最終確認：本当に進級処理を実行しますか？\n卒業生（3年・' + g3 + '人）は一覧から除外されます。')) return;
+  const t = promoteTargets(), g1 = t.g1, g2 = t.g2, g3 = t.g3;
+  if (!promoteStep) {
+    if (g1 + g2 + g3 === 0) { showToast('対象の生徒がいません', 'error'); return; }
+    // 2回つづけて実行すると2学年進むので、半年以内にまとめて卒業にした記録があれば止める
+    try {
+      const since = new Date(Date.now() - 183 * 86400000).toISOString(), n = {};
+      (await sbGetAll('students', 'inactive_reason=eq.' + encodeURIComponent('卒業') + '&inactive_at=gte.' + encodeURIComponent(since) + '&select=id,inactive_at')).forEach(s => { n[s.inactive_at] = (n[s.inactive_at] || 0) + 1; });
+      const hit = Object.keys(n).find(k => n[k] >= 5);
+      if (hit) { alert('学年の一括更新は、' + new Date(hit).toLocaleDateString('ja-JP') + ' に実行ずみです。\nもう一度実行すると2学年進んでしまうため、止めました。'); return; }
+    } catch (e) { showToast('前に実行したかどうかを確かめられませんでした。電波のよい所でもう一度お試しください', 'error'); return; }
+    if (!confirm('高校部の学年を一括更新します。\n\n・1年→2年（' + g1 + '人）\n・2年→3年（' + g2 + '人）\n・3年→卒業（' + g3 + '人）\n' + (t.later ? '・入塾日がまだ先の ' + t.later + '人は変えません\n' : '') + '・中学部と高卒部は変えません\n\nこの操作は元に戻せません。本当に実行しますか？')) return;
+    // 二重確認
+    if (!confirm('最終確認：本当に進級処理を実行しますか？\n卒業生（3年・' + g3 + '人）は一覧から除外されます。')) return;
+  }
   showLoading('進級処理中...');
+  const base = 'and=(or(division.is.null,division.eq.' + encodeURIComponent('高校部') + '),or(enroll_date.is.null,enroll_date.lte.' + getTodayJST() + '))&grade=eq.';
   try {
     // 順序重要：3年→卒業 を先に処理してから 2年→3年、1年→2年（取り違え防止）
-    // ① 3年 → 卒業（is_active=false）。既卒業者(grade=3年,is_active=false)に再適用しても無害
-    await sbPatch('students', 'grade=eq.' + encodeURIComponent('3年'), { is_active: false });
-    // ② 2年 → 3年
-    await sbPatch('students', 'grade=eq.' + encodeURIComponent('2年'), { grade: '3年' });
-    // ③ 1年 → 2年
-    await sbPatch('students', 'grade=eq.' + encodeURIComponent('1年'), { grade: '2年' });
+    if (promoteStep < 1) { promoteAt = new Date().toISOString(); await sbPatch('students', base + encodeURIComponent('3年') + '&is_active=not.is.false', { is_active: false, inactive_reason: '卒業', inactive_at: promoteAt }); promoteStep = 1; }
+    if (promoteStep < 2) { await sbPatch('students', base + encodeURIComponent('2年'), { grade: '3年' }); promoteStep = 2; }
+    await sbPatch('students', base + encodeURIComponent('1年'), { grade: '2年' });
+    promoteStep = 0;
     hideLoading();
     showToast('🎓 学年の一括更新が完了しました', 'success');
     // データ再取得
@@ -29527,7 +29540,7 @@ async function runGradePromotion() {
     loadPromotePreview();
   } catch(e) {
     hideLoading();
-    showToast('エラー: ' + e.message, 'error');
+    alert('途中で止まりました（' + (promoteStep ? '3年の卒業' + (promoteStep > 1 ? 'と2年→3年' : '') + 'まで終わっています' : 'まだ何も変わっていません') + '）。\nこの画面を閉じずに、もう一度「学年を一括更新する」を押すと続きから進みます。\n\n' + e.message);
   }
 }
 
@@ -30629,7 +30642,15 @@ const BACKUP_TABLES = [
   'mini_quiz_assignments', 'interview_campaigns', 'quiz_questions', 'norma_templates', 'missions',
   'exam_templates', 'class_quizzes', 'class_math_units', 'app_access_classes', 'staff_routine_checks',
   'quiz_logs', 'mission_logs', 'mini_quiz_sets', 'mini_quiz_results', 'classes',
-  'subject_prices', 'review_logs', 'mini_quiz_questions', 'math_units', 'class_attendance'
+  'subject_prices', 'review_logs', 'mini_quiz_questions', 'math_units', 'class_attendance',
+  // ks286: 保護者・高卒部・fit kids・グッズ・設定など
+  'parent_accounts', 'parent_students', 'student_plans', 'student_targets', 'student_contacts', 'student_month_comments', 'interview_appointments', 'iv_rounds', 'iv_round_rows',
+  'subject_prices_jhs', 'monthly_revenue_snapshots', 'invoice_adjustments', 'billing_checks', 'billing_check_finals', 'schedule_terms', 'school_master', 'school_settings', 'period_time_overrides',
+  'fit_notices', 'fit_requests', 'todo_templates', 'staff_point_logs', 'supervision_assignments', 'mt_days', 'mt_rows', 'mt_reports', 'biz_trips', 'event_plans', 'wear_items', 'wear_moves', 'akahon_books', 'alumni_results',
+  'trial_events', 'trial_dates', 'trial_signups', 'moshi_exams', 'moshi_results', 'moshi_scores', 'moshi_prefs',
+  'kp_plans', 'kp_plan_items', 'kp_plan_notes', 'kp_reports', 'kp_student_info', 'kosotsu_homeroom', 'kosotsu_contacts', 'kosotsu_family_profile', 'kosotsu_report_comments', 'kosotsu_selfscores', 'kosotsu_dorm_members',
+  'kids_children', 'kc_rooms', 'kc_classes', 'kc_months', 'kc_sessions', 'kc_enrollments', 'kc_choices', 'kc_seats', 'kc_credits', 'kc_offers', 'pe_staff', 'pe_places', 'pe_slots', 'pe_requests', 'pe_events', 'sf_months', 'sf_answers', 'sf_assign',
+  'online_students', 'online_courses', 'online_lessons', 'online_enrollments', 'online_plans'
 ];
 
 async function backupFetchAll(table) {
@@ -30797,7 +30818,7 @@ async function runFullBackup() {
     showToast('バックアップに失敗しました', 'error');
   }
 
-  if (btn) { btn.disabled = false; btn.style.opacity = '1'; btn.textContent = '📦 全データをダウンロード'; }
+  if (btn) { btn.disabled = false; btn.style.opacity = '1'; btn.textContent = '📦 おもなデータをダウンロード'; }
   _backupRunning = false;
 }
 
@@ -67944,16 +67965,18 @@ async function loadBulkExamManage() {
     const sidName = {};
     if (sidSet.length) {
       try {
-        const studs = await sbGet('students', 'id=in.(' + sidSet.join(',') + ')&select=id,name,course_track') || [];
-        studs.forEach(s => { sidName[s.id] = { name: s.name, course_track: s.course_track || null }; });
+        const studs = await sbGet('students', 'id=in.(' + sidSet.join(',') + ')&select=id,name,course_track,school,grade') || [];
+        studs.forEach(s => { sidName[s.id] = { name: s.name, course_track: s.course_track || null, school: s.school || '', grade: s.grade || '' }; });
       } catch (e) { /* 取得失敗時は名前なしで続行 */ }
     }
     const groups = {};
     exams.forEach(e => {
-      const key = (e.exam_name || '') + '||' + (e.exam_date || '');
-      if (!groups[key]) groups[key] = { exam_name: e.exam_name || '(名称なし)', exam_date: e.exam_date || null, exam_type: e.exam_type, examIds: [], members: [], created_at: e.created_at };
-      groups[key].examIds.push(e.id);
+      // ks286: 学年ごとに分ける。模試・共通テスト以外は学校ごとにも分ける（同じ名前・日付でも、ちがう学校の平均や取り消しがまざらないように）
       const info = sidName[e.student_id] || {};
+      const who = [(e.exam_type === 'moshi' || e.exam_type === 'kyotsu') ? '' : (info.school || ''), info.grade || ''].filter(Boolean).join(' ');
+      const key = (e.exam_name || '') + '||' + (e.exam_date || '') + '||' + who;
+      if (!groups[key]) groups[key] = { who: who, exam_name: e.exam_name || '(名称なし)', exam_date: e.exam_date || null, exam_type: e.exam_type, examIds: [], members: [], created_at: e.created_at };
+      groups[key].examIds.push(e.id);
       groups[key].members.push({ exam_id: e.id, student_id: e.student_id, name: info.name || '(不明)', course_track: info.course_track || null, status: e.status });
     });
     _bexamManageCache = {};
@@ -68007,6 +68030,7 @@ function renderBulkExamManage() {
         '<div style="flex:1;min-width:0">' +
           '<span style="font-size:10px;padding:1px 7px;border-radius:9px;background:' + meta.color + '20;color:' + meta.color + ';font-weight:700;margin-right:6px">' + escapeHtml(meta.label) + '</span>' +
           '<span style="font-size:13px;font-weight:700;color:var(--text)">' + escapeHtml(g.exam_name) + '</span>' +
+          (g.who ? '<span style="font-size:11px;font-weight:700;color:var(--orange-d);margin-left:6px">' + escapeHtml(g.who) + '</span>' : '') +
           '<span style="font-size:10px;color:var(--muted);margin-left:6px">' + dateLabel + '・' + g.studentCount + '名</span>' +
         '</div>' +
         '<button onclick="deleteBulkExamWhole(&quot;' + encodeURIComponent(key) + '&quot;)" style="flex:0 0 auto;padding:5px 9px;background:#FBEAEA;border:1px solid #E0A0A0;border-radius:7px;color:#B03030;font-size:11px;font-weight:700;cursor:pointer;font-family:inherit;white-space:nowrap">🗑 取り消し</button>' +
@@ -68306,7 +68330,7 @@ async function openExamCancelPicker(keyEnc) {
   const sub = document.getElementById('exam-cancel-sub');
   const listBox = document.getElementById('exam-cancel-list');
   const dateLabel = g.exam_date ? ivFmtDate(g.exam_date) : '日付なし';
-  sub.innerHTML = '<b>' + escapeHtml(g.exam_name) + '</b>（' + dateLabel + '）<br>取り消したい生徒にチェックを入れてください。選んだ生徒の依頼と入力済み点数が削除されます。';
+  sub.innerHTML = '<b>' + escapeHtml(g.exam_name) + '</b>（' + (g.who ? escapeHtml(g.who) + '・' : '') + dateLabel + '）<br>取り消したい生徒にチェックを入れてください。選んだ生徒の依頼と入力済み点数が削除されます。';
 
   // 入力済み件数を生徒ごとに把握（警告用）
   let scoredByExam = {};
