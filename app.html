@@ -25003,7 +25003,8 @@ async function loadPendingApplications() {
 
     // ks62: 承認のルール（はじめての登録だけ承認する）。名簿にいるか・すでにアプリ登録があるか・同じ子の申請が重なっていないかを出す
     let stuAll = [];
-    try { stuAll = await sbGet('students', 'select=id,name,school,roster_only,email,is_active&order=created_at.desc&limit=2000') || []; } catch (e) { stuAll = []; }
+    try { stuAll = await sbGetAll('students', 'select=id,name,school,roster_only,email,is_active,inactive_reason,withdraw_status,withdraw_effective_date&order=created_at.desc,id') || []; } catch (e) { stuAll = []; }
+    stuAll = apaSortCand(stuAll);   // ks287
     const vague = sc => { const v = normalizeName(sc || ''); return v === '' || v === 'その他' || v === 'その他学校'; };
     const sameP = (st, app) => {
       if (normalizeName(st.name) !== normalizeName(app.name)) return false;
@@ -25019,14 +25020,20 @@ async function loadPendingApplications() {
       const dateStr = (date.getMonth()+1) + '/' + date.getDate() + ' ' + date.getHours() + ':' + String(date.getMinutes()).padStart(2,'0');
       // ks63: 名簿から作った子の仮のメール（roster+…@fit.local など）は「アプリ登録あり」に数えない
       const realMail = em => !!em && !/@fit\.local$|\.invalid$/i.test(String(em));
-      const real = stuAll.find(st => st.roster_only !== true && realMail(st.email) && sameP(st, app));
+      const inNow = st => st.is_active !== false && !apaIsLeft(st);   // ks287: 承認のときと同じく、いま在籍の子を先に見る
+      const pool = stuAll.some(st => inNow(st) && sameP(st, app)) ? stuAll.filter(inNow) : stuAll;
+      const real = pool.find(st => st.roster_only !== true && realMail(st.email) && sameP(st, app));
       const mailUsed = stuAll.find(st => st.roster_only !== true && realMail(st.email) && String(st.email).toLowerCase() === String(app.email || '').toLowerCase());
-      const ros = stuAll.find(st => (st.roster_only === true || !realMail(st.email)) && sameP(st, app));
+      const ros = pool.find(st => (st.roster_only === true || !realMail(st.email)) && sameP(st, app));
       let tag;
       if (real) tag = '<div style="font-size:11px;font-weight:700;color:#8F5F12;background:#FFF3DF;border:1px solid #E8C193;border-radius:8px;padding:5px 8px;margin-bottom:8px">⚠ すでにアプリに登録があります（' + escapeHtml(real.name) + '・' + escapeHtml(real.email) + '）。パスワードを忘れただけなら、ログイン画面の「パスワードを忘れたとき」を案内してください。承認すると、メールとパスワードがこの申請のものに変わります。</div>';
       else if (mailUsed) tag = '<div style="font-size:11px;font-weight:700;color:#C0392B;background:#FDECEC;border:1px solid #E8A9A9;border-radius:8px;padding:5px 8px;margin-bottom:8px">⚠ このメールアドレスは別の生徒（' + escapeHtml(mailUsed.name) + '）が使っています。</div>';
       else if (ros) tag = '<div style="font-size:11px;font-weight:700;color:var(--green-d);background:var(--green-l);border:1px solid #A8D891;border-radius:8px;padding:5px 8px;margin-bottom:8px">✅ 名簿にいます（' + escapeHtml(ros.name) + '・' + escapeHtml(ros.school || '') + '）。承認すると、この子の出欠などの記録とそのままつながります。</div>';
       else tag = '<div style="font-size:11px;font-weight:700;color:#2D6CB6;background:#EAF2FB;border:1px solid #9CC0E8;border-radius:8px;padding:5px 8px;margin-bottom:8px">❓ 名簿にいません。入塾の手続きが済んでいるか確かめてから承認してください（このまま置いておけます）。</div>';
+      // ks287: 退塾・卒業になっている子は、承認の前にわかるように出す
+      const gone = real || (!mailUsed && ros);
+      if (gone && apaIsLeft(gone)) tag += '<div style="font-size:11px;font-weight:700;color:#C0392B;background:#FDECEC;border:1px solid #E8A9A9;border-radius:8px;padding:5px 8px;margin-bottom:8px">🚪 この子は「' + apaLeftWord(gone) + '」になっています（' + escapeHtml(gone.name) + '・' + escapeHtml(gone.school || '') + '）。承認するときに、在籍にもどすかを聞きます（まとめて承認では止まります）。</div>';
+      else if (gone && gone.is_active === false) tag += '<div style="font-size:11px;font-weight:700;color:#8F5F12;background:#FFF3DF;border:1px solid #E8C193;border-radius:8px;padding:5px 8px;margin-bottom:8px">🎓 この子は「卒業」になっています。承認しても在籍にはもどりません（ログインはできます）。</div>';
       const nDup = Math.max(dupCount[normalizeName(app.name)] || 0, dupCount['m:' + String(app.email || '').toLowerCase()] || 0);
       const dupTag = nDup > 1 ? '<span style="font-size:10px;font-weight:700;color:#C0392B;background:#FDECEC;border-radius:8px;padding:1px 7px;margin-left:6px">同じ子の申請 ' + nDup + '件</span>' : '';
       const sch = escapeHtml(app.school || '') + (app.school_detail ? '（' + escapeHtml(app.school_detail) + '）' : '');
@@ -25251,6 +25258,15 @@ async function insertStudentTolerant(base, enrollDate) {
   throw new Error('insertStudentTolerant: 挿入に失敗しました（外せる列が尽きました）');
 }
 
+// ks287: 申請と照らし合わせる生徒の並び。デモ・重複で除外した行は外し、いま在籍の子を先に見る
+function apaSortCand(list) {
+  const l = (list || []).filter(s => s.inactive_reason !== '除外');
+  const left = s => s.is_active === false || apaIsLeft(s);
+  return l.filter(s => !left(s)).concat(l.filter(left));
+}
+// ks287: 退塾でログインできない子か（卒業はログインできるので別）
+function apaIsLeft(s) { return (s.is_active === false && s.inactive_reason !== '卒業') || isStudentHiddenAsWithdrawn(s); }
+function apaLeftWord(s) { return s.is_active !== false && s.withdraw_status === '休塾' ? '休塾' : '退塾'; }
 async function approveApplication(id, name, email, school, grade, opts) {
   // ks201: opts.quiet＝まとめて承認から。1人ごとの画面（パスワード）・読み直しを出さず、結果を返す
   const quiet = !!(opts && opts.quiet);
@@ -25278,12 +25294,12 @@ async function approveApplication(id, name, email, school, grade, opts) {
     // 異体字ゆれは normalizeName(NFKC＋異体字マップ) で吸収して照合する。
     let promoted = false;
     let approvedId = null;   // pw2：パスワードを発行する生徒（承認で決まった1人だけ）
+    // ks287: 500人で切らずに全員から探す。読めなかったときは、二重に作らないようにここで止める
+    // ks273: 中学生の申請は、中学部の子の中からだけさがす（同じ名前の高校生につながないように）
+    const cand0 = apaSortCand(await sbGetAll('students', (isChuApp ? 'division=eq.' + encodeURIComponent('中学部') + '&' : '') +
+      'select=id,name,school,roster_only,email,is_active,inactive_reason,withdraw_status,withdraw_effective_date&order=created_at.desc,id'));
+    let backBody = {}, stopMsg = '';   // ks287: 退塾の子を在籍にもどすとき
     try {
-      // ks273: 中学生の申請は、在籍している中学部の子の中からだけさがす（同じ名前の高校生につながないように）
-      const cand = isChuApp
-        ? await sbGetAll('students', 'division=eq.' + encodeURIComponent('中学部') + '&is_active=not.is.false&select=id,name,school,roster_only,email&order=id') || []
-        : await sbGet('students',
-        'select=id,name,school,roster_only,email&order=created_at.desc&limit=500') || [];
       const key = rosterKey(name, school);
       const nkey = normalizeName(name);
       // dlm116: 学校ズレでも同一人物に結び付けるための緩い一致判定。
@@ -25297,27 +25313,46 @@ async function approveApplication(id, name, email, school, grade, opts) {
         if (a === b) return true;                 // 学校一致
         return vagueSchool(a) || vagueSchool(b);  // どちらかが空/その他なら同一人物とみなす
       };
+      // ks287: いま在籍の子に同じ人がいればその中から、いなければ退塾・卒業の子からも探す
+      const same = s => rosterKey(s.name, s.school) === key || looseSame(s);
+      const isIn = s => s.is_active !== false && !apaIsLeft(s);
+      const cand = cand0.some(s => isIn(s) && same(s)) ? cand0.filter(isIn) : cand0;
+      // ks287: 退塾の子は、在籍にもどすか聞く（もどせるのは管理者か、その学校の担当。まとめて承認では止める）
+      const askBack = s => {
+        if (!apaIsLeft(s)) return true;
+        const who = s.name + 'さん（' + (s.school || '') + '）は「' + apaLeftWord(s) + '」になっています。';
+        if (quiet) { stopMsg = who + 'まとめて承認ではなく、1人ずつ「承認」を押してください'; return false; }
+        const charge = (saMyPerms && Array.isArray(saMyPerms.charge_schools)) ? saMyPerms.charge_schools : [];
+        if (!((currentStaff && currentStaff.role === 'admin') || charge.indexOf(s.school) >= 0)) { stopMsg = who + '先に管理者か学校の担当の人に、在籍にもどしてもらってください'; return false; }
+        if (!confirm(who + '\n\n在籍にもどして承認しますか？\n「キャンセル」を押すと、承認しないで申請を残します。\n\n※退塾の日は消えます。入塾日と受講の終了はそのままなので、あとで確かめてください。')) { stopMsg = '承認しませんでした（申請は残っています）'; return false; }
+        backBody = { is_active: true, inactive_at: null, inactive_reason: null, withdraw_status: null, withdraw_requested_at: null, withdraw_effective_date: null };
+        return true;
+      };
       // ① まず既にアプリ登録済み（roster_only でない実アカウント）が同一人物ならそれを優先し、新規作成しない
       let realHit = cand.find(s => s.roster_only !== true && rosterKey(s.name, s.school) === key);
       if (!realHit) realHit = cand.find(s => s.roster_only !== true && looseSame(s));  // 学校ズレ救済
-      if (realHit) {
+      if (realHit && !askBack(realHit)) {
+        promoted = true;
+      } else if (realHit) {
         approvedId = realHit.id;
         // 実アカウントが既に存在 → 重複を作らず、メール/PIN/ふりがなを最新で更新（入塾日は触らない）
         try {
-          await sbPatch('students', 'id=eq.' + realHit.id, { email: email, pin: pin, student_no: pin, name_kana: nameKana });
+          await sbPatch('students', 'id=eq.' + realHit.id, Object.assign({ email: email, pin: pin, student_no: pin, name_kana: nameKana }, backBody));
         } catch (eK) {
-          await sbPatch('students', 'id=eq.' + realHit.id, { email: email, pin: pin, student_no: pin });
+          await sbPatch('students', 'id=eq.' + realHit.id, Object.assign({ email: email, pin: pin, student_no: pin }, backBody));
         }
         promoted = true;
       } else {
         // ② 名簿生（roster_only）がいれば昇格
         let hit = cand.find(s => s.roster_only === true && rosterKey(s.name, s.school) === key);
         if (!hit) hit = cand.find(s => s.roster_only === true && looseSame(s));  // 学校ズレ救済
-        if (hit) {
+        if (hit && !askBack(hit)) {
+          promoted = true;
+        } else if (hit) {
           approvedId = hit.id;
           // 昇格：ログイン情報を付与。学校は「本人が具体名を入れ、名簿側が空/その他」のときだけ本人入力で補完。
           //   入塾日(enroll_date)は名簿側の手動値を尊重し、ここでは絶対に触らない。
-          const promoteBody = { email: email, pin: pin, student_no: pin, roster_only: false, name_kana: nameKana };
+          const promoteBody = { email: email, pin: pin, student_no: pin, roster_only: false, name_kana: nameKana, ...backBody };
           if (!vagueSchool(school) && vagueSchool(hit.school)) promoteBody.school = school;
           try {
             await sbPatch('students', 'id=eq.' + hit.id, promoteBody);
@@ -25329,6 +25364,12 @@ async function approveApplication(id, name, email, school, grade, opts) {
         }
       }
     } catch (e) { /* roster_only 列が無い等は無視して通常INSERTへ */ }
+    if (stopMsg) {   // ks287: 退塾のままの子は承認しない（申請は待ちのまま）
+      hideLoading();
+      if (quiet) return { ok: false, name: name, email: email, error: stopMsg };
+      showToast(stopMsg, 'error');
+      return;
+    }
 
     // studentsテーブルに追加。
     // 入塾日は「今日」ではなく、同名・同校の名簿(roster)に入塾日があればそれを採用。
