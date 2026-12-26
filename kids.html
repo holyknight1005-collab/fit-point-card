@@ -859,6 +859,7 @@ async function loadParent() {
   (slots || []).forEach(s => { P.slots[s.id] = s; });
 }
 const kidName = id => { const k = P.kids.find(x => x.id === id); return k ? k.name : 'お子さま'; };
+const kidGrade = id => (P.kids.find(x => x.id === id) || {}).grade;   // kd66
 // 保護者が出した希望の日時（{ d:'2026-11-20', t:'13:30' }）
 function wishText(w) { return w ? dateLabel(w.d) + ' ' + timeLabel(w.t) : ''; }
 // 申請のいちばん上の希望を、文にする（枠からえらんだ申請・希望の日時の申請のどちらでも）
@@ -966,11 +967,11 @@ async function viewParent() {
   app().querySelectorAll('[data-kcpu]').forEach(b => b.onclick = () => kcAbsentUndo(b.dataset.kcpu, viewParent));
   app().querySelectorAll('[data-kcpc]').forEach(b => b.onclick = () => {   // kd25：教室の申請
     const [eid, ym] = b.dataset.kcpc.split('|'), K = P.kc, e = K.enr.find(x => x.id === eid), m = K.months.find(x => x.cycle_month === ym);
-    if (e && m) kcChooseForm({ enr: e, mon: m, ses: K.ses, classes: K.classes, rooms: K.rooms, choice: (K.ch || []).find(x => x.enrollment_id === eid && x.cycle_month === ym), seats: K.seats || [], staff: false, kid: kidName(e.child_id), cnt: K.cnt, done: viewParent });
+    if (e && m) kcChooseForm({ enr: e, mon: m, ses: K.ses, classes: K.classes, rooms: K.rooms, choice: (K.ch || []).find(x => x.enrollment_id === eid && x.cycle_month === ym), seats: K.seats || [], staff: false, kid: kidName(e.child_id), grade: kidGrade(e.child_id), cnt: K.cnt, done: viewParent });
   });
   app().querySelectorAll('[data-kc9a]').forEach(b => b.onclick = () => {   // kd54：3日程からえらぶ
     const K = P.kc, o = (K.offers || []).find(x => x.id === b.dataset.kc9a); if (!o) return;
-    kcOfferForm({ offer: o, ses: K.ses, cnt: K.cnt, kid: kidName(o.child_id), staff: false, done: viewParent });
+    kcOfferForm({ offer: o, ses: K.ses, cnt: K.cnt, seats: K.seats || [], grade: kidGrade(o.child_id), kid: kidName(o.child_id), staff: false, done: viewParent });
   });
   kcParentMakeupWire();   // kd27
   app().querySelectorAll('[data-pmode]').forEach(b => b.onclick = () => { localStorage.setItem(pmKey, b.dataset.pmode); viewParent(); });   // kd30
@@ -2838,6 +2839,13 @@ function kcChoiceText(ch, seats, ses) {
   if (ch.course === 'pause') return KC_CRS.pause;
   return KC_CRS[ch.course] + '：' + list.map(o => dateLabel(o.s.held_date) + ' ' + String(o.s.start_time).slice(0, 5) + (o.s.status === 'cancelled' ? '（お休み）' : o.x.status === 'pending' ? (ch.status === 'pending' && list.some(y => y.x.status === 'confirmed') ? '（後日決める）' : '（確認中）') : o.x.status === 'rejected' ? '（この日はむずかしいです）' : '')).join('・');
 }
+// kd66：その子を入れると、小3以下の上限（担当×3）をこえる回（水泳だけ）。cnt は確認中もふくむので、もう数えられている子は足さない
+function kcOverText(ids, child, low, cnt, seats, ses) {
+  if (!low) return '';
+  return ids.filter(id => { const c = (cnt || {})[id]; return c && c.swim && c.low + ((seats || []).some(x => x.session_id === id && x.child_id === child && (x.status === 'confirmed' || x.status === 'pending')) ? 0 : 1) > c.cap; })
+    .map(id => { const s = ses.find(y => y.id === id); return s ? dateLabel(s.held_date) + ' ' + String(s.start_time).slice(0, 5) : ''; }).join('・');
+}
+const kcMkDays = (seats, child) => new Set((seats || []).filter(x => x.child_id === child && x.kind === 'makeup' && x.status !== 'rejected').map(x => x.session_id));   // kd66：振替でもう入っている回
 // 申請の画面（保護者・スタッフ共通）
 // ctx：{ enr, mon（kc_months の行）, ses（その月の回）, classes, rooms, choice, seats, staff, kid, done }
 function kcChooseForm(ctx) {
@@ -2849,14 +2857,16 @@ function kcChooseForm(ctx) {
   const cur = ctx.choice ? ctx.choice.course : '';
   const curSeats = ctx.choice ? ctx.seats.filter(x => x.choice_id === ctx.choice.id && x.status !== 'rejected').map(x => x.session_id) : [];
   const sesTxt = s => dateLabel(s.held_date) + ' ' + String(s.start_time).slice(0, 5) + '〜';
+  const mkDays = kcMkDays(ctx.seats, e.child_id);   // kd66
+  const grp = kcGroupOf(e.room_id, ctx.rooms), mkOff = ctx.ses.filter(s => s.cycle_month === ym && s.status === 'open' && kcGroupOf(cls(s.class_id).room_id, ctx.rooms) === grp && kcSesStart(s) > Date.now() && (ctx.seats || []).some(x => x.session_id === s.id && x.child_id === e.child_id && x.kind === 'makeup' && ['pending', 'offered', 'confirmed'].indexOf(x.status) >= 0));
   openOv('<div class="modal-h"><b>' + kcMonthLabel(ym) + 'の申請</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
     '<div class="row"><b>' + esc(ctx.kid || '') + '</b>' + kcRoomChip(room) + '<span class="muted">' + esc(kcClassLabel(cls(e.class_id).id ? cls(e.class_id) : null)) + '</span></div>' +
     (ctx.staff ? '<div class="msg info" style="display:block">スタッフが代わりに申請します（期間外でも入れられます。承認なしで確定し、保護者に LINE で「確定しました」を送ります）。</div>' : '<div class="muted" style="margin-top:4px">しめきり：' + esc(kcJstLabel(ctx.mon.close_at)) + '　しめきりまでは、何回でも出しなおせます。申請は、スタッフが確認してから確定します。</div>') +
     '<div style="margin-top:10px">' + ['m4', 'm2', 'pause'].map(k => '<label class="row" style="margin-top:6px;cursor:pointer"><input type="radio" name="kch-c" value="' + k + '"' + (cur === k ? ' checked' : '') + ' style="width:20px;height:20px"><b>' + KC_CRS[k] + '</b></label>').join('') + '</div>' +
     '<div id="kch-m4" class="muted" style="display:none;margin-top:8px">' + (own.length ? 'この ' + own.length + '回に入ります：' + own.map(s => esc(KC_NO[s.cycle_no] + sesTxt(s)) + kcCntChip((ctx.cnt || {})[s.id])).join('・') : 'この月の日程が、まだありません。') + '</div>' +
     '<div id="kch-m2" style="display:none;margin-top:8px"><div class="muted">日にちを2つえらんでください' + (swim && !ctx.staff ? '（いつもとちがう曜日・時間は、スタッフの確認がいります）' : '') + '</div>' +
-      (pickable.length ? pickable.map(s => '<label class="row" style="margin-top:6px;cursor:pointer"><input type="checkbox" class="kch-s" value="' + esc(s.id) + '"' + (curSeats.indexOf(s.id) >= 0 && cur === 'm2' ? ' checked' : '') + ' style="width:20px;height:20px"><span>' + esc(sesTxt(s)) + '</span>' + kcCntChip((ctx.cnt || {})[s.id]) + (s.class_id !== e.class_id ? '<span class="chip" style="background:#FFF4E0;color:#A0610A">' + esc(KD_WD[cls(s.class_id).weekday] + '曜 ' + String(cls(s.class_id).start_time).slice(0, 5)) + (ctx.staff ? '' : '・確認がいります') + '</span>' : '') + '</label>').join('') : '<div class="muted">えらべる日が、まだありません。</div>') + '</div>' +
-    '<div id="kch-pause" class="muted" style="display:none;margin-top:8px">この月は、お休みします。</div>' +
+      (pickable.length ? pickable.map(s => '<label class="row" style="margin-top:6px;cursor:pointer"><input type="checkbox" class="kch-s" value="' + esc(s.id) + '"' + (mkDays.has(s.id) ? ' disabled' : curSeats.indexOf(s.id) >= 0 && cur === 'm2' ? ' checked' : '') + ' style="width:20px;height:20px"><span>' + esc(sesTxt(s)) + '</span>' + (mkDays.has(s.id) ? '<span class="chip blue">振替で入っています</span>' : '') + kcCntChip((ctx.cnt || {})[s.id]) + (s.class_id !== e.class_id ? '<span class="chip" style="background:#FFF4E0;color:#A0610A">' + esc(KD_WD[cls(s.class_id).weekday] + '曜 ' + String(cls(s.class_id).start_time).slice(0, 5)) + (ctx.staff ? '' : '・確認がいります') + '</span>' : '') + '</label>').join('') : '<div class="muted">えらべる日が、まだありません。</div>') + '</div>' +
+    '<div id="kch-pause" class="muted" style="display:none;margin-top:8px">この月は、お休みします。' + (mkOff.length ? '<div class="msg info" style="display:block">この月に入っている振替（' + mkOff.map(s => esc(sesTxt(s))).join('・') + '）は、休会にすると参加できません。振替は取り消して、振替の権利にもどします（同じ種類の教室をほかにも受けている月は、そのままです）。</div>' : '') + '</div>' +
     '<div class="msg bad" id="kch-msg" style="display:none"></div><button class="btn wide" id="kch-go" style="margin-top:14px">' + (ctx.staff ? '申請を入れる' : '申請する') + '</button>');
   const show = () => { const v = (document.querySelector('input[name="kch-c"]:checked') || {}).value; ['m4', 'm2', 'pause'].forEach(k => { $('#kch-' + k).style.display = v === k ? 'block' : 'none'; }); };
   document.querySelectorAll('input[name="kch-c"]').forEach(r => r.onchange = show); show();
@@ -2866,14 +2876,21 @@ function kcChooseForm(ctx) {
     const picks = [...document.querySelectorAll('.kch-s:checked')].map(x => x.value);
     if (v === 'm2' && picks.length !== 2) return showMsg('kch-msg', '月2回は、日にちを2つえらんでください（今 ' + picks.length + 'つ）');
     if (v === 'm4' && !own.length) return showMsg('kch-msg', 'この月の日程が、まだありません');
-    const b = $('#kch-go'); busy(b, true);
+    const b = $('#kch-go');
+    if (ctx.staff && v !== 'pause') {   // kd66：代理の申請も、上限をこえるときは知らせる（もう一度押すと入れる）
+      const ids = v === 'm4' ? own.map(s => s.id) : picks, over = kcOverText(ids, e.child_id, swim && kcLow(ctx.grade), ctx.cnt, ctx.seats, ctx.ses), key = v + ids.join();
+      if (over && b.dataset.over !== key) { b.dataset.over = key; return showMsg('kch-msg', '小3以下が上限（担当×3）をこえる回があります：' + over + '。それでも入れるときは、もう一度「申請を入れる」を押してください。'); }
+    }
+    busy(b, true);
     try {
       const r = await rpc('kc_choose', { p_enrollment: e.id, p_month: ym, p_course: v, p_sessions: v === 'm2' ? picks : [] }), c = r && r.choice;
       if (ctx.staff) {   // kd54：代理の申請はその場で確定 → 保護者に LINE（B）
         let note = ''; if (LINE.ready && c && c.status === 'confirmed') note = lineNoteText(await lineCall('kc_notify', { event: 'decided', choice_id: c.id }));
+        if (v === 'm4' && r.seats < own.length) note += '　' + own.length + '回のうち ' + (own.length - r.seats) + '回は、もう振替などで入っている日なので、そのままにしました。';   // kd66
+        if (r.released) note += '　この月の振替 ' + r.released + '回は、振替の権利にもどしました。';
         closeOv(); if (note) kcOkBox('確定しました。' + note); if (ctx.done) ctx.done();
       } else if (c && c.status === 'confirmed') { closeOv(); kcOkBox('日程は変わっていません。確定のままです。'); if (ctx.done) ctx.done();   // kd56
-      } else { closeOv(); kcOkBox('申請しました。スタッフが確認して確定したら、' + (LINE.linked ? 'LINE と' : '') + 'この画面でお知らせします。'); if (ctx.done) ctx.done(); }
+      } else { closeOv(); kcOkBox('申請しました。スタッフが確認して確定したら、' + (LINE.linked ? 'LINE と' : '') + 'この画面でお知らせします。' + (r.released ? 'この月の振替は取り消して、振替の権利にもどしました。' : '')); if (ctx.done) ctx.done(); }
     }
     catch (er) { busy(b, false); showMsg('kch-msg', String(er.message || '').replace(/^fit: /, '')); }
   };
@@ -3005,7 +3022,11 @@ function kcReqWire() {
     $('#kcy-go').onclick = async () => {
       const ids = [...document.querySelectorAll('.kcy-e:checked')].map(x => x.value);
       if (!ids.length) return showMsg('kcy-msg', '確定する子をえらんでください');
-      const b = $('#kcy-go'); busy(b, true);
+      const b = $('#kcy-go'), add = {};   // kd66：水泳の小3以下が上限をこえるときは知らせる（えらんだ子をぜんぶ足した人数でみる）
+      none.filter(e => ids.indexOf(e.id) >= 0 && crsOf(e) === 'm4' && kcLow((KC.kids[e.child_id] || {}).grade)).forEach(e => KC.ses.filter(s => s.class_id === e.class_id && s.status === 'open').forEach(s => { add[s.id] = (add[s.id] || 0) + 1; }));
+      const over = KC.ses.filter(s => { const c = KC.cnt[s.id]; return add[s.id] && c && c.swim && c.low + add[s.id] > c.cap; }).sort((a, b) => kcSesStart(a) - kcSesStart(b));
+      if (over.length && b.dataset.over !== ids.join()) { b.dataset.over = ids.join(); return showMsg('kcy-msg', '小3以下が上限（担当×3）をこえる回があります：' + over.map(s => dateLabel(s.held_date) + ' ' + String(s.start_time).slice(0, 5) + '（' + (KC.cnt[s.id].low + add[s.id]) + ' / ' + KC.cnt[s.id].cap + '人）').join('・') + '。それでも確定するときは、もう一度押してください。'); }
+      busy(b, true);
       try {
         const r = await rpc('kc_carry_over', { p_month: ym, p_enr: ids }), sum = await kcLineMany(r.ids || []);   // kd54：確定したら保護者に LINE（B）
         await paneClsReq(); kcOkBox(r.made + '人を確定しました。' + sum + (r.skipped ? '（コースが分からない ' + r.skipped + '人は入れていません。名簿でコースを決めてください）' : ''));
@@ -3054,7 +3075,7 @@ function kcReqWire() {
   };
   pane.querySelectorAll('[data-kc9s]').forEach(b => b.onclick = () => {   // kd54：連絡まだの子 → 代わりにえらぶ
     const o = KC.offers.find(x => x.id === b.dataset.kc9s); if (!o) return;
-    kcOfferForm({ offer: o, ses: KC.ses, cnt: KC.cnt, kid: (KC.kids[o.child_id] || {}).name, staff: true, done: paneClsReq });
+    kcOfferForm({ offer: o, ses: KC.ses, cnt: KC.cnt, seats: KC.seats, grade: (KC.kids[o.child_id] || {}).grade, kid: (KC.kids[o.child_id] || {}).name, staff: true, done: paneClsReq });
   });
   pane.querySelectorAll('[data-kc9x]').forEach(b => b.onclick = async () => {
     busy(b, true);
@@ -3065,7 +3086,7 @@ function kcReqWire() {
   pane.querySelectorAll('[data-kcch]').forEach(d => d.onclick = () => {
     const e = KC.enr.find(x => x.id === d.dataset.kcch); if (!e) return;
     if (!KC.mon) return;
-    kcChooseForm({ enr: e, mon: KC.mon, ses: KC.ses, classes: KC.classes, rooms: KC.rooms, choice: KC.ch.find(c => c.enrollment_id === e.id), seats: KC.seats, staff: true, kid: (KC.kids[e.child_id] || {}).name, cnt: KC.cnt, done: paneClsReq });
+    kcChooseForm({ enr: e, mon: KC.mon, ses: KC.ses, classes: KC.classes, rooms: KC.rooms, choice: KC.ch.find(c => c.enrollment_id === e.id), seats: KC.seats, staff: true, kid: (KC.kids[e.child_id] || {}).name, grade: (KC.kids[e.child_id] || {}).grade, cnt: KC.cnt, done: paneClsReq });
   });
 }
 // kd54：決めた申請を保護者に LINE で知らせる（文はサーバーが作る）。まとめの1文を返す
@@ -3581,15 +3602,21 @@ function kcOkBox(text) { openOv('<div class="center"><div class="big">✅</div><
 // kd54：「この日程からえらんでください」（保護者がえらぶ・スタッフが代わりにえらぶ）。ctx：{ offer, ses, cnt, kid, staff, done }
 function kcOfferForm(ctx) {
   const o = ctx.offer, list = o.sessions.map(id => ctx.ses.find(s => s.id === id)).filter(Boolean).sort((a, b) => kcSesStart(a) - kcSesStart(b));
+  // kd66：いっぱいの回（小3以下の上限）は、保護者はえらべない。振替でもう入っている日もえらべない
+  const low = kcLow(ctx.grade), mkDays = kcMkDays(ctx.seats, o.child_id), over = ids => kcOverText(ids, o.child_id, low, ctx.cnt, ctx.seats, ctx.ses);
+  const ng = s => s.status !== 'open' || mkDays.has(s.id) || (!ctx.staff && !!over([s.id])), okN = list.filter(s => !ng(s)).length;
   openOv('<div class="modal-h"><b>📩 ' + kcMonthLabel(o.cycle_month) + 'の日程をえらぶ</b><button class="x" onclick="closeOv()" aria-label="とじる">×</button></div>' +
     '<div class="row"><b>' + esc(ctx.kid || '') + '</b></div>' +
     '<div style="margin-top:6px">次の ' + list.length + 'つから <b>' + o.pick + 'つ</b> えらんでください。えらぶと、その日程で確定します。</div>' + (o.note ? '<div class="muted" style="margin-top:4px">スタッフより：' + esc(o.note) + '</div>' : '') +
-    list.map(s => '<label class="row" style="margin-top:8px;cursor:pointer"><input type="checkbox" class="kc9-pick" value="' + esc(s.id) + '" style="width:20px;height:20px"' + (s.status !== 'open' ? ' disabled' : '') + '><b>' + esc(dateLabel(s.held_date) + ' ' + kcTimeRange(s.start_time, s.minutes)) + '</b>' + (s.status !== 'open' ? '<span class="muted">（お休み）</span>' : kcCntChip((ctx.cnt || {})[s.id])) + '</label>').join('') +
+    list.map(s => '<label class="row" style="margin-top:8px;cursor:pointer"><input type="checkbox" class="kc9-pick" value="' + esc(s.id) + '" style="width:20px;height:20px"' + (ng(s) ? ' disabled' : '') + '><b>' + esc(dateLabel(s.held_date) + ' ' + kcTimeRange(s.start_time, s.minutes)) + '</b>' + (s.status !== 'open' ? '<span class="muted">（お休み）</span>' : (mkDays.has(s.id) ? '<span class="chip blue">振替で入っています</span>' : ng(s) ? '<span class="chip">いっぱいです</span>' : '') + kcCntChip((ctx.cnt || {})[s.id])) + '</label>').join('') +
+    (okN < o.pick ? '<div class="msg bad" style="display:block">えらべる日が足りません。' + (ctx.staff ? '案内を取り消して、別の日程を送り直してください。' : 'fit kids の公式LINE へご連絡ください。') + '</div>' : '') +
     '<div class="msg bad" id="kc9-pmsg" style="display:none"></div><button class="btn wide" id="kc9-pgo" style="margin-top:14px">' + (ctx.staff ? '代わりに、この日程で確定する' : 'この日程で申し込む') + '</button>');
   $('#kc9-pgo').onclick = async () => {
     const picks = [...document.querySelectorAll('.kc9-pick:checked')].map(x => x.value);
     if (picks.length !== o.pick) return showMsg('kc9-pmsg', o.pick + 'つえらんでください（今 ' + picks.length + 'つ）');
-    const b = $('#kc9-pgo'); busy(b, true);
+    const b = $('#kc9-pgo'), ov = over(picks);
+    if (ov && b.dataset.over !== picks.join()) { b.dataset.over = picks.join(); return showMsg('kc9-pmsg', '小3以下が上限（担当×3）をこえる回があります：' + ov + '。それでも入れるときは、もう一度押してください。'); }   // kd66：スタッフの代わりの答え
+    busy(b, true);
     try {
       const c = await rpc('kc_offer_answer', { p_offer: o.id, p_sessions: picks });
       let note = ''; if (LINE.ready && c && c.id) { const n = await lineCall('kc_notify', { event: 'decided', choice_id: c.id }); if (ctx.staff) note = lineNoteText(n); }
