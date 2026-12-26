@@ -7550,7 +7550,9 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261226ks261';   // ks261: 「文法対策」を「英文法」に（center2.html を 基礎340・標準360・過去問273 の1つのアプリに。基礎・標準は朝テストの fit英文法 700問と同じ。記録は前のまま・SQL なし）
+const APP_VERSION = '20261226ks263';   // ks263: 出欠の画面に「全員を出席にする」。まだ記録がなく欠席のままの子だけを出席に変え、休んだ子だけ直して保存する（保存済み・補習・自分で押した子は変えない。押すまで保存されない・SQL なし）
+// (ks262) const APP_VERSION = '20261226ks262';   // ks262: ポイント履歴の理由も、ただの文字として出す（ks259 の残り1か所・見た目は同じ・SQL なし）
+// (ks261) const APP_VERSION = '20261226ks261';   // ks261: 「文法対策」を「英文法」に（center2.html を 基礎340・標準360・過去問273 の1つのアプリに。基礎・標準は朝テストの fit英文法 700問と同じ。記録は前のまま・SQL なし）
 // (ks260) const APP_VERSION = '20261226ks260';   // ks260: スタッフの新規生徒登録（入退塾の「新規生徒を登録」・学校別名簿の「新規生徒登録」）を苗字と名前の2つの欄に（名前は「苗字　名前」・family_name/given_name も保存）。同じ名前の子が（学校・在籍を問わず）いたら止めて一覧を出し、「別の子です」にチェックしたときだけ登録する（島﨑くんが2人になった件・SQL なし）
 // (ks259) const APP_VERSION = '20261226ks259';   // ks259: 名前・授業名・ToDo のタイトル・差し戻しの理由・イベントなどを、画面に出すとき必ずただの文字として出す（見た目は同じ・SQL なし）
 // (ks258) const APP_VERSION = '20261226ks258';   // ks258: 代表モードに 🎁 グッズ系管理＝服とグッズの在庫（ポロシャツなどの色×サイズの数と、バッグ・マグカップ・バッチ・タオル・文具の数。渡した・返ってきた・入荷・数え直しを記録・編集は責任者と大野、ほかのスタッフは在庫を見るだけ・SQL wr1）・代表モードの「冬期講習（高校部）のアクセス」を外す。ks257 は物理の小テストの PR #178
@@ -24997,7 +24999,7 @@ async function loadPointLogs(studentId, listElId) {
       const dateStr = d.getFullYear() + '/' + String(d.getMonth()+1).padStart(2,'0') + '/' + String(d.getDate()).padStart(2,'0');
       const isPlus = log.points > 0;
       const typeLabel = log.type === 'use' ? 'ポイント使用' : !isPlus ? '取り消し' : ({ checkin: 'チェックイン', manual: '手動付与', login_bonus: 'ログインボーナス', video_makeup: 'ビデオ補習', check: '承認' }[log.type] || '獲得');   // ks255
-      const reason = log.reason ? ' (' + log.reason + ')' : '';
+      const reason = log.reason ? ' (' + escapeHtml(log.reason) + ')' : '';
       const color = isPlus ? 'var(--orange-d)' : 'var(--red)';
       const bg = isPlus ? 'var(--orange-l)' : 'var(--red-l)';
       const border = isPlus ? 'var(--orange)' : '#F5BABA';
@@ -57614,6 +57616,7 @@ function renderAttendanceRoster() {
         : '') +
       '</div>';
   }
+  banner += attBulkBarHtml();   // ks263
   el.innerHTML = banner + attRosterRows.map((row, i) => {
     if (attRowIsOut(row)) return '';
     const s = row.student;
@@ -57751,7 +57754,49 @@ function updateAttReviewBar() {
 function setAttStatus(i, status) {
   if (!attRosterRows[i]) return;
   attRosterRows[i].status = status;
+  attRosterRows[i].touched = true;   // ks263: 自分で押した子は「全員を出席にする」で変えない
   renderAttendanceRoster();
+}
+// ===== ks263: 「全員を出席にする」 =====
+// 変えるのは、この回の対象で、まだ保存した記録がなく、最初の「欠席」のままの子だけ。
+// 保存済み・補習・自分で押した子・もう退塾した子は変えない。押しただけでは保存されない。
+function attBulkTargets() {
+  const sdate = attSelectedSession ? String(attSelectedSession.session_date || '').slice(0, 10) : '';
+  if (!sdate || sdate > getTodayJST() || attCurrentSessionIsMakeup) return [];   // これからの回・補習会では出さない
+  return attInScopeRows().filter(r => {
+    if (r.status !== 'absent' || r.hadSaved || r.touched) return false;
+    const s = r.student || {};
+    const left = (s.withdraw_status === '退塾' || s.withdraw_status === '確定') && s.withdraw_effective_date && String(s.withdraw_effective_date).slice(0, 10) < sdate;
+    return !left;
+  });
+}
+function attBulkBarHtml() {
+  const box = 'display:flex;align-items:center;gap:10px;background:var(--green-l);border:1px solid #A8D891;border-radius:12px;padding:10px 12px';
+  const n = attBulkTargets().length;
+  if (n) {
+    return '<div id="att-bulk-bar" style="' + box + '"><div style="flex:1;min-width:0;font-size:12px;color:var(--green-d);line-height:1.5">まとめて出席にして、<b>休んだ子だけ</b>「× 欠席」に直せます</div>' +
+      '<button type="button" onclick="attBulkPresent()" style="flex-shrink:0;padding:11px 14px;border:none;border-radius:10px;background:var(--green-d);color:#fff;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit">◯ 全員を出席にする</button></div>';
+  }
+  const done = attRosterRows.filter(r => r.bulk && r.status === 'present').length;
+  if (!done) return '';
+  return '<div id="att-bulk-bar" style="' + box + '"><div style="flex:1;min-width:0;font-size:12px;color:var(--green-d);line-height:1.5"><b>' + done + '人を出席にしました（まだ保存していません）</b><br>休んだ子を「× 欠席」に直してから、下のボタンで保存してください</div>' +
+    '<button type="button" onclick="attBulkUndo()" style="flex-shrink:0;padding:9px 12px;border:1px solid #A8D891;border-radius:10px;background:#fff;color:var(--green-d);font-size:12px;font-weight:700;cursor:pointer;font-family:inherit">元に戻す</button></div>';
+}
+function attBulkPresent() {
+  attBulkTargets().forEach(r => { r.status = 'present'; r.bulk = true; });
+  renderAttendanceRoster();
+}
+function attBulkUndo() {   // 押したあとに自分で直した子は、そのまま残す
+  attRosterRows.forEach(r => { if (r.bulk && !r.touched) r.status = 'absent'; r.bulk = false; });
+  renderAttendanceRoster();
+}
+// まとめて出席にしたときは、保存の前に人数と休みの子の名前を出す（直し忘れに気づけるように）
+function attSaveConfirmText() {
+  if (!attRosterRows.some(r => r.bulk)) return 'この授業日の出欠を保存しますか？';
+  const rows = attInScopeRows();
+  const nP = rows.filter(r => r.status === 'present').length;
+  const ab = rows.filter(r => r.status === 'absent').map(r => r.student.name || '(不明)');
+  return '出席 ' + nP + '人・欠席 ' + ab.length + '人 で保存しますか？\n' + (ab.length ? '欠席：' + ab.join('、') : '欠席の子はいません。休んだ子がいないか確かめてください。');
 }
 function toggleAttNote(i) {
   if (!attRosterRows[i]) return;
@@ -57902,7 +57947,7 @@ async function consolidateAttendancePeriods(classId, sdate, targetPeriod, studen
 
 async function saveAttendance() {
   if (!attSelectedClassId || !attSelectedSession || !attRosterRows.length) return;
-  if (!confirm('この授業日の出欠を保存しますか？')) return;
+  if (!confirm(attSaveConfirmText())) return;
   showLoading('保存中...');
   try {
     const staffId = (currentStaff && currentStaff.staff_id) ? currentStaff.staff_id : null;
@@ -57934,6 +57979,8 @@ async function saveAttendance() {
       saveRows.map(r => r.student.id)
     );
     hideLoading();
+    attRosterRows.forEach(r => { r.bulk = false; if (saveRows.indexOf(r) !== -1) r.hadSaved = true; });   // ks263: 保存した分は「まだ保存していません」を消す
+    renderAttendanceRoster();
     showToast('出欠を保存しました（出席' + saveRows.filter(r=>r.status==='present').length + '・補習' + saveRows.filter(r=>r.status==='makeup').length + '・欠席' + saveRows.filter(r=>r.status==='absent').length + '・記録なし' + attRosterRows.filter(r=>r.status==='none').length + '）', 'success');
   } catch(e) {
     hideLoading();
@@ -86920,8 +86967,9 @@ async function mcSaveBoth(goNext) {
   var val = function (id) { var e = document.getElementById(id); return e ? String(e.value || '').trim() : ''; };
   var hasRep = !!(val('att-report-theme') || val('att-report-content') || val('att-report-notes') || val('att-report-homework'));
   var repExisted = (document.getElementById('att-report-saved') || {}).style ? document.getElementById('att-report-saved').style.display === 'block' : false;
-  if (hasRep || repExisted) await saveClassReport();
   var hasRoster = (typeof attRosterRows !== 'undefined') && attRosterRows && attRosterRows.length;
+  if (hasRoster && attRosterRows.some(function (x) { return x.bulk; }) && !confirm(attSaveConfirmText())) return;   // ks263: まとめて出席にしたときだけ、人数と休みの子を確かめる
+  if (hasRep || repExisted) await saveClassReport();
   if (hasRoster) {
     var _c = window.confirm;
     window.confirm = function () { return true; };   // まとめて保存のときは確認を出さない
