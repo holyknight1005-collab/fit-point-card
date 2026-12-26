@@ -356,7 +356,8 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「保護者・生徒情報管理」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261226kd63';   // kd63：画面の「塾」を「f i t」に（Junki 12/26）
+const KD_VERSION = '20261226kd64';   // kd64：登録の申請の承認で、同じメールの保護者がもういて名前がちがうときは、つなぐ前に止める（SQL sec9）
+// (kd63) KD_VERSION = '20261226kd63';   // kd63：画面の「塾」を「f i t」に（Junki 12/26）
 // (kd62) const KD_VERSION = '20261225kd62';   // kd62：「✅ 受講申請」に「📥 受講申請を CSV で出す」（小学部の請求の確認用・1行＝1人×1教室・未申請／休会中の子も入る・教室を見られる人なら出せる・SQL なし）
 // kd61：アクティブタイム（毎週土曜 13:00〜14:00）のスタッフシフト。教室と同じ形で「📅 シフト」「🗓 月間日程」「⚙ クラスの設定」に出す。スタッフだけの教室（kc_rooms.staff_only）は名簿・受講申請・出欠・保護者・HP に出さない（SQL at1）
 // kd60：「✅ 受講申請」の水泳の一覧を、クラス（曜日・時間）ごとに分けて表示（クラスの中は名前順・SQL なし）
@@ -1949,10 +1950,11 @@ function openFamForm() {
   };
 }
 // 保護者（なければ作る）＋子どもを登録し、新しい保護者なら6桁を発行する。戻り値 { parent, isNew, issue }
-async function makeFamily(name, mail, kids, send) {
+async function makeFamily(name, mail, kids, send, sameOk) {
   // kd37：保護者を見つける・なければ作るのはサーバーの関数で（PE だけの人は、塾の保護者の表を読めないため）。最初のパスワードはこのあと issue で作る
   const parent = await rpc('kids_parent_upsert', { p_mail: mail, p_name: name }), isNew = !!(parent && parent.is_new);
   if (!parent || !parent.id) throw new Error('保護者を登録できませんでした');
+  if (sameOk) sameOk(parent);
   await apiPost('kids_children', kids.map(k => ({ parent_id: parent.id, created_by: ME.row.id, name: k.name, kana: k.kana || null, grade: k.grade || null, school: k.school || null })));
   const issue = isNew ? await pwCall('issue', { parent_id: parent.id, send_mail: send }, true) : null;
   return { parent: parent, isNew: isNew, issue: issue };
@@ -2004,6 +2006,13 @@ function signupAct(act, id) {
       busy(b, false);
     }).catch(e => { if ($('#sa-go') === b) { b.textContent = '承認する'; showMsg('sa-msg', '名簿を確かめられませんでした。開き直してください：' + e.message); } });
   }
+  // sec9：同じメールの保護者がもういて、名前が申請とちがうときは、つなぐ前に一度止める（ちがう家庭にお子さまをつながないため）
+  const sameOk = parent => {
+    const b = $('#sa-go');
+    if (parent.is_new || kcNameKey(parent.name) === kcNameKey(su.parent_name) || (b && b.dataset.same === parent.id)) return;
+    if (b) b.dataset.same = parent.id;
+    throw Object.assign(new Error('name_differs'), { sameAs: String(parent.name || '（名前なし）') });
+  };
   $('#sa-go').onclick = async () => {
     const b = $('#sa-go'); let match = null;
     if (ok) {
@@ -2019,18 +2028,23 @@ function signupAct(act, id) {
         const x = sim[i].find(y => y.id === match[i]);
         if (x && x.par && String(x.par.login_id).toLowerCase() !== String(su.email || '').toLowerCase() && await kcHasPeReq(x.id)) { busy(b, false); return showMsg('sa-msg', x.name + ' は個別レッスンの申請・予約があるので、ほかの保護者に移せません。「見送る」にして、今の保護者にパスワード再発行をしてください。'); }
       }
-      if (ok) r = suHasChoice(su) || match.some(m => m && m !== 'new') ? await makeFamilySignup(su, match) : await makeFamily(su.parent_name, su.email, Array.isArray(su.children) ? su.children : [], true);
+      if (ok) r = suHasChoice(su) || match.some(m => m && m !== 'new') ? await makeFamilySignup(su, match, sameOk) : await makeFamily(su.parent_name, su.email, Array.isArray(su.children) ? su.children : [], true, sameOk);
       await apiPatch('kids_signups', 'id=eq.' + encodeURIComponent(id), { status: ok ? 'approved' : 'rejected', parent_id: r ? r.parent.id : null, decided_by: ME.row.id, decided_at: new Date().toISOString() });
       closeOv(); await paneFam();
       if (r) { showMade(r, su.parent_name, su.email, true); if (r.placed) suPlacedNote(r.placed); }
-    } catch (e) { busy(b, false); showMsg('sa-msg', 'うまくいきませんでした：' + e.message.replace(/^fit: /, '') + (/PGRST202|p_match/.test(e.message) ? '（SQL su2 がまだかもしれません）' : '')); }
+    } catch (e) {
+      busy(b, false);
+      if (e.sameAs) return showMsg('sa-msg', '⚠ このメールアドレスは、もう「' + e.sameAs + '」さまの名前で登録があります。申請のお名前（' + su.parent_name + '）とちがうので、まだつないでいません。同じご家庭か、f i t からお電話などで確かめてください。同じご家庭なら、もう一度「承認する」を押すとつなぎます。ちがうときは「やめる」を押してください。');
+      showMsg('sa-msg', 'うまくいきませんでした：' + e.message.replace(/^fit: /, '') + (/PGRST202|p_match/.test(e.message) ? '（SQL su2 がまだかもしれません）' : ''));
+    }
   };
 }
 const suHasChoice = su => (Array.isArray(su.children) ? su.children : []).some(k => k && 'pe' in k);
 // kd45：レッスンをえらんだ申請の承認。保護者はこれまでどおり（なければ作って6桁）、お子さまはサーバーで登録して教室の名簿に入れる（SQL su1）
-async function makeFamilySignup(su, match) {
+async function makeFamilySignup(su, match, sameOk) {
   const parent = await rpc('kids_parent_upsert', { p_mail: su.email, p_name: su.parent_name }), isNew = !!(parent && parent.is_new);
   if (!parent || !parent.id) throw new Error('保護者を登録できませんでした');
+  if (sameOk) sameOk(parent);
   const placed = await rpc('pe_signup_kids', { p_signup: su.id, p_parent: parent.id, p_match: match || null });
   const issue = isNew ? await pwCall('issue', { parent_id: parent.id, send_mail: true }, true) : null;
   return { parent: parent, isNew: isNew, issue: issue, placed: Array.isArray(placed) ? placed : [] };

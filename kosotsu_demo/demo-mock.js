@@ -267,7 +267,8 @@
 
     // 学習計画
     var mon = today.slice(0, 7) + '-01';
-    d.kp_plans = [{ id: 'kp1', student_id: 'u1', month: mon, is_published: true, interview_date: add(today, -14), made_by_name: '見本 先生', talk_note: '英単語は毎朝のテストで9割をめざす。数学は計算をていねいに。', goals: { '英語': { mark: '150' }, '数学': { mark: '140' }, '国語': { mark: '130' }, '理科': { mark: '130' }, '情報': { mark: '60' } }, ratio: {}, created_at: add(today, -14) + 'T08:00:00Z' }];
+    d.kp_plans = [{ id: 'kp1', student_id: 'u1', month: mon, is_published: true, interview_date: add(today, -14), made_by_name: '見本 先生', goals: { '英語': { mark: '150' }, '数学': { mark: '140' }, '国語': { mark: '130' }, '理科': { mark: '130' }, '情報': { mark: '60' } }, ratio: {}, created_at: add(today, -14) + 'T08:00:00Z' }];
+    d.kp_plan_notes = [{ plan_id: 'kp1', talk_note: '英単語は毎朝のテストで9割をめざす。数学は計算をていねいに。' }];   // スタッフだけの表
     d.kp_plan_items = [
       { id: 'ki1', plan_id: 'kp1', subject: '英語', material: 'fit単語', how: '朝テストの範囲を前の日に1周', due_date: add(today, 7), amount: '毎日100語', sort_order: 1 },
       { id: 'ki2', plan_id: 'kp1', subject: '数学', material: '共テ対策問題集 ⅠA', how: '1日2題・まちがえた所はノートに', due_date: add(today, 10), amount: '40題', sort_order: 2 },
@@ -427,7 +428,7 @@
     return rows.map(function (r) {
       var o = {};
       if (plain.indexOf('*') >= 0) Object.assign(o, r); else plain.forEach(function (c) { var al = /^(\w+):(.+)$/.exec(c), path = (al ? al[2] : c).split('->'), v = path.reduce(function (a, k) { return a == null ? null : a[k]; }, r); o[al ? al[1] : path[path.length - 1]] = v === undefined ? null : v; });
-      emb.forEach(function (e) { var t = e[1], fk = table.replace(/s$/, '') + '_id'; if (table === 'kp_reports') { var pk = t === 'kp_plans' ? r.plan_id : r.item_id; o[t] = (db[t] || []).filter(function (x) { return x.id === pk; })[0] || null; if (t === 'kp_plans' && o[t]) o[t] = project([o[t]], e[2], t)[0]; return; } if (table === 'kp_plans') fk = 'plan_id'; if (t === 'kp_plan_notes') { o[t] = (db[t] || []).filter(function (x) { return x.plan_id === r.id; })[0] || null; return; } o[t] = (db[t] || []).filter(function (x) { return x[fk] === r.id; }); });
+      emb.forEach(function (e) { var t = e[1], fk = table.replace(/s$/, '') + '_id'; if (table === 'kp_reports') { var pk = t === 'kp_plans' ? r.plan_id : r.item_id; o[t] = (db[t] || []).filter(function (x) { return x.id === pk; })[0] || null; return; } if (table === 'kp_plans') fk = 'plan_id'; o[t] = (db[t] || []).filter(function (x) { return x[fk] === r.id; }); });
       return o;
     });
   }
@@ -559,11 +560,6 @@
     }
   };
 
-  function kpMove() {   // SQL kp2 のまね：面談メモをスタッフだけの表へ
-    db.kp_plan_notes = db.kp_plan_notes || [];
-    (db.kp_plans || []).forEach(function (p) { if (!p.talk_note) return; var n = db.kp_plan_notes.filter(function (x) { return x.plan_id === p.id; })[0]; if (!n) db.kp_plan_notes.push(n = { plan_id: p.id, note: null }); n.note = !n.note || p.talk_note.indexOf(n.note) >= 0 ? p.talk_note : n.note.indexOf(p.talk_note) >= 0 ? n.note : n.note + '\n' + p.talk_note; p.talk_note = null; });
-  }
-  kpMove();
   var FILES = {};
   async function handle(url, init, input) {
     await wordsReady;
@@ -602,11 +598,10 @@
         var ks = (oc || 'id').split(',');
         ins.forEach(function (x) { var i = -1; db[t].forEach(function (r, k) { if (ks.every(function (c) { return r[c] === x[c]; })) i = k; }); if (i >= 0) Object.assign(db[t][i], x); else db[t].push(x); });
       } else db[t].push.apply(db[t], ins);
-      if (t === 'kp_plans') kpMove();
       save();
       return J(ins, 201);
     }
-    if (meth === 'PATCH') { var hit = filt(db[t], qs); hit.forEach(function (r) { Object.assign(r, body || {}); }); if (t === 'kp_plans') kpMove(); save(); return J(hit, 200); }
+    if (meth === 'PATCH') { var hit = filt(db[t], qs); hit.forEach(function (r) { Object.assign(r, body || {}); }); save(); return J(hit, 200); }
     if (meth === 'DELETE') { var del = filt(db[t], qs); db[t] = db[t].filter(function (r) { return del.indexOf(r) < 0; }); save(); return J(del, 200); }
     return J(null);
   }
