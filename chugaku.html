@@ -111,7 +111,8 @@ table.sc{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;m
 <div id="loading" class="hidden"><span id="loading-text">読み込み中...</span></div>
 <div id="app"></div>
 <script>
-const CHU_VERSION = '20261226ch1';   // ch1: 中学生がログインして使う画面（ホーム・授業・勉強・f i t・じぶん）。スタッフは生徒を選んで同じ画面を見られる（SQL ch1）
+const CHU_VERSION = '20261226ch2';   // ch2: ログインを高校部と同じ形に（はじめての人は登録ページへ・パスワードを忘れたときはメールの確認コードで決め直す）（SQL なし）
+// (ch1) 20261226ch1: 中学生がログインして使う画面（ホーム・授業・勉強・f i t・じぶん）。スタッフは生徒を選んで同じ画面を見られる（SQL ch1）
 /* ==== Supabase ==== */
 const SB_URL = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
 const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJxZHZtZnNrcG5sc2hxbGp3aHF6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkwOTYzOTksImV4cCI6MjA5NDY3MjM5OX0.I26ODw819ueVfEnfS3SN8ZT_O_oJg6ET6W8GWsRSBfU';
@@ -448,19 +449,55 @@ function loginView(msg) {
     + '<label class="f" style="margin-top:0">ID（メールアドレス）<input id="lg-id" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" value="' + E(last) + '"></label>'
     + '<label class="f">パスワード<input id="lg-pw" type="password" autocomplete="current-password"></label>'
     + '<div id="lg-err" class="err" role="alert">' + E(msg || '') + '</div>'
-    + '<button class="btn">ログイン</button></form>'
-    + '<p class="mut" style="text-align:center;margin-top:14px">ID やパスワードが分からないときは、f i t のスタッフに聞いてください。<br><br><a href="app.html">高校生・保護者・スタッフの入口</a></p></div>';
+    + '<button class="btn">ログイン</button><p style="text-align:center;margin:12px 0 0"><a href="#" onclick="fgOpen();return false">パスワードを忘れたとき</a></p></form>'
+    + '<div class="card" style="text-align:center"><b>はじめての人</b><a class="btn sub" style="margin-top:8px" href="fit_register.html?d=chu">登録する</a></div>'
+    + '<p class="mut" style="text-align:center;margin-top:14px"><a href="app.html">高校生・保護者・スタッフの入口</a></p></div>';
 }
 async function doLogin(ev) {
   ev.preventDefault();
-  let id = $('lg-id').value.trim().toLowerCase(); const pw = $('lg-pw').value.trim();
+  const id = $('lg-id').value.trim().toLowerCase(), pw = $('lg-pw').value.trim();
   if (!id || !pw) { $('lg-err').textContent = 'ID とパスワードを入れてください'; return; }
-  if (id.indexOf('@') === -1) id += '@fit.local';   // メールアドレスのない子に配る短い ID（例：jh1234）
   showLoading('ログイン中...');
   const j = await fitLogin('student', id, pw);
   if (!j.ok) { hideLoading(); $('lg-err').textContent = fitLoginErrorText(j, 'ID かパスワードが違います'); return; }
   try { localStorage.setItem('fit_email', id); localStorage.setItem('fit_role', 'student'); } catch (e) {}
   await start();
+}
+/* パスワードを忘れたとき（高校部と同じ：メールの確認コード → 新しいパスワード） */
+async function pwCall(body, token) {
+  try {
+    const r = await fitRawFetch(FIT_SB_URL + '/functions/v1/fit-login', { method: 'POST', headers: Object.assign({ 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json' }, token ? { 'x-fit-token': token } : {}), body: JSON.stringify(body) });
+    return await r.json();
+  } catch (e) { return null; }
+}
+function pwErr(j) {
+  return !j ? '通信がうまくつながりませんでした' : j.error === 'weak' && j.message ? j.message : ({ wrong_current: '今のパスワードが違います', bad_code: '確認コードが違うか、時間が切れています', locked: '失敗が続いたため、15分ほど待ってから試してください' })[j.error] || 'うまくいきませんでした。f i t のスタッフに伝えてください';
+}
+let fgMail = '';
+function fgOpen() {
+  modal('パスワードを忘れたとき', '<form onsubmit="fgSend(event)"><label class="f">登録したメールアドレス<input id="fg-m" type="email" autocomplete="username" value="' + E(($('lg-id') || {}).value || fgMail) + '"></label><div class="err" id="fg-e"></div><button class="btn" id="fg-s">確認コードを送る</button><p class="mut">メールアドレスが分からないときは、f i t のスタッフに伝えてください。</p></form>');
+}
+async function fgSend(ev) {
+  ev.preventDefault();
+  const m = $('fg-m').value.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(m)) { $('fg-e').textContent = 'メールアドレスを正しく入れてください'; return; }
+  $('fg-s').disabled = true;
+  const j = await pwCall({ action: 'forgot', email: m, page_url: new URL('chugaku.html', location.href).href });
+  if (!$('fg-s')) return;
+  if (!j || !j.ok) { $('fg-e').textContent = pwErr(j); $('fg-s').disabled = false; return; }
+  fgMail = m;
+  modal('新しいパスワードを決める', '<p style="margin:0"><b>' + E(m) + '</b> に、6桁の確認コードを送りました。</p><p class="mut" style="margin:4px 0 0">届かないときは、迷惑メールも見てください。登録のないアドレスには届きません。</p><form onsubmit="fgReset(event)"><label class="f">確認コード（6桁）<input id="fg-c" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label><label class="f">新しいパスワード<input id="fg-n" type="password" autocomplete="new-password"></label><label class="f">新しいパスワード（もう一度）<input id="fg-n2" type="password" autocomplete="new-password"></label><p class="mut">6文字以上（数字6桁でもよい）。123456 や 111111、誕生日は使えません。</p><div class="err" id="fg-e"></div><button class="btn" id="fg-s">決める</button></form><button class="btn sub" onclick="fgOpen()">コードを送り直す</button>');
+}
+async function fgReset(ev) {
+  ev.preventDefault();
+  const c = $('fg-c').value.replace(/\D/g, ''), n = $('fg-n').value, er = t => { $('fg-e').textContent = t; };
+  if (c.length !== 6) return er('6桁の確認コードを入れてください');
+  if (!n || n !== $('fg-n2').value) return er('新しいパスワードが2回とも同じになっていません');
+  $('fg-s').disabled = true;
+  const j = await pwCall({ action: 'reset', email: fgMail, code: c, next: n });
+  if (!$('fg-s')) return;
+  if (!j || !j.ok) { er(pwErr(j)); $('fg-s').disabled = false; return; }
+  closeModal(); $('lg-id').value = fgMail; $('lg-pw').value = n; doLogin(new Event('submit'));
 }
 function doLogout() {
   if (!confirm('ログアウトしますか？')) return;
@@ -845,16 +882,12 @@ async function pwSave(ev) {   // 使えるパスワードかどうかは、サ�
   if (!c || !n) return er('今のパスワードと新しいパスワードを入れてください');
   if (n !== $('pw-m').value) return er('新しいパスワードが2回とも同じになっていません');
   $('pw-s').disabled = true;
-  let j = null;
-  try {
-    await fitRefresh(); const s = fitLoadSession();
-    const r = await fitRawFetch(FIT_SB_URL + '/functions/v1/fit-login', { method: 'POST', headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json', 'x-fit-token': s ? s.access_token : '' }, body: JSON.stringify({ action: 'change', current: c, next: n }) });
-    j = await r.json();
-  } catch (e) {}
+  await fitRefresh(); const ss = fitLoadSession();
+  const j = await pwCall({ action: 'change', current: c, next: n }, ss ? ss.access_token : '');
   if (j && j.ok) { closeModal(); showToast('パスワードを変えました', 'success'); return; }
   if (!$('pw-s')) return;
   $('pw-s').disabled = false;
-  er(!j ? '通信がうまくつながりませんでした' : j.error === 'weak' && j.message ? j.message : ({ wrong_current: '今のパスワードが違います', locked: '失敗が続いたため、15分ほど待ってから試してください' })[j.error] || '変えられませんでした。f i t のスタッフに伝えてください');
+  er(pwErr(j));
 }
 start();
 </script>
