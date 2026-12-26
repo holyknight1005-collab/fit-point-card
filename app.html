@@ -2431,7 +2431,7 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
   <div style="max-width:520px;margin:0 auto;padding:16px 14px 40px">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
       <div>
-        <div style="font-size:17px;font-weight:800;color:var(--text)">📡 通信コース</div>
+        <div id="parent-screen-title" style="font-size:17px;font-weight:800;color:var(--text)">🏠 保護者のページ</div>
         <div id="parent-header-name" style="font-size:12px;color:var(--muted)"></div>
       </div>
       <div style="display:flex;gap:6px">
@@ -71923,6 +71923,7 @@ let parentChildren = [];        // 紐付けられた生徒（複数＝兄弟）
 let parentActiveSid = '';
 let parentCalYM = '';
 let parentCalRows = [];
+let parentTodayRows = [];   // ks287: 今日の来塾（表示中の月に関係なく別に持つ）
 let parentStayTimer = null;
 
 // 生徒ログイン欄に入力されたIDが保護者アカウントなら保護者画面へ入れる（dfv）。
@@ -72071,6 +72072,8 @@ async function parentCalShift(delta) {
   const d = new Date(y, m - 1 + delta, 1);
   parentCalYM = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
   await loadParentDashboard();
+  kpParentCard();   // ks287: 月を送ってもカードを残す
+  knParentCard();
 }
 
 async function loadParentDashboard() {
@@ -72087,7 +72090,10 @@ async function loadParentDashboard() {
     parentCalRows = await sbGet('checkins',
       'student_id=eq.' + parentActiveSid +
       '&checkin_date=gte.' + first + '&checkin_date=lte.' + last +
-      '&select=checkin_date,created_at,checkout_time,stay_minutes&order=checkin_date') || [];
+      '&select=checkin_date,created_at,checkout_time,stay_minutes&order=checkin_date,created_at') || [];
+    const today = getTodayJST();
+    parentTodayRows = (today >= first && today <= last) ? parentCalRows.filter(c => c.checkin_date === today)
+      : (await sbGet('checkins', 'student_id=eq.' + parentActiveSid + '&checkin_date=eq.' + today + '&select=checkin_date,created_at,checkout_time,stay_minutes&order=created_at') || []);
     renderParentDashboard();
   } catch (e) {
     body.innerHTML = '<div class="card-box" style="font-size:12px;color:var(--red);text-align:center">読み込めませんでした（' + escapeHtml(e.message || '') + '）</div>';
@@ -72104,7 +72110,10 @@ function renderParentDashboard() {
   parentCalRows.forEach(c => { if (!byDate[c.checkin_date]) byDate[c.checkin_date] = c; });
 
   // ---- 今日の状況（一番上・親が最初に見るところ）----
-  const todayRow = byDate[today];
+  // ks287: 1日に何回か来たら、いる間の記録（なければ最後の記録）を見る
+  const tsu = isTsushinStudent(s);   // 通信コースの子だけ、通学予定日とくらべる
+  const todayRow = parentTodayRows.filter(c => !c.checkout_time).pop() || parentTodayRows[parentTodayRows.length - 1];
+  const inOut = c => '入室 ' + tsushinTimeOf(c.created_at) + '　退室 ' + (isTsushinAutoClosed(c) ? '記録なし' : tsushinTimeOf(c.checkout_time));
   const plannedToday = isTsushinSchoolDay(s, today);
   let todayHtml;
   if (todayRow && !todayRow.checkout_time) {
@@ -72115,11 +72124,9 @@ function renderParentDashboard() {
       '<div id="parent-stay-live" style="font-size:22px;font-weight:800;color:var(--green-d);margin-top:4px;font-family:\'DM Mono\',monospace"></div>' +
     '</div>';
   } else if (todayRow) {
-    const auto = isTsushinAutoClosed(todayRow);
     todayHtml = '<div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;margin-bottom:12px">' +
       '<div style="font-size:12px;color:var(--text);font-weight:700;margin-bottom:4px">今日は登校しました</div>' +
-      '<div style="font-size:12px;color:var(--muted)">入室 ' + tsushinTimeOf(todayRow.created_at) +
-        '　退室 ' + (auto ? '記録なし' : tsushinTimeOf(todayRow.checkout_time)) + '</div>' +
+      parentTodayRows.map(c => '<div style="font-size:12px;color:var(--muted)">' + inOut(c) + '</div>').join('') +
     '</div>';
   } else if (plannedToday) {
     todayHtml = '<div style="background:#FDF2F2;border:1px solid #F5BABA;border-radius:12px;padding:14px 16px;margin-bottom:12px">' +
@@ -72128,16 +72135,17 @@ function renderParentDashboard() {
     '</div>';
   } else {
     todayHtml = '<div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:14px 16px;margin-bottom:12px">' +
-      '<div style="font-size:12px;color:var(--muted)">今日は通学予定日ではありません</div>' +
+      '<div style="font-size:12px;color:var(--muted)">' + (tsu ? '今日は通学予定日ではありません' : '今日はまだ登校の記録がありません') + '</div>' +
     '</div>';
   }
 
   // ---- 今月の集計 ----
   let plan = 0, ok = 0, absent = 0, extra = 0;
+  const dayStatus = iso => tsu ? tsushinDayStatus(s, iso, byDate) : (byDate[iso] ? 'ok' : 'none');   // ks287
   for (let d = 1; d <= new Date(Number(parentCalYM.slice(0,4)), Number(parentCalYM.slice(5,7)), 0).getDate(); d++) {
     const iso = parentCalYM + '-' + String(d).padStart(2, '0');
     if (iso > today) continue;
-    const st = tsushinDayStatus(s, iso, byDate);
+    const st = dayStatus(iso);
     if (st === 'ok') { plan++; ok++; }
     else if (st === 'absent') { plan++; absent++; }
     else if (st === 'extra') extra++;
@@ -72152,7 +72160,7 @@ function renderParentDashboard() {
       '<button onclick="parentCalShift(1)" style="padding:4px 12px;background:var(--surface);border:1px solid var(--border);border-radius:7px;font-size:12px;cursor:pointer;font-family:\'Noto Sans JP\',sans-serif">›</button>' +
     '</div>' +
     '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">' +
-      '<span style="font-size:11px;background:var(--green-l);color:var(--green-d);padding:3px 10px;border-radius:12px">通学日の登校 ' + ok + '/' + plan + (rate !== null ? '（' + rate + '%）' : '') + '</span>' +
+      '<span style="font-size:11px;background:var(--green-l);color:var(--green-d);padding:3px 10px;border-radius:12px">' + (tsu ? '通学日の登校 ' + ok + '/' + plan + (rate !== null ? '（' + rate + '%）' : '') : '登校した日 ' + ok + '日') + '</span>' +
       (extra ? '<span style="font-size:11px;background:#E3F0FB;color:#2D6CB6;padding:3px 10px;border-radius:12px">予定外の登校 +' + extra + '日</span>' : '') +
     '</div>';
 
@@ -72168,7 +72176,7 @@ function renderParentDashboard() {
   for (let d = 1; d <= lastD; d++) {
     const iso = parentCalYM + '-' + String(d).padStart(2, '0');
     const isFuture = iso > today;
-    const st = tsushinDayStatus(s, iso, byDate);
+    const st = dayStatus(iso);
     let bg = 'transparent', fg = 'var(--text)', mark = '';
     if (st === 'ok')        { bg = 'var(--green-l)'; fg = 'var(--green-d)'; mark = '●'; }
     else if (st === 'absent' && !isFuture) { bg = 'var(--red-l)'; fg = 'var(--red)'; mark = '●'; }
@@ -72183,20 +72191,23 @@ function renderParentDashboard() {
   }
   html += '</div>';
   html += '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:10px;color:var(--muted)">' +
-    '<span><span style="color:var(--green-d)">●</span> 通学日に登校</span>' +
+    (tsu ? '<span><span style="color:var(--green-d)">●</span> 通学日に登校</span>' +
     '<span><span style="color:var(--red)">●</span> 通学日に未登校</span>' +
-    '<span><span style="color:#2D6CB6">●</span> 予定外の登校</span>' +
+    '<span><span style="color:#2D6CB6">●</span> 予定外の登校</span>'
+      : '<span><span style="color:var(--green-d)">●</span> 登校した日（押すと時刻が出ます）</span>') +
   '</div>';
   html += '<div id="parent-day-detail" style="margin-top:10px"></div>';
   html += '</div>';
 
   // 通学設定の案内
   html += '<div style="font-size:11px;color:var(--muted);line-height:1.7;padding:0 4px">' +
-    '通学予定：' + escapeHtml(tsushinDayLabel(s.tsushin_days) || tsushinDayLabel(TSUSHIN_DEFAULT_DAYS)) + '　' + escapeHtml(tsushinTimeLabel(s)) + '<br>' +
+    (tsu ? '通学予定：' + escapeHtml(tsushinDayLabel(s.tsushin_days) || tsushinDayLabel(TSUSHIN_DEFAULT_DAYS)) + '　' + escapeHtml(tsushinTimeLabel(s)) + '<br>' : '') +
     '※この画面は開いたときの記録を表示します。お知らせの通知は届きません。' +
   '</div>';
 
   body.innerHTML = html;
+  const ttl = document.getElementById('parent-screen-title');
+  if (ttl) ttl.textContent = tsu ? '📡 通信コース' : '🏠 保護者のページ';   // ks287
 
   // 在室中なら経過時間を動かす
   if (todayRow && !todayRow.checkout_time) startParentStayTimer(todayRow.created_at);
@@ -72205,18 +72216,21 @@ function renderParentDashboard() {
 function showParentDay(iso) {
   const el = document.getElementById('parent-day-detail');
   if (!el) return;
-  const c = parentCalRows.find(x => x.checkin_date === iso);
-  if (!c) { el.innerHTML = ''; return; }
-  const auto = isTsushinAutoClosed(c);
-  let outTxt;
-  if (!c.checkout_time) outTxt = '<span style="color:var(--muted)">まだ在室中</span>';
-  else if (auto) outTxt = '<span style="color:#B26A00">退室の記録がありません</span>';
-  else outTxt = tsushinTimeOf(c.checkout_time);
-  const stay = (!auto && Number(c.stay_minutes || 0) > 0)
-    ? (Math.floor(c.stay_minutes / 60) + '時間' + (c.stay_minutes % 60) + '分') : '—';
+  const rows = parentCalRows.filter(x => x.checkin_date === iso);   // ks287: その日に何回か来たら全部出す
+  if (!rows.length) { el.innerHTML = ''; return; }
+  const one = c => {
+    const auto = isTsushinAutoClosed(c);
+    let outTxt;
+    if (!c.checkout_time) outTxt = '<span style="color:var(--muted)">まだ在室中</span>';
+    else if (auto) outTxt = '<span style="color:#B26A00">退室の記録がありません</span>';
+    else outTxt = tsushinTimeOf(c.checkout_time);
+    const stay = (!auto && Number(c.stay_minutes || 0) > 0)
+      ? (Math.floor(c.stay_minutes / 60) + '時間' + (c.stay_minutes % 60) + '分') : '—';
+    return '<div style="font-size:11px;color:var(--muted);line-height:1.7">入室：' + tsushinTimeOf(c.created_at) + '<br>退室：' + outTxt + '<br>滞在：' + stay + '</div>';
+  };
   el.innerHTML = '<div style="background:var(--surface2);border-radius:8px;padding:9px 11px">' +
     '<div style="font-size:12px;font-weight:700;color:var(--text);margin-bottom:4px">' + Number(iso.slice(5,7)) + '月' + Number(iso.slice(8,10)) + '日</div>' +
-    '<div style="font-size:11px;color:var(--muted);line-height:1.7">入室：' + tsushinTimeOf(c.created_at) + '<br>退室：' + outTxt + '<br>滞在：' + stay + '</div>' +
+    rows.map(one).join('<div style="border-top:1px dashed var(--border);margin:5px 0"></div>') +
   '</div>';
 }
 
