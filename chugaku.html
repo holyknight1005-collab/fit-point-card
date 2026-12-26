@@ -118,6 +118,16 @@ table.sc{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;m
 .bb.me{margin-left:auto;background:#DDF0B4;border:none}.bt{font-size:11px;color:var(--muted)}.bt.me{text-align:right}
 .login{max-width:420px;margin:0 auto;padding:44px 18px}
 .login .logo{display:block;width:150px;margin:0 auto 6px}.login .ttl{text-align:center;font-weight:900;font-size:22px;margin-bottom:18px}
+/* 通知表と志望高校を入れる（スタッフ・tu） */
+.tu-r,.tu-h{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center}
+.tu-r{border-top:1px solid var(--border);padding:10px 8px;margin:0 -8px}.tu-r.ch{background:#FFF8E6}
+.tu-g{grid-column:1/-1;display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:4px;text-align:center}
+.tu-h{position:sticky;top:51px;z-index:20;background:var(--surface2);border-radius:10px;padding:6px 0;margin-top:10px;font-size:13px;font-weight:700}
+.tu-n{min-width:0;overflow-wrap:anywhere;line-height:1.45}.tu-n .mut{display:block}.tu-s{text-align:right;font-variant-numeric:tabular-nums}.tu-s b{font-size:18px;margin-left:6px}
+.tu-g input{width:100%;height:44px;border:1.5px solid var(--border);border-radius:9px;background:#fff;text-align:center;font-size:18px;font-weight:700;padding:0;scroll-margin:110px 0 100px}
+.tu-g input:disabled{background:var(--surface2)}
+.tu-f{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}.tu-b{position:sticky;bottom:0;z-index:20;background:var(--bg);padding:1px 0 12px;margin:0 -8px}.tu-b .btn{margin:10px 8px 0;width:auto;min-width:calc(100% - 16px)}
+@media(min-width:760px){.tu-r,.tu-h{grid-template-columns:230px minmax(0,1fr) 130px}.tu-g{grid-column:2;grid-row:1}.tu-h .tu-g{grid-column:2}.tu-f{grid-template-columns:repeat(4,1fr)}}
 </style>
 </head>
 <body>
@@ -563,6 +573,7 @@ async function staffPick() {
     + '<button class="row" onclick="nzView()"><span class="t"><b>人数と追いかけ</b><span class="mut">校舎と学年の人数・今月の入塾と退塾・LINE に貼る文</span></span>›</button>'
     + mtRow()
     + '<a class="btn sub" href="app.html">f i t アプリへもどる</a></div>';
+    + '<button class="row" onclick="tuOpen()"><span class="t"><b>通知表と志望高校を入れる</b><span class="mut">評定（9教科）は、1つの表で続けて入れられます</span></span>›</button><a class="btn sub" href="app.html">f i t アプリへもどる</a></div>';
   staffList();
 }
 function staffList() {
@@ -1120,6 +1131,166 @@ async function mtSave() {
     MTS.notes = MTS.notes.filter(x => x.id !== n.id).concat(n).sort((a, b) => b.mt_date.localeCompare(a.mt_date) || String(b.created_at).localeCompare(String(a.created_at)));
     hideLoading(); mtOpen(n.id); showToast('保存しました', 'success');
   } catch (x) { console.warn(x); er('保存できませんでした。書いた文はこの端末に残っています。もう一度押してください'); }
+/* ==== スタッフ：通知表の評定と志望高校を入れる（tu） ====
+   評定は student_exams（exam_type='通知表'）と student_exam_scores に、fit_tsuchi_save でまとめて1回。志望高校は student_hopes に、fit_hopes_save で1人ずつ。
+   どちらも「開いたときの中身」を一緒に送り、ほかの人が先に変えていたら書かずに知らせる。SQL がまだのときは見るだけ。 */
+const TU_SUB = ['国語', '社会', '数学', '理科', '英語', '音楽', '美術', '保健体育', '技術家庭'], TU_SH = ['国', '社', '数', '理', '英', '音', '美', '保', '技'];
+const TU_TERM = { '1学期': '07-20', '2学期': '12-20', '3学期': '03-20', '学年末': '03-31', '前期': '09-30', '後期': '03-31' };   // 学期の終わりごろ。成績を新しい順に並べるための日付（画面には出ない）
+const TU_CONF = 'ほかの人（か生徒）が先に変えていたので、まだ保存していません。今の中身を出しました。直すところだけ直して、もう一度保存してください。';
+let TU = null;
+const tuN = o => TU_SUB.filter(k => (o || {})[k] != null).length, tuSum = o => TU_SUB.reduce((a, k) => a + ((o || {})[k] || 0), 0);
+const tuCur = id => TU.ed[id] || TU.rec[id] || {};
+const tuCh = id => !!TU.ed[id] && TU_SUB.some(k => (TU.ed[id][k] == null ? null : TU.ed[id][k]) !== ((TU.rec[id] || {})[k] == null ? null : TU.rec[id][k]));
+const tuDirty = () => TU ? Object.keys(TU.ed).filter(tuCh) : [];
+const tuStay = () => tuDirty().length > 0 && !confirm('まだ保存していない人が ' + tuDirty().length + '人います。保存しないで進みますか？');   // true＝今の画面に残る
+const tuNG = e => /PGRST202|rpc \w+ 404/.test(String((e || {}).message));
+window.addEventListener('beforeunload', e => { if ($('tu-l') && tuDirty().length) { e.preventDefault(); e.returnValue = ''; } });
+function tuDate() {
+  const T = getTodayJST(), fy = +T.slice(0, 4) - (+T.slice(5, 7) < 4 ? 1 : 0) - (+TU.g[1] - +TU.at[1]), d = TU_TERM[TU.term];
+  return (d < '04' ? fy + 1 : fy) + '-' + d;
+}
+function tuOpen() {
+  const m = +getTodayJST().slice(5, 7), g = stQ.g || '中3';
+  TU = { m: 't', g: g, at: g, term: m === 12 || m < 3 ? '2学期' : m === 3 ? '学年末' : '1学期', sch: '', todo: false, rec: {}, ed: {}, ex: {}, hp: {}, st: 'load', ok: false, k: 0, msg: '' };
+  window.scrollTo(0, 0); tuLoad();
+}
+async function tuLoad(msg) {   // msg＝読み直したあとに出すことば
+  const t = TU, k = ++t.k, en = encodeURIComponent; t.st = 'load'; t.msg = ''; tuDraw();
+  try {
+    const r = await Promise.all([
+      sbGetAll('student_exams', 'exam_type=eq.' + en('通知表') + '&grade_at=eq.' + en(t.at) + '&term_label=eq.' + en(t.term) + '&select=id,student_id,student_exam_scores(subject,score)&order=created_at,id'),
+      sbGetAll('student_hopes', 'select=student_id,kind,rank,school,course,method&order=id').catch(e => { console.warn(e); return null; }),
+      sbGetAll('student_exam_extra', 'select=exam_id,tsu:data->tsu,ken:data->ken,shi:data->shi,student_exams!inner(student_id,exam_name,exam_date)&order=exam_id').catch(e => { console.warn(e); return []; }),
+      fitRpc('fit_tsuchi_save', { p: { rows: [] } }).then(() => true).catch(e => { if (!tuNG(e)) throw e; return false; })   // 保存の関数があるかだけ確かめる（何も書かない）
+    ]);
+    if (TU !== t || t.k !== k) return;
+    t.rec = {}; (r[0] || []).forEach(x => { if (t.rec[x.student_id]) return; const o = t.rec[x.student_id] = {}; (x.student_exam_scores || []).forEach(s => { if (s.score != null) o[s.subject] = +s.score; }); });
+    t.hp = r[1] && {}; (r[1] || []).forEach(h => (t.hp[h.student_id] = t.hp[h.student_id] || []).push(h));
+    t.ex = {}; (r[2] || []).sort((a, b) => String(b.student_exams.exam_date).localeCompare(String(a.student_exams.exam_date))).forEach(x => {   // 新しい回から見て、数字のある回・志望校のある回をとる
+      const e = t.ex[x.student_exams.student_id] = t.ex[x.student_exams.student_id] || {}, j = [['県立・国立', x.ken], ['私立', x.shi]].flatMap(a => (a[1] || []).filter(c => c && c.s).map(c => ({ kind: a[0], s: String(c.s), j: c.j || '' })));
+      const v = (x.tsu || []).filter(n => n != null); if (!e.tsu && v.length && v.length <= 3) e.tsu = v;
+      if (!e.cand && j.length) { e.cand = j; e.name = x.student_exams.exam_name; }
+    });
+    t.ok = r[3]; t.st = ''; t.msg = msg || '';
+  } catch (e) { console.warn(e); if (TU !== t || t.k !== k) return; t.st = 'ng'; }
+  if ($('tu-l')) tuDraw();
+}
+const tuAll = () => stList.filter(s => String(s.grade || '').indexOf(TU.g) === 0);
+const tuHas = id => TU.m === 't' ? tuN(TU.rec[id]) === 9 : !!(TU.hp && TU.hp[id]);
+function tuSet(k, v) {
+  if (k !== 'm' && k !== 'todo' && k !== 'sch' && tuStay()) { tuDraw(); return; }
+  TU[k] = v;
+  if (k === 'g') { TU.at = v; TU.sch = ''; }
+  if (k === 'g' || k === 'at' || k === 'term') { TU.ed = {}; tuLoad(); } else { TU.msg = ''; tuDraw(); }
+}
+function tuDraw() {
+  const t = TU, all = tuAll(), sch = [...new Set(all.map(s => s.school).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ja')), inS = all.filter(s => !t.sch || s.school === t.sch), l = inS.filter(s => !t.todo || !tuHas(s.id) || (t.m === 't' && tuCh(s.id)));
+  const sel = (k, lb, o) => '<label class="f">' + lb + '<select id="tu-' + k + '" onchange="tuSet(\'' + k + '\',this.value)">' + o.map(x => '<option value="' + E(x[0]) + '"' + (x[0] === t[k] ? ' selected' : '') + '>' + E(x[1]) + '</option>').join('') + '</select></label>';
+  const chip = (k, v, lb) => '<button class="' + (t[k] === v ? 'on' : '') + '" style="min-height:44px" aria-pressed="' + (t[k] === v) + '" onclick="tuSet(\'' + k + '\',\'' + v + '\')">' + lb + '</button>';
+  const odd = stList.filter(s => !isChu(s)), n = inS.filter(s => tuHas(s.id)).length, pt = t.m === 't' ? inS.filter(s => { const c = tuN(t.rec[s.id]); return c > 0 && c < 9; }).length : 0;
+  const far = t.m === 't' && tuDate() > addDay(getTodayJST(), 45);
+  let h = '<div class="top"><div>' + logoImg() + '<div class="nm">f i t Jr.<small>' + E(STAFF.name || '') + '</small></div></div></div><div class="wrap" id="tu-l" style="max-width:900px;padding-bottom:20px"><button class="mini" style="min-height:44px" onclick="tuBack()">‹ もどる</button><h1 style="margin-top:10px">通知表と志望高校</h1>'
+    + '<div class="chips">' + chip('m', 't', '通知表の評定') + chip('m', 'h', '志望高校') + '</div>'
+    + '<div class="tu-f">' + sel('g', '今の学年', ['中1', '中2', '中3'].map(x => [x, x])) + sel('sch', '中学校', [['', 'すべて']].concat(sch.map(x => [x, x])))
+    + (t.m === 't' ? sel('at', 'いつの通知表', ['中1', '中2', '中3'].filter(x => x <= t.g).map(x => [x, x + 'のとき'])) + sel('term', '学期', Object.keys(TU_TERM).map(x => [x, x + (/期$/.test(x) && x[0] > '9' ? '（2学期制）' : '')])) : '') + '</div>';
+  if (t.st === 'load') h += '<p class="mut" role="status">読み込み中…</p>';
+  else if (t.st === 'ng') h += '<div class="card err">読み込めませんでした。<button class="btn sub" onclick="tuLoad()">もう一度読み込む</button></div>';
+  else if (t.m === 'h' && !t.hp) h += '<div class="card mut">志望高校の欄は準備中です。</div>';
+  else {
+    h += (t.ok ? '' : '<div class="card" style="margin-top:12px"><b>保存は準備中です。</b><div class="mut">今は見るだけです。</div></div>') + (far ? '<div class="err">' + E(t.at + 'の' + t.term) + 'は、まだ先です。学年と学期を確かめてください。</div>' : '')
+      + (odd.length ? '<p class="mut">学年が「中1〜中3」になっていないので、ここに出ない生徒：' + odd.map(s => E(s.name) + '（' + E(s.grade || '学年なし') + '）').join('、') + '</p>' : '')
+      + '<div style="display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap"><span>入れた人 <b id="tu-n">' + n + '</b>　' + (pt ? '途中 <b>' + pt + '</b>　' : '') + 'まだ <b>' + (inS.length - n - pt) + '</b></span><div class="chips" style="margin:0 0 0 auto">' + '<button class="' + (t.todo ? 'on' : '') + '" style="min-height:44px" aria-pressed="' + t.todo + '" onclick="tuSet(\'todo\',' + !t.todo + ')">まだの人だけ</button>' + '</div></div>'
+      + '<div id="tu-m" class="err" role="alert">' + E(t.msg) + '</div>';
+    if (!l.length) h += '<p class="mut">' + (inS.length ? '全員入っています。' : '当てはまる生徒がいません。') + '</p>';
+    else if (t.m === 't') h += '<p class="mut" style="margin:8px 0 0">1〜5 を打つと、次の欄に進みます。評定がつかない教科は、空のままで保存できます。</p><div class="tu-h" aria-hidden="true"><div class="tu-g">' + TU_SH.map(x => '<span>' + x + '</span>').join('') + '</div></div>' + l.map(tuRow).join('') + '<div class="tu-b"><button class="btn" id="tu-s" onclick="tuSave()"></button></div>';
+    else h += l.map(tuHRow).join('');
+  }
+  $('app').innerHTML = h + '</div>';
+  if ($('tu-s')) tuBtn();
+}
+function tuBack() { if (tuStay()) return; TU = null; window.scrollTo(0, 0); staffPick(); }
+/* 評定 */
+function tuTag(id) {
+  const o = tuCur(id), n = tuN(o);
+  return (tuCh(id) ? '<span class="tag" style="background:#FFE3A6">保存まえ</span>' : n === 9 ? tagH(['入れた', 'ok']) : n ? tagH(['あと' + (9 - n) + '教科', 'now']) : tagH(['まだ', ''])) + '<div class="mut">合計<b style="color:var(--text)">' + (n ? tuSum(o) : '—') + '</b> / ' + (n || 9) * 5 + '</div>';
+}
+function tuRow(s) {
+  const id = String(s.id), o = tuCur(id), v = (TU.ex[id] || {}).tsu;
+  return '<div class="tu-r' + (tuCh(id) ? ' ch' : '') + '" data-id="' + E(id) + '"><div class="tu-n"><b>' + E(s.name) + '</b><span class="mut">' + E(s.school || '') + '</span>' + (v ? '<span class="mut">県模試の評価点：' + v.map((x, i) => '<span style="white-space:nowrap">' + (i + 1) + '年 ' + E(num(x)) + '</span>').join('　') + '</span>' : '') + '</div><div class="tu-s">' + tuTag(id) + '</div><div class="tu-g">'
+    + TU_SUB.map((k, i) => '<input type="tel" inputmode="numeric" autocomplete="off" data-k="' + i + '" aria-label="' + E(s.name) + ' ' + k + '" value="' + (o[k] == null ? '' : E(o[k])) + '"' + (TU.ok ? '' : ' disabled') + ' onfocus="this.select()" oninput="tuIn(event)" oncompositionend="tuIn(event)" onkeydown="tuKey(event)">').join('') + '</div></div>';
+}
+function tuBtn() { const n = tuDirty().length, b = $('tu-s'); b.disabled = !n || !TU.ok; b.textContent = n ? n + '人ぶんを保存する' : '保存する'; }
+function tuGo(el, d) { const a = [...document.querySelectorAll('.tu-g input')], x = a[a.indexOf(el) + d]; if (x) { x.focus(); x.select(); } }
+function tuIn(ev) {
+  if (ev.isComposing && ev.type !== 'compositionend') return;   // 日本語入力のとちゅう
+  const el = ev.target, r = el.closest('.tu-r'), id = r.dataset.id, k = TU_SUB[+el.dataset.k];
+  const raw = String(ev.data || el.value).normalize('NFKC').replace(/\s/g, ''), c = el.value === '' ? '' : raw.slice(-1), o = TU.ed[id] = Object.assign({}, tuCur(id));
+  if (c && !/[1-5]/.test(c)) { el.value = o[k] == null ? '' : o[k]; el.select(); showToast('1〜5 の数字を入れてください', 'error'); return; }
+  o[k] = c ? +c : null; el.value = c;
+  r.classList.toggle('ch', tuCh(id)); r.querySelector('.tu-s').innerHTML = tuTag(id); tuBtn();
+  if (c) tuGo(el, 1);
+}
+function tuKey(ev) {
+  if (ev.isComposing) return;
+  const d = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 9, ArrowUp: -9, Enter: 9 }[ev.key] || (ev.key === 'Backspace' && !ev.target.value ? -1 : 0);
+  if (d) { ev.preventDefault(); tuGo(ev.target, d); }
+}
+async function tuSave() {
+  const t = TU, ids = tuDirty(), nm = id => (stList.find(s => String(s.id) === id) || {}).name || '', gone = ids.filter(id => !tuN(t.ed[id]));
+  if (!ids.length || (gone.length && !confirm(gone.map(nm).join('、') + ' の ' + t.at + ' ' + t.term + ' の評定は、全部空です。記録を消しますか？'))) return;
+  const D = tuDate(), T = getTodayJST(), snap = {}; ids.forEach(id => { snap[id] = Object.assign({}, t.ed[id]); });
+  showLoading('保存しています...'); $('tu-m').textContent = '';
+  try {
+    const r = await fitRpc('fit_tsuchi_save', { p: { grade: t.at, term: t.term, date: D > T ? T : D, by: String(STAFF.id || ''), rows: ids.map(id => ({ student_id: id, old: t.rec[id] || null, scores: Object.fromEntries(TU_SUB.map(k => [k, snap[id][k] == null ? null : snap[id][k]])) })) } });
+    hideLoading();
+    if (r.conflict) { r.conflict.forEach(id => { delete t.ed[id]; }); await tuLoad(r.conflict.map(nm).join('、') + '：' + TU_CONF); return; }
+    ids.forEach(id => { t.rec[id] = snap[id]; delete t.ed[id]; });
+    t.msg = ''; tuDraw(); showToast(ids.length + '人ぶんを保存しました', 'success');
+  } catch (e) { hideLoading(); console.warn(e); if ($('tu-m')) { $('tu-m').textContent = tuNG(e) ? '保存は準備中です。' : '保存できませんでした。1人も入っていません。入れた数字は残っています。もう一度押してください'; $('tu-m').scrollIntoView({ block: 'center' }); } }
+}
+/* 志望高校 */
+const tuSp = s => { const a = String(s).normalize('NFKC').trim().split(/[-‐―−\s]+/); return [a[0].slice(0, 40), a.slice(1).filter(Boolean).join(' ').slice(0, 40)]; };   // 「○○－普通科」→ 高校・学科
+const tuIsIn = (l, c) => l.some(h => h.kind === c.kind && String(h.school).normalize('NFKC').replace(/\s|高等学校$|高校$/g, '') === tuSp(c.s)[0].replace(/高等学校$|高校$/, '') && (!h.course || !tuSp(c.s)[1] || String(h.course).normalize('NFKC').replace(/\s/g, '') === tuSp(c.s)[1].replace(/\s/g, '')));
+function tuHRow(s) {
+  const id = String(s.id), l = TU.hp[id] || [], c = ((TU.ex[id] || {}).cand || []).filter(x => !tuIsIn(l, x));
+  return '<button class="row" data-id="' + E(id) + '" onclick="tuHope(this.dataset.id)"><span class="t"><b>' + E(s.name) + '　<span class="mut" style="font-weight:500">' + E(s.school || '') + '</span></b>'
+    + HK.map(k => { const a = l.filter(h => h.kind === k[0]).sort((x, y) => x.rank - y.rank); return a.length ? '<span style="display:block;font-size:14px;overflow-wrap:anywhere"><span class="mut">' + k[0] + '</span>　' + a.map(h => '第' + (+h.rank) + ' ' + E(h.school) + (h.course ? ' ' + E(h.course) : '') + (h.method ? '（' + E(h.method) + '）' : '')).join('、') + '</span>' : ''; }).join('') + '</span><span style="text-align:right">' + tagH(l.length ? ['入れた', 'ok'] : ['まだ', '']) + (c.length ? '<br><span class="tag now" style="margin-top:4px">候補あり</span>' : '') + '</span>›</button>';
+}
+async function tuHope(id, msg) {   // 開くたびに今の中身を読む
+  const t = TU, s = stList.find(x => String(x.id) === id); if (!s) return;
+  showLoading(); let l;
+  try { l = await sbGet('student_hopes', 'student_id=eq.' + encodeURIComponent(id) + '&select=kind,rank,school,course,method,updated_at&order=kind,rank') || []; } catch (e) { hideLoading(); showToast('読み込めませんでした。もう一度押してください', 'error'); return; }
+  hideLoading(); if (TU !== t) return;
+  t.old = l; t.sid = id; if (l.length) t.hp[id] = l; else delete t.hp[id];
+  const ex = t.ex[id] || {}, up = l.map(h => h.updated_at).filter(Boolean).sort().pop();
+  modal(E(s.name) + ' の志望高校', '<p class="mut" style="margin:0">' + (l.length ? '今入っている中身です' + (up ? '（最後に変わった日 ' + md(new Date(new Date(up).getTime() + 9 * 3600e3).toISOString()) + '）' : '') + '。生徒が自分で入れたものも出ています。' : 'まだ何も入っていません。') + '</p>'
+    + (ex.cand && t.ok ? '<h2>候補（' + E(ex.name) + 'の志望校）</h2><p class="mut" style="margin:0">押すと、下のあいている欄に入ります。</p>' + ex.cand.map((c, i) => '<button class="row" onclick="tuCand(' + i + ')"><span class="t"><b>' + E(tuSp(c.s).join(' ')) + '</b><span class="mut">' + c.kind + (c.j ? '・判定 ' + E(c.j) : '') + '</span></span><span class="tag now" id="tu-c' + i + '"></span></button>').join('') : '')
+    + HK.map((k, ki) => '<h2>' + k[0] + '</h2>' + Array.from({ length: Math.max(k[1], ...l.filter(h => h.kind === k[0]).map(h => +h.rank)) }, (_, i) => { const h = l.find(x => x.kind === k[0] && +x.rank === i + 1) || {}, q = 'tu-h' + ki + i, at = ' maxlength="40"' + (t.ok ? '' : ' disabled') + ' oninput="tuMark()"'; return '<div class="card" style="background:var(--bg)"><b>第' + (i + 1) + '志望</b><input class="in" id="' + q + 's"' + at + ' aria-label="' + k[0] + ' 第' + (i + 1) + '志望の高校" placeholder="高校の名前" value="' + E(h.school || '') + '"><div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px"><input class="in" id="' + q + 'c"' + at + ' aria-label="学科・コース" placeholder="学科・コース" value="' + E(h.course || '') + '"><select class="in" id="' + q + 'm" aria-label="受け方"' + (t.ok ? '' : ' disabled') + '>' + ['', '一般', '推薦・特色'].map(m => '<option value="' + m + '"' + (m === (h.method || '') ? ' selected' : '') + '>' + (m || '受け方（まだ）') + '</option>').join('') + '</select></div></div>'; }).join('')).join('')
+    + '<div class="err" id="tu-he" role="alert">' + E(msg || '') + '</div>' + (t.ok ? '<button class="btn" id="tu-hs" onclick="tuHSave()">保存する</button>' : '<p class="mut">保存は準備中です。</p>'));
+  tuMark(); if (msg) $('tu-he').scrollIntoView({ block: 'center' });
+}
+function tuForm() {
+  const l = []; HK.forEach((k, ki) => { for (let i = 0; $('tu-h' + ki + i + 's'); i++) { const v = x => $('tu-h' + ki + i + x).value.trim(); l.push({ kind: k[0], rank: i + 1, school: v('s'), course: v('c') || null, method: v('m') || null, q: 'tu-h' + ki + i }); } });
+  return l;
+}
+function tuMark() { const l = tuForm().filter(h => h.school); ((TU.ex[TU.sid] || {}).cand || []).forEach((c, i) => { const b = $('tu-c' + i); if (b) { const on = tuIsIn(l, c); b.textContent = on ? '入っています' : '入れる'; b.closest('button').disabled = on; } }); }
+function tuCand(i) {
+  const c = TU.ex[TU.sid].cand[i], a = tuSp(c.s), f = tuForm().find(h => h.kind === c.kind && !h.school && !h.course && !h.method);
+  if (!f) { showToast(c.kind + 'の欄がいっぱいです。先に1つ消してください', 'error'); return; }
+  $(f.q + 's').value = a[0]; $(f.q + 'c').value = a[1]; tuMark(); showToast(c.kind + ' 第' + f.rank + '志望に入れました（まだ保存していません）', 'info');
+}
+async function tuHSave() {
+  const t = TU, id = t.sid, f = tuForm(), K = h => ({ kind: h.kind, rank: +h.rank, school: h.school, course: h.course || null, method: h.method || null });
+  if (f.some(h => !h.school && (h.course || h.method))) { $('tu-he').textContent = '高校の名前が入っていないところがあります'; return; }
+  const nw = f.filter(h => h.school).map(K);
+  if (!nw.length && t.old.length && !confirm('志望高校を全部消しますか？')) return;
+  $('tu-hs').disabled = true; $('tu-he').textContent = '';
+  try {
+    const r = await fitRpc('fit_hopes_save', { p: { student_id: id, old: t.old.map(h => Object.assign(K(h), { course: h.course, method: h.method })), new: nw } });
+    if (r.conflict) { await tuHope(id, TU_CONF); return; }
+    if (nw.length) t.hp[id] = nw; else delete t.hp[id];
+    closeModal(); if (TU === t && $('tu-l')) tuDraw(); showToast('保存しました', 'success');
+  } catch (e) { console.warn(e); if ($('tu-he')) { $('tu-he').textContent = tuNG(e) ? '保存は準備中です。' : '保存できませんでした。前の中身のままです。もう一度押してください'; $('tu-hs').disabled = false; } }
 }
 
 /* ==== 読み込み ==== */
