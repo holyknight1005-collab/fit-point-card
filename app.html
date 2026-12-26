@@ -7599,7 +7599,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261227ks280';   // ks280: 総点検の直し①：単発・一括で足した授業日の続き番号が、年明けに「1月1回目」に戻る／「Google とくらべる」で足した1〜3月の回の年度が1年ずれる／「🚪 来塾・あと追い」のボタンの画面が裏に開く（SQL cy1 とセット）
+const APP_VERSION = '20261227ks281';   // ks281: 総点検の直し②（出欠・回番号）：同じ日2コマの授業で片方を保存してももう片方が欠席にならない／時間変更で限が変わったら出欠も一緒に動く／学校別の回がある授業で回番号を直しても他校・合同の回がずれない／出席表で月の最初の回より前の補習が消えない（SQL なし）
+// (ks280) const APP_VERSION = '20261227ks280';   // ks280: 総点検の直し①：単発・一括で足した授業日の続き番号が、年明けに「1月1回目」に戻る／「Google とくらべる」で足した1〜3月の回の年度が1年ずれる／「🚪 来塾・あと追い」のボタンの画面が裏に開く（SQL cy1 とセット）
 // (ks279) const APP_VERSION = '20261227ks279';   // ks279（作ったときは ks269）: 📷 高校生が自分で成績を入れる：じぶんタブ「わたしの成績」→ 成績表を撮る → AI が読む → 本人が確かめて提出（確認待ち）。スタッフの「📈 成績の承認」に写真・生徒が直した所の印・直す・まとめて承認。写真は承認か差し戻しで消す（SQL ph1・関数 exam-read が先・Junki 12/26）
 // (ks278) const APP_VERSION = '20261227ks278';   // ks278: 中学生の保護者がログインしたら、中学部のページ（chugaku.html）の保護者の画面へ。高校部の子もいる家庭は入口のカードを出す（SQL なし・Junki 12/26）
 // (ks277) const APP_VERSION = '20261226ks277';   // ks277: 学習計画の面談メモをスタッフだけの表に（SQL sec9）・使っていないビデオ補習のページを消す　ks275: スマホの「▼ メニュー」も、ほかのメニューと同じく「責任者だけ」にそろえた（設定・入来塾管理）。責任者でない人には、設定のかわりに「🔑 パスワード・誕生日」だけを出す（SQL なし・Junki 12/26「そろえて」）
@@ -43288,13 +43289,28 @@ async function parallelCycleOnDate(classId, dateISO) {
 //   firstTakes=true … 最初の回が start をそのまま引き継ぐ（削除・補習化の詰め直し）
 //   firstTakes=false … start の次から振る（編集した回の続き）
 //   parallel=true … 同じ日の別コマは同じ番号
-function cycleRenumberPlan(later, start, isNormal, parallel, firstTakes) {
+//   ks281: 学校別の回（愛大附属は 11/26・済美は 11/28 でどちらも 11-4 など）は、同じ番号の回どうしを同じ番号のまま動かす。
+//     番号のない学校別の回は触らない。oldStart＝起点の回の、変える前の番号（{year,month,no}・あれば）
+function cycleRenumberPlan(later, start, isNormal, parallel, firstTakes, oldStart) {
   const out = [];
   let cyc = Object.assign({}, start);
   let first = !!firstTakes;
   let lastDate = null;
+  const keyOf = (y, m, n) => (y == null ? '' : y) + '|' + (m == null ? '' : m) + '|' + n;
+  const seen = {};   // 変える前の番号 → { cyc: 新しい番号, school: 学校別の回か }
+  if (oldStart && oldStart.no != null) seen[keyOf(oldStart.year, oldStart.month, oldStart.no)] = { cyc: Object.assign({}, start), school: false };
+  // 起点より前の番号を後の日にした学校別の回（合同が 12-3 まで進んだあとの、済美だけの 12-2 など）は動かさない
+  const ord = (y, m, n) => (y || 0) * 10000 + fiscalMonthOrder(m) * 100 + (n || 0);
+  const base = oldStart && oldStart.no != null ? ord(oldStart.year, oldStart.month, oldStart.no) : (firstTakes ? ord(start.year, start.month, start.no) : null);
   for (const s of later) {
     if (s.is_makeup) continue;
+    const isSch = !!String(s.school || '').trim();
+    if (isSch && (s.cycle_no == null || (base != null && ord(s.cycle_year, s.cycle_month, s.cycle_no) < base))) continue;
+    const k = s.cycle_no != null ? keyOf(s.cycle_year, s.cycle_month, s.cycle_no) : null;
+    if (k && seen[k] && (isSch || seen[k].school)) {
+      out.push({ id: s.id, cyc: Object.assign({}, seen[k].cyc) });
+      continue;
+    }
     if (parallel && lastDate && s.session_date === lastDate) {
       out.push({ id: s.id, cyc: Object.assign({}, cyc) });
       continue;
@@ -43302,6 +43318,7 @@ function cycleRenumberPlan(later, start, isNormal, parallel, firstTakes) {
     if (!first) cyc = cycleNext(cyc, isNormal);
     first = false;
     lastDate = s.session_date;
+    if (k) seen[k] = { cyc: Object.assign({}, cyc), school: isSch };
     out.push({ id: s.id, cyc: Object.assign({}, cyc) });
   }
   return out;
@@ -43956,14 +43973,14 @@ async function deleteSession(id) {
   try {
     const rows = await sbGet('class_sessions',
       'id=eq.' + id +
-      '&select=class_master_id,session_date,period,cycle_year,cycle_month,cycle_no,is_makeup') || [];
+      '&select=class_master_id,session_date,period,cycle_year,cycle_month,cycle_no,is_makeup,school') || [];
     target = rows[0] || null;
   } catch (e) { /* 取れなくても従来どおり削除は続行 */ }
   if (target && !(await cmGuardEditAsync(target.class_master_id))) return;   // 20261028ks24
 
   // 詰め直しの対象になるか：通常授業の回（補習でなく cycle_no がある）だけ。
   //   補習・回番号なしの回は、削除しても連番に影響しないのでそのまま削除する。
-  let willRenumber = !!(target && !target.is_makeup && target.cycle_no != null);
+  let willRenumber = !!(target && !target.is_makeup && target.cycle_no != null && !String(target.school || '').trim());   // ks281: 学校別の回を消しても、ほかの学校・合同の回は詰めない
   // 20261010pc1: 2コマ並行の授業で、同じ日にもう片方のコマ（本授業）が残るなら回は減らないので詰めない
   let delPar = false;
   if (willRenumber) {
@@ -43998,7 +44015,7 @@ async function deleteSession(id) {
       //   前（過去方向）は一切触らない＝既存の回番号を壊さない（編集後を揃える設計と同じ）。
       const later = await sbGet('class_sessions',
         'class_master_id=eq.' + target.class_master_id + '&session_date=gt.' + target.session_date +
-        '&select=id,session_date,period,is_makeup&order=session_date,period') || [];
+        '&select=id,session_date,period,is_makeup,school,cycle_year,cycle_month,cycle_no&order=session_date,period') || [];
       // 起点は「削除された回の番号」。最初の後続回がこの番号を引き継ぎ、以降 cycleNext で連番。
       // 20261010pc1: 2コマ並行の授業は同じ日の別コマを同じ番号に
       const plan = cycleRenumberPlan(later, { year: target.cycle_year, month: isNormal ? target.cycle_month : null, no: target.cycle_no }, isNormal, delPar, true);
@@ -44279,7 +44296,7 @@ async function sbkDelete() {
   var withAtt = sel.filter(function (s) { return sbkState.att[s.session_date + '|' + (s.period == null ? '' : s.period)]; });
   var del = sel.filter(function (s) { return withAtt.indexOf(s) === -1; });
   if (!del.length) { showToast('選んだ回はどれも出席が入っているので、削除できません', 'error'); return; }
-  var firstCyc = del.filter(function (s) { return !s.is_makeup && s.cycle_no != null; })[0] || null;
+  var firstCyc = del.filter(function (s) { return !s.is_makeup && s.cycle_no != null && !String(s.school || '').trim(); })[0] || null;   // ks281: 学校別の回だけを消したときは詰めない
   var msg = del.length + '回の授業日を削除します（' + sbkMd(del[0].session_date) + '〜' + sbkMd(del[del.length - 1].session_date) + '）。' +
     (withAtt.length ? '\n\n出席が入っている ' + withAtt.length + '回は削除しません。' : '') +
     (firstCyc ? '\n\n🔢 消した回より後の回は、' + sessionCycleLabel(firstCyc) + ' から続きの番号に詰め直します。' : '') +
@@ -44295,7 +44312,7 @@ async function sbkDelete() {
     if (firstCyc) {
       var isNormal = isNormalCategory(sbkState.category);
       var par = false; try { par = await isParallelClass(cid); } catch (e) {}
-      var later = await sbGetAll('class_sessions', 'class_master_id=eq.' + cid + '&session_date=gt.' + firstCyc.session_date + '&select=id,session_date,period,is_makeup&order=session_date,period') || [];
+      var later = await sbGetAll('class_sessions', 'class_master_id=eq.' + cid + '&session_date=gt.' + firstCyc.session_date + '&select=id,session_date,period,is_makeup,school,cycle_year,cycle_month,cycle_no&order=session_date,period') || [];
       var plan = cycleRenumberPlan(later, { year: firstCyc.cycle_year, month: isNormal ? firstCyc.cycle_month : null, no: firstCyc.cycle_no }, isNormal, par, true);
       for (var j = 0; j < plan.length; j++) { await sbPatch('class_sessions', 'id=eq.' + plan[j].id, { cycle_year: plan[j].cyc.year, cycle_month: plan[j].cyc.month, cycle_no: plan[j].cyc.no }); renum++; }
     }
@@ -46885,8 +46902,10 @@ async function openSessionCycleEdit(classId, dateISO, periodStr, schoolStr) {
       monthField +
       '<div style="display:flex;flex-direction:column;align-items:center"><input class="ck-cyc-in" id="scyc-no" type="number" inputmode="numeric" min="1" placeholder="回" value="' + (cur.no != null ? cur.no : '') + '" style="width:48px"><span class="ck-cyc-unit">' + (isNormal ? '回目' : '回') + '</span></div>' +
     '</div>' +
-    '<label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;background:var(--surface2);border-radius:8px;padding:8px 10px;margin-bottom:14px">' +
-      '<input type="checkbox" id="scyc-cascade" checked><span>この回より<b>後</b>の同じ授業も、続きの番号に自動で振り直す（前の回は変更しません）</span></label>' +
+    (String(schoolStr || '').trim()
+      ? '<div style="font-size:12px;line-height:1.6;background:var(--surface2);border-radius:8px;padding:8px 10px;margin-bottom:14px">🏫 学校別の回です。この回の番号だけを変えます（ほかの学校・合同の回は変わりません）。</div>'
+      : '<label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;background:var(--surface2);border-radius:8px;padding:8px 10px;margin-bottom:14px">' +
+      '<input type="checkbox" id="scyc-cascade" checked><span>この回より<b>後</b>の同じ授業も、続きの番号に自動で振り直す（前の回は変更しません）</span></label>') +
     '<button onclick="saveSessionCycle(\'' + escapeAttr(classId) + '\',\'' + dateISO + '\',\'' + (curPeriod != null ? curPeriod : '') + '\',' + isNormal + (schoolStr !== undefined ? ',\'' + escapeAttr(schoolStr || '') + '\'' : '') + ')" style="width:100%;padding:12px;background:linear-gradient(135deg,#7A3E9D,#5E2E7A);border:none;border-radius:8px;color:#fff;font-size:14px;font-weight:700;cursor:pointer;font-family:\'Noto Sans JP\',sans-serif;margin-bottom:8px">保存する</button>' +
     '<button onclick="document.getElementById(\'session-cycle-modal\').remove()" style="width:100%;padding:10px;background:transparent;border:none;color:var(--muted);font-size:12px;cursor:pointer;font-family:\'Noto Sans JP\',sans-serif">閉じる</button>' +
     '</div>';
@@ -46906,33 +46925,36 @@ async function saveSessionCycle(classId, dateISO, periodStr, isNormal, schoolStr
 
   showLoading('保存中...');
   try {
+    const isSch = !!String(schoolStr || '').trim();   // ks281: 学校別の回
     // この回を更新
     let q = 'class_master_id=eq.' + classId + '&session_date=eq.' + dateISO;
     q += (curPeriod === null) ? '&period=is.null' : '&period=eq.' + curPeriod;
     q += sessSchoolQ(schoolStr);   // 20261011sc1
+    const before = (await sbGet('class_sessions', q + '&select=cycle_year,cycle_month,cycle_no&limit=1') || [])[0] || null;
     await sbPatch('class_sessions', q, { cycle_year: y, cycle_month: isNormal ? m : null, cycle_no: no });
     // 20261010pc1: 2コマ並行の授業は、同じ日のもう片方のコマ（本授業）も同じ回にそろえる
     const editPar = await isParallelClass(classId);
-    if (editPar) {
+    if (editPar && !isSch) {
       await sbPatch('class_sessions',
-        'class_master_id=eq.' + classId + '&session_date=eq.' + dateISO + '&is_makeup=not.eq.true',
+        'class_master_id=eq.' + classId + '&session_date=eq.' + dateISO + '&is_makeup=not.eq.true&or=(school.is.null,school.eq.)',
         { cycle_year: y, cycle_month: isNormal ? m : null, cycle_no: no });
     }
 
-    if (cascade) {
+    if (cascade && !isSch) {   // ks281: 学校別の回は、この回だけを変える（ほかの学校・合同の回を動かさない）
       // 変更したこの回より「後」の同じ授業だけを、続きの番号に振り直す。
       // 前（過去方向）は一切触らない：留学等で月内の回数が変則になっても、既存の番号を壊さないため。
       const later = await sbGet('class_sessions',
         'class_master_id=eq.' + classId + '&session_date=gt.' + dateISO +
-        '&select=id,session_date,period,is_makeup&order=session_date,period') || [];
-      const plan = cycleRenumberPlan(later, { year: y, month: isNormal ? m : null, no: no }, isNormal, editPar, false);
+        '&select=id,session_date,period,is_makeup,school,cycle_year,cycle_month,cycle_no&order=session_date,period') || [];
+      const plan = cycleRenumberPlan(later, { year: y, month: isNormal ? m : null, no: no }, isNormal, editPar, false,
+        before ? { year: before.cycle_year, month: before.cycle_month, no: before.cycle_no } : null);
       for (const x of plan) {
         await sbPatch('class_sessions', 'id=eq.' + x.id, { cycle_year: x.cyc.year, cycle_month: x.cyc.month, cycle_no: x.cyc.no });
       }
     }
     hideLoading();
     const ov = document.getElementById('session-cycle-modal'); if (ov) ov.remove();
-    showToast('🔢 回数を保存しました' + (cascade ? '（以降も連番更新）' : ''), 'success');
+    showToast('🔢 回数を保存しました' + (cascade && !isSch ? '（以降も連番更新）' : ''), 'success');
     if (typeof loadStaffCalendar === 'function') { try { loadStaffCalendar(); } catch (e) {} }
     if (typeof loadTodayClasses === 'function') { try { loadTodayClasses(); } catch (e) {} }
     if (typeof loadSessionList === 'function') { try { loadSessionList(); } catch (e) {} }
@@ -46981,7 +47003,9 @@ async function toggleSessionMakeup(classId, dateISO, periodStr, curMakeup, schoo
 
   // 以降の回数を詰めるか（番号の計算ができるときだけ聞く）
   let startCyc = null;   // 後ろの通常回（＋通常に戻すときはこの回）に振り始める番号
-  if (toMakeup && target && target.cycle_no != null) {
+  // ks281: 学校別の回を切り替えても、ほかの学校・合同の回の番号は動かさない
+  if (String(schoolStr || '').trim()) startCyc = null;
+  else if (toMakeup && target && target.cycle_no != null) {
     startCyc = { year: target.cycle_year, month: isNormal ? target.cycle_month : null, no: target.cycle_no };
   } else if (!toMakeup && (prev || (target && target.cycle_no != null))) {
     startCyc = prev
@@ -47006,7 +47030,7 @@ async function toggleSessionMakeup(classId, dateISO, periodStr, curMakeup, schoo
     if (renumber) {
       const later = await sbGet('class_sessions',
         'class_master_id=eq.' + classId + '&session_date=gt.' + dateISO +
-        '&select=id,session_date,period,is_makeup&order=session_date,period') || [];
+        '&select=id,session_date,period,is_makeup,school,cycle_year,cycle_month,cycle_no&order=session_date,period') || [];
       // 補習にした場合：最初の後続回がこの回の番号を引き継ぐ。通常に戻した場合：この回の次の番号から。
       // 20261010pc1: 2コマ並行の授業は同じ日の別コマを同じ番号に
       const mkPar = await isParallelClass(classId);
@@ -47206,14 +47230,30 @@ function openSessionTimeEdit(classId, dateISO, periodStr, startStr, endStr, scho
         // 元のレコードを特定（class_master_id + session_date +（元period））
         let q = 'class_master_id=eq.' + classId + '&session_date=eq.' + dateISO;
         q += (curPeriod === null) ? '&period=is.null' : '&period=eq.' + curPeriod;
+        // ks281: 限が変わるときは、入っている出欠も新しい限へ一緒に動かす（元の限に残ると、全員欠席・空欄に見えていた）
+        const perChanged = perKey(res.period) !== perKey(curPeriod);
+        const attBase = 'class_master_id=eq.' + classId + '&session_date=eq.' + dateISO;
+        const perQ = v => (v == null || v === '') ? '&period=is.null' : '&period=eq.' + v;
+        let moveAtt = false;
+        if (perChanged) {
+          const oldAtt = await sbGet('session_attendance', attBase + perQ(curPeriod) + '&select=id&limit=1') || [];
+          if (oldAtt.length) {
+            const sameSlot = await sbGet('class_sessions', attBase + perQ(curPeriod) + '&select=id') || [];
+            if (sameSlot.length > 1) { hideLoading(); showToast('同じ限にほかの学校の回があり、出欠も入っているので、限は変えられません', 'error'); return; }
+            const newAtt = await sbGet('session_attendance', attBase + perQ(res.period) + '&select=id&limit=1') || [];
+            if (newAtt.length) { hideLoading(); showToast('変える先の限に、この授業の出欠がもう入っているので、限は変えられません', 'error'); return; }
+            moveAtt = true;
+          }
+        }
         q += sessSchoolQ(schoolStr);   // 20261011sc1
         await sbPatch('class_sessions', q, {
           period: res.period,
           start_time: res.start,
           end_time: res.end
         });
+        if (moveAtt) await sbPatch('session_attendance', attBase + perQ(curPeriod), { period: res.period });
         hideLoading();
-        showToast('⏱ 時間を更新しました', 'success');
+        showToast('⏱ 時間を更新しました' + (moveAtt ? '（出欠も新しい限へ移しました）' : ''), 'success');
         closeStaffCalModal();
         loadStaffHomeCalendar();
       } catch(e) { hideLoading(); showToast('エラー: ' + e.message, 'error'); }
@@ -51571,8 +51611,11 @@ async function loadAttSheet() {
           const startKey = cycKey(startCyc.year, startCyc.month, startCyc.no);
           const hasCyc = x => !x.is_makeup && x.cycle_no != null && x.cycle_year != null;
           const after = csess.filter(x => hasCyc(x) && cycKey(x.cycle_year, x.cycle_month, x.cycle_no) >= startKey);
-          const startDate = after.length ? after.reduce((a, x) => (x.session_date < a ? x.session_date : a), after[0].session_date) : null;
           const anyCyc = csess.some(hasCyc);
+          // ks281: 開始の回がこの月にあるときだけ、開始日より前の番号のない回（補習など）を出さない。
+          //   前の月から受けている子は、月の最初の回より前にある補習も出す（出席表・印刷から消えていた）
+          const startsHere = csess.some(x => hasCyc(x) && cycKey(x.cycle_year, x.cycle_month, x.cycle_no) <= startKey);
+          const startDate = after.length ? (startsHere ? after.reduce((a, x) => (x.session_date < a ? x.session_date : a), after[0].session_date) : '0000-00-00') : null;
           csess = csess.filter(x => {
             if (hasCyc(x)) return cycKey(x.cycle_year, x.cycle_month, x.cycle_no) >= startKey;
             if (startDate) return x.session_date >= startDate;
@@ -58618,12 +58661,20 @@ async function consolidateAttendancePeriods(classId, sdate, targetPeriod, studen
       'class_master_id=eq.' + classId + '&session_date=eq.' + sdate +
       '&select=id,period,student_id,status') || [];
   } catch(e) { return; }
+  // ks281: その日に別の時限の授業日がちゃんとあるときは、その時限の出欠は「残りもの」ではないので触らない
+  //   （長文読解の5限・6限のように同じ日に2コマある授業で、片方を保存するともう片方が全員欠席になっていた）
+  let livePeriods;
+  try {
+    const ss = await sbGet('class_sessions', 'class_master_id=eq.' + classId + '&session_date=eq.' + sdate + '&select=period') || [];
+    livePeriods = new Set(ss.map(x => perKey(x.period)));
+  } catch(e) { return; }
   const saving = new Set(studentIds);
   const atTarget = new Set(dbRows.filter(r => r.period === targetPeriod).map(r => r.student_id));
   const nowIso = new Date().toISOString();
   const staffId = (currentStaff && currentStaff.staff_id) ? currentStaff.staff_id : null;
   for (const r of dbRows) {
     if (r.period === targetPeriod) continue;          // 既に寄せ先＝対象外
+    if (livePeriods.has(perKey(r.period))) continue;  // ks281: 今もある回の出欠
     if (!saving.has(r.student_id)) continue;          // 今回保存した生徒のみ寄せる
     let patchBody = null;
     if (atTarget.has(r.student_id)) {
