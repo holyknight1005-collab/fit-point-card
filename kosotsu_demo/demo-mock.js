@@ -4,7 +4,7 @@
   'use strict';
   var SB = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
   var realFetch = window.fetch.bind(window);
-  var DB_KEY = 'fit_demo_db_v13';
+  var DB_KEY = 'fit_demo_db_v15';
   var FB = '6b1d0c3e-0000-4000-8000-000000000b20';
   var G1 = '6b1d0c3e-0000-4000-8000-000000000c01', G2 = '6b1d0c3e-0000-4000-8000-000000000c02';
   var SET_K = '6b1d0c3e-4a2f-4e8b-9c51-202612190a01', SET_B = '6b1d0c3e-4a2f-4e8b-9c51-202612190a02', SET_E = '6b1d0c3e-4a2f-4e8b-9c51-202612240a03';
@@ -188,7 +188,7 @@
     d.staff = [{ id: 'st1', name: '見本 先生', staff_id: 's1', is_active: true, role: 'admin' }, { id: 'st2', name: '見本 担任', staff_id: 's2', is_active: true }];
     d.staff_permissions = [{ staff_id: 's1', is_manager: true }];
     var S = [['u1', '見本 太郎', 'みほん たろう'], ['u2', '見本 花子', 'みほん はなこ'], ['u3', '見本 次郎', 'みほん じろう'], ['u4', '見本 さくら', 'みほん さくら'], ['u5', '見本 健', 'みほん けん'], ['u6', '見本 あおい', 'みほん あおい']];
-    d.students = S.map(function (s) { return { id: s[0], name: s[1], name_kana: s[2], school: '高卒', grade: null, is_active: true }; });
+    d.students = S.map(function (s) { return { id: s[0], name: s[1], name_kana: s[2], school: '高卒', grade: null, is_active: true, school_detail: s[0] === 'u2' || s[0] === 'u6' ? '見本高校／MEDiT（医系）' : '見本高校／合格徹底理系' }; });
     d.kosotsu_homeroom = [{ student_id: 'u1', staff_id: 'st1' }, { student_id: 'u2', staff_id: 'st1' }, { student_id: 'u3', staff_id: 'st2' }, { student_id: 'u4', staff_id: 'st2' }, { student_id: 'u5', staff_id: 'st1' }, { student_id: 'u6', staff_id: 'st2' }];
     d.parent_accounts = [{ id: 'pa1', name: '見本 太郎さんの保護者', login_id: 'demo-hogosha', is_active: true }];
     d.parent_students = [{ parent_id: 'pa1', student_id: 'u1' }];
@@ -273,7 +273,13 @@
       { id: 'ki1', plan_id: 'kp1', subject: '英語', material: 'fit単語', how: '朝テストの範囲を前の日に1周', due_date: add(today, 7), amount: '毎日100語', sort_order: 1 },
       { id: 'ki2', plan_id: 'kp1', subject: '数学', material: '共テ対策問題集 ⅠA', how: '1日2題・まちがえた所はノートに', due_date: add(today, 10), amount: '40題', sort_order: 2 },
       { id: 'ki3', plan_id: 'kp1', subject: '国語', material: '古文単語（fit古単）', how: '「じぶんで練習」で50語ずつ', due_date: add(today, 5), amount: '200語', sort_order: 3 }];
-    d.kp_reports = [{ id: 'kr1', plan_id: 'kp1', item_id: 'ki1', student_id: 'u1', progress: 60, comment: '前の日の1周はできている', created_at: add(today, -2) + 'T12:00:00Z', checked_at: null, reply: null }];
+    d.kp_reports = [];   // ko40: 週ごとの記録（u1 は今週まだ）
+    [[14, 70, 40, 100, ''], [7, 100, 40, 70, '数列の例題に時間がかかった']].forEach(function (w, i) { ['ki1', 'ki2', 'ki3'].forEach(function (k, n) { d.kp_reports.push({ id: 'kr' + i + n, plan_id: 'kp1', item_id: k, student_id: 'u1', progress: w[n + 1], comment: n === 0 ? w[4] || null : null, created_at: add(today, -w[0]) + 'T12:00:00Z', checked_at: i ? null : add(today, -13) + 'T03:00:00Z', checked_by_name: i ? null : '見本 先生', reply: !i && n === 0 ? 'この調子でいきましょう' : null }); }); });
+    d.pk = { show: true, start: today.slice(0, 7) + '-01' }; d.pk_add = [{ id: 'p1', sid: 'u1', d: add(today, -5), kind: 'homework', by_name: '見本 先生' }, { id: 'p2', sid: 'u3', d: add(today, -2), kind: 'doze', by_name: '見本 先生' }];
+    // ko41: 保護者の相談（pa1 は返事ずみ＝新しい相談を試せる。待っているのは別の保護者の1件）
+    d.cs = { on: true, rows: [
+      { id: 'cs1', student_id: 'u2', parent_id: 'pa2', parent_name: '見本の保護者', topic: 'course', want: 'call', body: '併願の私立をどこにするか、家で話がまとまりません。\n一度お話しできますか。平日は18時より後だと助かります。', created_at: add(today, -1) + 'T10:20:00Z', reply: null, done_by: null, done_at: null },
+      { id: 'cs2', student_id: 'u1', parent_id: 'pa1', parent_name: '見本 太郎さんの保護者', topic: 'study', want: 'app', body: '家ではあまり勉強の話をしません。塾ではどんな様子でしょうか。', created_at: add(today, -6) + 'T11:05:00Z', reply: '毎日、朝から自習室で勉強しています。数学の計算が前より正確になってきました。\n次の面談でも、くわしくお話しします。', done_by: '見本 先生', done_at: add(today, -5) + 'T05:30:00Z' }] };
     d.kp_templates = [{ id: 't1', name: '共テ直前（理系）', items: [] }]; d.kp_settings = [];
     // ko30: プロフィール（u1 は紙から塾が入れた見本・u2 の家は「本人からでもよい」）
     d.kp_student_info = [{ student_id: 'u1', section: 'exam', data: { choices: [{ kind: '国公立', rank: 1, univ: '見本大学', faculty: '工学部', dept: '機械工学科' }, { kind: '国公立', rank: 2, univ: '見本県立大学', faculty: '工学部', dept: null }], safety: '見本私立大学 理工学部（共テ利用）', required_subjects: ['英語', '数学ⅠA', '数学ⅡBC', '物理', '化学', '国語'], last_year: [{ univ: '見本大学', faculty: '工学部', dept: '機械工学科', result: '不合格' }, { univ: '見本私立大学', faculty: '理工学部', dept: null, result: '合格' }], kyotsu: { items: [], total: null, total_max: null } }, filled_on: add(today, -20), updated_at: add(today, -20) + 'T03:00:00Z', updated_by: '見本 先生' }, { student_id: 'u1', section: 'person', data: { kana: 'みほん たろう', birthday: '2007-05-03', high_school: '見本高校', hobby: 'サッカー観戦' }, filled_on: add(today, -20), updated_at: add(today, -20) + 'T03:00:00Z', updated_by: '見本 先生' }];
@@ -422,7 +428,7 @@
     return rows.map(function (r) {
       var o = {};
       if (plain.indexOf('*') >= 0) Object.assign(o, r); else plain.forEach(function (c) { var al = /^(\w+):(.+)$/.exec(c), path = (al ? al[2] : c).split('->'), v = path.reduce(function (a, k) { return a == null ? null : a[k]; }, r); o[al ? al[1] : path[path.length - 1]] = v === undefined ? null : v; });
-      emb.forEach(function (e) { var t = e[1], fk = table.replace(/s$/, '') + '_id'; if (table === 'kp_plans') fk = 'plan_id'; o[t] = (db[t] || []).filter(function (x) { return x[fk] === r.id; }); });
+      emb.forEach(function (e) { var t = e[1], fk = table.replace(/s$/, '') + '_id'; if (table === 'kp_reports') { var pk = t === 'kp_plans' ? r.plan_id : r.item_id; o[t] = (db[t] || []).filter(function (x) { return x.id === pk; })[0] || null; return; } if (table === 'kp_plans') fk = 'plan_id'; o[t] = (db[t] || []).filter(function (x) { return x[fk] === r.id; }); });
       return o;
     });
   }
@@ -443,6 +449,13 @@
     var r = db.ry_reports.filter(function (x) { return x.sid === sid && x.d === d; })[0] || {}, a = db.ry_aways.filter(function (x) { return x.sid === sid && x.from <= d && x.until > d; })[0];
     return { student_id: sid, name: db.students.filter(function (s) { return s.id === sid; })[0].name, in_at: ci[0] ? ci[0].created_at : null, out_at: l ? l.checkout_time : null, home_at: r.home_at || null, confirmed_at: r.confirmed_at || null, confirmed_by: r.confirmed_by || null, memo: r.memo || null,
       away_place: a ? a.place : null, away_note: a ? a.note : null, away_until: a ? a.until : null, state: r.home_at ? 'home' : r.confirmed_at ? 'confirmed' : a ? 'away' : ci.length ? 'missing' : 'off' };
+  }
+  function pkSum(r) { return r.reduce(function (a, x) { return a + x.points; }, 0); }
+  function pkRows(sid) {
+    var days = {}, out = []; db.checkins.forEach(function (c) { if (c.student_id === sid && c.checkin_date >= db.pk.start && !days[c.checkin_date]) days[c.checkin_date] = c; });
+    Object.keys(days).forEach(function (d) { if (new Date(d + 'T00:00:00Z').getUTCDay() === 5) return; var t = new Date(new Date(days[d].created_at).getTime() + 9 * 3600e3).toISOString().slice(11, 16), told = db.kosotsu_contacts.some(function (k) { return k.student_id === sid && k.contact_date === d && k.sender !== 'student'; }); if (t <= '09:00') out.push({ d: d, kind: 'intime', points: 1, memo: t + ' 入室' }); else if (!told) out.push({ d: d, kind: 'late', points: -1, memo: t + ' 入室' }); });
+    db.pk_add.forEach(function (x) { if (x.sid === sid && x.d >= db.pk.start) out.push({ id: x.id, d: x.d, kind: x.kind, points: -1, memo: null, by_name: x.by_name }); });
+    return out.sort(function (a, b) { return a.d < b.d ? 1 : -1; });
   }
   function ryWk(sid, d, mk) { var w = db.ry_wakes.filter(function (x) { return x.sid === sid && x.d === d; })[0]; if (!w && mk) { w = { sid: sid, d: d, tries: 0 }; db.ry_wakes.push(w); } return w || {}; }
   function ryWakeRow(sid, d) {
@@ -473,12 +486,28 @@
     ry_set_tanto: function (a) { var m = db.ry_mails.filter(function (x) { return x.id === a.p_staff; })[0]; if (!m) db.ry_mails.push(m = { id: a.p_staff }); m.tanto = a.p_on; return null; },
     ry_set_settings: function (a) { db.ry_set = Object.assign(db.ry_set, { enabled: a.p_enabled, cutoff: a.p_cutoff }); return null; },
     // ko39: 起床（SQL ry2 のまね。デモでは時間に関係なく押せる）
+    // ko40: ポイント（SQL pk1 のまね）
+    pk_me: function () { var r = pkRows(me()[1]); return db.pk.show ? { show: true, start: db.pk.start, total: pkSum(r), month: pkSum(r), rows: r } : { show: false }; },
+    pk_list: function () { return { admin: true, show: db.pk.show, start: db.pk.start, rows: db.students.map(function (s) { var r = pkRows(s.id), n = function (k) { return r.filter(function (x) { return x.kind === k; }).length; }; return { id: s.id, name: s.name, total: pkSum(r), month: pkSum(r), intime: n('intime'), late: n('late'), doze: n('doze'), homework: n('homework') }; }) }; },
+    pk_one: function (a) { return pkRows(a.p_sid); },
+    pk_add: function (a) { if (a.p_date > today || a.p_date < db.pk.start) throw 'bad date'; var id = uid(); db.pk_add.push({ id: id, sid: a.p_sid, d: a.p_date, kind: a.p_kind, by_name: '見本 先生' }); return id; },
+    pk_cancel: function (a) { db.pk_add = db.pk_add.filter(function (x) { return x.id !== a.p_id; }); return null; },
+    pk_set: function (a) { db.pk = { show: a.p_show, start: a.p_start }; return null; },
+    // ko41: 保護者の相談（SQL md1 の③のまね）
+    cs_me: function (a) { var p = me()[1]; if (me()[0] !== 'parent' || !db.parent_students.some(function (x) { return x.parent_id === p && x.student_id === a.p_sid; })) throw 'not allowed'; return { on: db.cs.on, rows: db.cs.rows.filter(function (x) { return x.student_id === a.p_sid && x.parent_id === p; }).sort(function (x, y) { return x.created_at < y.created_at ? 1 : -1; }).map(function (x) { return { id: x.id, topic: x.topic, want: x.want, body: x.body, created_at: x.created_at, reply: x.reply, done_by: x.done_by, done_at: x.done_at }; }) }; },
+    cs_add: function (a) { var p = me()[1], b = String(a.p_body || '').trim(); RPC.cs_me(a); if (!db.cs.on) throw 'consult off'; if (db.cs.rows.some(function (x) { return x.student_id === a.p_sid && x.parent_id === p && !x.done_at; })) throw 'waiting'; if (!b || b.length > 600) throw 'violates check constraint'; db.cs.rows.push({ id: uid(), student_id: a.p_sid, parent_id: p, parent_name: db.parent_accounts.filter(function (x) { return x.id === p; })[0].name, topic: a.p_topic, want: a.p_want, body: b, created_at: nowIso(), reply: null, done_by: null, done_at: null }); return null; },
+    cs_list: function () { if (me()[0] !== 'staff') throw 'staff only'; return { on: db.cs.on, admin: true, rows: db.cs.rows.map(function (x) { var o = Object.assign({ name: db.students.filter(function (s) { return s.id === x.student_id; })[0].name }, x); delete o.parent_id; return o; }).sort(function (x, y) { return !x.done_at !== !y.done_at ? (x.done_at ? 1 : -1) : !x.done_at ? (x.created_at < y.created_at ? -1 : 1) : (x.created_at < y.created_at ? 1 : -1); }) }; },
+    cs_done: function (a) { if (me()[0] !== 'staff') throw 'not allowed'; var x = db.cs.rows.filter(function (r) { return r.id === a.p_id; })[0]; if (!x) throw 'not allowed'; if (x.done_at) throw 'already done'; x.reply = String(a.p_reply || '').trim() || null; x.done_at = nowIso(); x.done_by = '見本 先生'; return null; },
+    cs_set: function (a) { if (me()[0] !== 'staff') throw 'admin only'; db.cs.on = !!a.p_on; return null; },
     ry_wake_me: function () { return ryWakeMe(me()[1]); },
     ry_wake_start: function () { var w = ryWk(me()[1], today, true); w.q = [0, 0, 0].map(function () { return 12 + Math.floor(Math.random() * 87); }); return { q: w.q }; },
     ry_wake_answer: function (a) { var w = ryWk(me()[1], today, true); if (!w.q) throw 'no question'; w.tries = (w.tries || 0) + 1; if (a.p_answer === w.q[0] + w.q[1] + w.q[2]) { w.woke_at = nowIso(); return { ok: true, me: ryWakeMe(me()[1]) }; } return { ok: false, q: RPC.ry_wake_start().q }; },
     ry_wake_list: function (a) { var d = a.p_date || today; return { date: d, today: today, cutoff: db.ry_set.wake, over: true, rows: db.kosotsu_dorm_members.map(function (m) { return ryWakeRow(m.student_id, d); }) }; },
     ry_set_wake: function (a) { if (!/^(0[5-9]|1[01]):[0-5]\d$/.test(a.p_cutoff)) throw 'bad time'; db.ry_set.wake = a.p_cutoff; return null; },
-    kn_contact_add_range: function (a) { var b = uid(), n = 0; for (var d = a.p_from; d <= a.p_to; d = add(d, 1)) { if (new Date(d + 'T00:00:00Z').getUTCDay() === 5) continue; n++; db.kosotsu_contacts.push({ id: uid(), student_id: a.p_sid, contact_date: d, kind: 'absent', at_time: null, reason: a.p_reason, sender: me()[0] === 'parent' ? 'parent' : 'student', created_at: nowIso(), batch_id: b }); } if (!n) throw 'no days'; return n; },
+    kn_medit_sids: function () { return db.students.filter(function (s) { return /medit/i.test(s.school_detail || ''); }).map(function (s) { return s.id; }); },   // ko41（SQL md1 のまね）
+    ry_checkin_notice: function () { return { on: !!db.ry_set.cn, live: false }; },
+    ry_set_checkin_notice: function (a) { db.ry_set.cn = a.p_on; return null; },
+    kn_contact_add_range: function (a) { var b = uid(), n = 0; for (var d = a.p_from; d <= a.p_to; d = add(d, 1)) { if (new Date(d + 'T00:00:00Z').getUTCDay() === 5 && RPC.kn_medit_sids().indexOf(a.p_sid) < 0) continue; n++; db.kosotsu_contacts.push({ id: uid(), student_id: a.p_sid, contact_date: d, kind: 'absent', at_time: null, reason: a.p_reason, sender: me()[0] === 'parent' ? 'parent' : 'student', created_at: nowIso(), batch_id: b }); } if (!n) throw 'no days'; return n; },
     fit_my_students: function () { var r = me(); if (r[0] === 'student') return db.students.filter(function (s) { return s.id === r[1]; }); if (r[0] === 'parent') { var ids = db.parent_students.filter(function (x) { return x.parent_id === r[1]; }).map(function (x) { return x.student_id; }); return db.students.filter(function (s) { return ids.indexOf(s.id) >= 0; }); } return []; },
     kn_my_kosotsu: function () { return RPC.fit_my_students(); },
     kw_parent_kids: function () { return RPC.fit_my_students(); },
