@@ -17757,19 +17757,23 @@ async function loadTodayTasks() {
         if (tids.length) {
           const [aRows, rRows] = await Promise.all([
             sbGet('session_attendance', 'class_master_id=in.(' + tids.join(',') + ')&session_date=eq.' + today + '&select=class_master_id,period') || [],
-            sbGet('class_reports', 'class_master_id=in.(' + tids.join(',') + ')&session_date=eq.' + today + '&select=class_master_id,school,theme,content,student_notes,homework') || []
+            sbGet('class_reports', 'class_master_id=in.(' + tids.join(',') + ')&session_date=eq.' + today + '&select=class_master_id,school,theme,content,student_notes') || []
           ]);
-          (aRows || []).forEach(r => ttAtt.add(r.class_master_id));
-          (rRows || []).forEach(r => { if ((r.theme && r.theme.trim()) || (r.content && r.content.trim()) || (r.student_notes && r.student_notes.trim()) || (r.homework && r.homework.trim())) repSetAdd(ttRep, r.class_master_id, today, r.school); });   // ks139
+          (aRows || []).forEach(r => { ttAtt.add(r.class_master_id); ttAtt.add(r.class_master_id + '|' + perKey(r.period)); });
+          (rRows || []).forEach(r => { if (msReportFilled(r)) repSetAdd(ttRep, r.class_master_id, today, r.school); });   // ks139
         }
       } catch (e) { /* 取れなければ「まだ」で出す */ }
-      let ttDone = 0;
+      let ttDone = 0, ttKo = 0;
       const ttCards = [];   // ks118: [並べる時刻, html]
       const ttKey = (per, st) => { if (st) return String(st).slice(0, 5); if (hasPer(per) && typeof periodTimeOnDate === 'function') { const pt = periodTimeOnDate(today, per); if (pt) return pt[0]; } return '99:99'; };
       sessions.forEach(s => {
         const cm = teacherByClass[s.class_master_id] || {};
         const nm = s.class_name || cm.name || '授業';
-        const aOk = ttAtt.has(s.class_master_id);
+        // ks287: 高卒の授業は、この画面で出欠・報告書を付けない（押しても選べない）ので数えない。カードは高卒部のページへ
+        if ((cm.category || 'normal') === 'kosotsu') { ttKo++; ttCards.push([ttKey(s.period, s.start_time), ttClassCard(s, nm, true, true, "location.href='kosotsu.html'", true)]); return; }
+        // ks287: 同じ日に2コマあるときは、その限の出欠があるかを見る
+        const two = sessions.filter(x => x.class_master_id === s.class_master_id && perKey(x.period) !== perKey(s.period)).length > 0;
+        const aOk = ttAtt.has(two ? s.class_master_id + '|' + perKey(s.period) : s.class_master_id);
         const exempt = (typeof isReportExemptClass === 'function') && isReportExemptClass(cm);
         const rOk = exempt || repSetHas(ttRep, s.class_master_id, today, s.school);   // ks139
         ttDone += (aOk ? 1 : 0) + (rOk ? 1 : 0);
@@ -17780,7 +17784,7 @@ async function loadTodayTasks() {
         if (e.done_at) ttDone += 1;
         ttCards.push([ttKey(e.period_from, e.start_time), ttTpCard(e)]);
       });
-      const ttTotal = sessions.length * 2 + tpToday.length;
+      const ttTotal = (sessions.length - ttKo) * 2 + tpToday.length;
       items.push(ttHeroHtml(ttDone, ttTotal, tpToday.length > 0));
       ttCards.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0).forEach(x => items.push(x[1]));
     }
@@ -17809,7 +17813,7 @@ async function loadTodayTasks() {
     // dlm86: 監督報告タスク（今日を含む過去の確定監督コマで report_text 未記入）。
     // 確定コマが1つも無いスタッフには行自体を出さない（自習監督に関与しない人のノイズ回避）。
     const svAll = mySvAll || [];
-    const unfilledSv = svAll.filter(a => !(a.report_text && a.report_text.trim()));
+    const unfilledSv = svAll.filter(a => !(a.report_text && a.report_text.trim()) && !(a.handover_text && a.handover_text.trim()));   // ks287: 引き継ぎだけでも報告ずみ（監督の画面・一覧と同じ）
     window._unfilledSupervision = unfilledSv;
     const unfilledSvCount = unfilledSv.length;
     if (svAll.length > 0) {
@@ -23694,13 +23698,15 @@ function renderStaffHomeBdayList() {
 
 // 授業1行のHTML生成（自分の担当は強調表示）
 // 20261108ks51: 今日の授業のカード。①出欠 ②報告書 の済／まだ。押すと出席の画面（左＝報告書・右＝出席）
-function ttClassCard(s, name, aOk, rOk, onclick) {
+function ttClassCard(s, name, aOk, rOk, onclick, ko) {   // ko＝高卒の授業（ks287）
   const per = hasPer(s.period) ? s.period + '限' : '';
   let tm = s.start_time ? String(s.start_time).slice(0, 5) : '';
   if (!tm && hasPer(s.period) && typeof periodTimeOnDate === 'function') { const pt = periodTimeOnDate(getTodayJST(), s.period); if (pt) tm = pt[0]; }
   const both = aOk && rOk;
   const chip = (ok, label) => '<span class="tt-chip ' + (ok ? 'ok' : 'todo') + '">' + (ok ? '✓ ' : '') + label + (ok ? ' 済' : ' まだ') + '</span>';
   const next = !aOk ? '① 出欠へ' : (!rOk ? '② 報告書へ' : '');
+  if (ko) return '<div class="tt-card" onclick="' + onclick + '"><div class="tt-time">' + escapeHtml(tm || '') + '<small>' + escapeHtml(per) + '</small></div>'
+    + '<div class="tt-main"><div class="tt-name">' + escapeHtml(name) + '</div><div class="tt-chips"><span class="tt-chip ok">🎓 高卒部（出欠・報告書はここでは付けません）</span></div></div><span class="tt-go">高卒部へ</span></div>';
   return '<div class="tt-card' + (both ? ' done' : '') + '"' + (onclick ? ' onclick="' + onclick + '"' : '') + '>'
     + '<div class="tt-time">' + escapeHtml(tm || '') + '<small>' + escapeHtml(per) + '</small></div>'
     + '<div class="tt-main"><div class="tt-name">' + escapeHtml(name) + '</div><div class="tt-chips">' + chip(aOk, '出欠') + chip(rOk, '報告書') + '</div></div>'
@@ -30296,6 +30302,16 @@ function setCalRegTargetType(t) {
   renderCalRegTargetList();
 }
 
+// ks287: 編集で開いたとき、選ばれている人の名前を読む（「?」になっていた）
+async function calRegFillTargetNames() {
+  const put = (rows, type) => (rows || []).forEach(p => { if (calRegTargetIds.has(p.id) && !(calRegTargetMeta[p.id] && calRegTargetMeta[p.id].name !== '?')) calRegTargetMeta[p.id] = { name: p.name, type: type }; });
+  put(staffStudents, 'student'); put(calRegStaffList, 'staff');
+  const rest = [...calRegTargetIds].filter(id => !calRegTargetMeta[id] || calRegTargetMeta[id].name === '?');
+  if (!rest.length) return;
+  const q = 'id=in.(' + rest.join(',') + ')&select=id,name';
+  try { put(await sbGet('staff', q), 'staff'); } catch (e) {}
+  try { put(await sbGet('students', q), 'student'); } catch (e) {}
+}
 function renderCalRegTargetSelected() {
   const box = document.getElementById('calreg-target-selected');
   if (!box) return;
@@ -30458,7 +30474,8 @@ async function submitCalendarReg() {
   try {
     try {
       if (calRegEditId) {
-        data.updated_at = new Date().toISOString();
+        // ks287: events に updated_at の列はない（付けると必ず失敗していた）。作った人も変えない
+        delete data.created_by;
         await sbPatch('events', 'id=eq.' + encodeURIComponent(calRegEditId), data);
       } else {
         await sbPost('events', data);
@@ -30583,6 +30600,7 @@ async function editCalRegEvent(id) {
       if (typeof renderCalRegGradeRow === 'function') renderCalRegGradeRow();
     } else if (ev.scope === 'target') {
       (ev.target_ids || '').split(',').filter(Boolean).forEach(t => calRegTargetIds.add(t));
+      await calRegFillTargetNames();   // ks287
       if (typeof renderCalRegTargetSelected === 'function') renderCalRegTargetSelected();
     } else if (ev.scope === 'school_staff') {
       (ev.target_schools || '').split(',').filter(Boolean).forEach(s => calRegSchools.add(s));
@@ -54032,7 +54050,7 @@ async function reLoad() {
         homework: rep && rep.homework ? rep.homework : '',
         repStaffId: rep && rep.staff_id ? rep.staff_id : null,
         keepStaffId: repKeepStaff(rep ? [Object.assign({}, rep, { school: '' })] : [], '', null),   // ks287: 直しても書いた人は変えない
-        hasRecord: !!(rep && ((rep.theme && rep.theme.trim()) || (rep.content && rep.content.trim()) || (rep.student_notes && rep.student_notes.trim()) || (rep.homework && rep.homework.trim())))
+        hasRecord: !!(rep && msReportFilled(rep))   // ks287: 宿題だけでは「記入済」にしない（未入力一覧・ポイントと同じ）
       });
     });
     // 案C：未記入は全部残す。記入済みは「表示中講師が書いた回」だけ残す。
@@ -54161,7 +54179,7 @@ function reSyncRowFromInputs(i) {
   r.content = g('re-content-' + i);
   r.notes = g('re-notes-' + i);
   r.homework = g('re-hw-' + i);
-  r.hasRecord = !!(r.theme || r.content || r.notes || r.homework);
+  r.hasRecord = !!(r.theme || r.content || r.notes);   // ks287: 宿題だけは未記入
 }
 
 function reRefreshRowStatus(i) {
