@@ -40222,6 +40222,7 @@ async function renderRevTeacher() {
 async function renderRevKoushu() {
   const wrap = document.getElementById('rev-ksh-wrap');
   if (!wrap) return;
+  kshDivision = '高校部';
   wrap.innerHTML =
     '<div style="display:flex;gap:8px;align-items:flex-end;margin-bottom:12px;flex-wrap:wrap">' +
       '<div style="flex:0 0 130px"><div class="form-label">年度</div>' +
@@ -40234,12 +40235,16 @@ async function renderRevKoushu() {
           '<option value="common_test">🎯 共通テスト対策</option>' +
           '<option value="other">📚 その他講習</option>' +
         '</select></div>' +
+      '<div style="flex:0 0 110px"><div class="form-label">部門</div>' +   // ks287: 在籍に中学部・高卒部がまざらないように部門で分ける
+        '<select class="form-select" id="ksh-division" onchange="setKshDivision(this.value)">' +
+          ['高校部', '中学部', '高卒部'].map(d => '<option' + (d === kshDivision ? ' selected' : '') + '>' + d + '</option>').join('') +
+        '</select></div>' +
     '</div>' +
     '<div id="ksh-tabs" style="display:flex;gap:6px;margin-bottom:12px"></div>' +
     '<div id="ksh-body"></div>';
   const sel = document.getElementById('ksh-category');
   if (sel) sel.value = kshCategory;
-  kshTab = 'school';
+  kshTab = 'school'; kshSchoolGrade = '';
   await reloadKoushuAnalysis();
 }
 
@@ -40563,6 +40568,9 @@ let kshSchoolGrade = '';       // 学校×学年タブの学年フィルタ '' |
 let kshYear = null;            // 対象年度（class_master.school_year）
 let kshYearOpts = [];          // 選択できる年度
 
+let kshDivision = '高校部';    // ks287: 表に出す生徒の部門（上のカードと同じ高校部から）
+function setKshDivision(v) { kshDivision = v; kshSchoolGrade = ''; renderKoushuAnalysis(); }
+
 function setKshTab(t) { kshTab = t; renderKoushuAnalysis(); }
 function setKshRoster(v) { kshRosterFilter = v; renderKoushuAnalysis(); }
 function setKshSchoolGrade(v) { kshSchoolGrade = v; renderKoushuAnalysis(); }
@@ -40595,11 +40603,12 @@ async function reloadKoushuAnalysis() {
     let enrolls = [];
     if (classes.length) {
       const ids = classes.map(c => c.id).join(',');
-      enrolls = await sbGet('class_enrollments',
+      enrolls = await sbGetAll('class_enrollments',
         'class_master_id=in.(' + ids + ')&ended_on=is.null&select=student_id,class_master_id,is_provisional').catch(() => []) || [];
     }
+    // ks287: 在籍は isEnrolledNow で数える（在籍最終日を過ぎた子は入れない）。1000件をこえても切れないように全件読む
     const students = await excludeDemoRows(
-      await sbGet('students', 'is_active=eq.true&select=id,name,name_kana,school,grade,roster_only,division').catch(() => []) || [],
+      ((await sbGetAll('students', 'or=(is_active.eq.true,withdraw_status.eq.' + encodeURIComponent('確定') + ',withdraw_status.eq.' + encodeURIComponent('退塾') + ')&select=id,name,name_kana,school,grade,roster_only,division,is_active,inactive_reason,inactive_at,withdraw_status,withdraw_effective_date').catch(() => [])) || []).filter(s => isEnrolledNow(s)),
       'id');
     kshData = { classes, students, enrolls };
     renderKoushuAnalysis();
@@ -40630,6 +40639,7 @@ function kshComputePerStudent() {
 }
 function kshFilteredStudents() {
   return (kshData.students || []).filter(s => {
+    if ((s.division || '高校部') !== kshDivision) return false;   // ks287
     if (kshRosterFilter === 'attend') return !s.roster_only;
     if (kshRosterFilter === 'roster') return !!s.roster_only;
     return true;
@@ -40936,7 +40946,7 @@ function renderKshSubject(el) {
 function renderKshClass(el) {
   const cnt = {};
   (kshData.enrolls || []).forEach(e => { cnt[e.class_master_id] = (cnt[e.class_master_id] || 0) + 1; });
-  const list = (kshData.classes || []).slice().sort((a, b) => {
+  const list = (kshData.classes || []).filter(c => (kshDivision === '中学部') === (c.division === '中学部')).sort((a, b) => {   // ks287: 部門の講座だけ
     const d = (cnt[b.id] || 0) - (cnt[a.id] || 0);
     if (d) return d;
     return (a.name || '').localeCompare(b.name || '', 'ja');
