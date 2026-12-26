@@ -561,6 +561,7 @@ async function staffPick() {
     + '<input class="in" style="margin-top:10px" placeholder="名前・中学校でさがす" aria-label="名前・中学校でさがす" value="' + E(stQ.q) + '" oninput="stQ.q=this.value;staffList()"><div id="st-l"></div>'
     + '<h2>成績</h2><button class="row" onclick="kmView()"><span class="t"><b>県模試の PDF を入れる</b><span class="mut">1つの PDF から、受けた全員の成績が入ります</span></span>›</button>'
     + '<button class="row" onclick="nzView()"><span class="t"><b>人数と追いかけ</b><span class="mut">校舎と学年の人数・今月の入塾と退塾・LINE に貼る文</span></span>›</button>'
+    + mtRow()
     + '<a class="btn sub" href="app.html">f i t アプリへもどる</a></div>';
   staffList();
 }
@@ -868,6 +869,257 @@ async function nzAddSave(ev) {
     await sbPostReturn('prospects', row);
   } catch (e) { console.warn(e); er('保存できたか分かりません。画面を開き直して、一覧にいないか見てから、もう一度入れてください'); return; }
   closeModal(); showToast('足しました', 'success'); if (NZ.tab && nzPCamp(row) !== NZ.tab) NZ.tab = ''; await nzLoad();
+/* ==== スタッフ：中学部 MT の議事録（SQL ch_mt・表 chu_mt_notes / chu_mt_reads） ====
+   ・書きかけはこの端末に残る（スタッフごと）。保存できたら消える
+   ・直すときは rev（直した回数）が開いたときと同じときだけ書きかえる。ちがえば相手の文を見せて、だまって上書きしない
+   ・消すのは消した印だけ（行は残る） */
+const MT_F = ['mt_date', 'body', 'decided', 'attendees', 'todos', 'next_date', 'targets'];
+const MT_L = { mt_date: '日付', body: '話したこと', decided: '決めたこと', attendees: '出た人', todos: '次にやること', next_date: '次回の日付', targets: '読んでほしい人' };
+let MTS = { notes: [], reads: [], staff: [], q: '', ed: null };
+const mtSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const mtTxt = s => String(s == null ? '' : s).normalize('NFKC').toLowerCase();
+const mtName = id => (MTS.staff.find(s => s.id === id) || {}).name || '（名前なし）';
+const mtMe = () => String(STAFF.id);
+const mtBy = id => MTS.notes.find(n => n.id === id);
+const mtReadsOf = n => MTS.reads.filter(r => r.note_id === n.id);
+function mtNorm(n) {   // 表の1行 → 画面で直す形（くらべられるように、いつも同じ並び）
+  return { mt_date: n.mt_date || '', body: n.body || '', decided: n.decided || '', attendees: (n.attendees || []).slice(), todos: (n.todos || []).map(t => ({ what: String(t.what || ''), who: String(t.who || ''), due: String(t.due || '') })), next_date: n.next_date || '', targets: (n.targets || []).slice() };
+}
+const mtCopy = v => JSON.parse(JSON.stringify(v));
+// 読んでほしい人（決めていなければ全スタッフ）のうち、読んだ印がなく、MT にも出ていない人
+function mtWait(n) {
+  const rd = new Set(mtReadsOf(n).map(r => r.staff_id));
+  return MTS.staff.filter(s => s.is_active !== false && s.role !== 'pe' && (!n.targets.length || n.targets.indexOf(s.id) !== -1) && n.attendees.indexOf(s.id) === -1 && !rd.has(s.id)).map(s => s.id);
+}
+async function mtReq(method, path, body, prefer) {   // やり直しはしない（二重に入れないため）。変わった行を返す
+  const c = new AbortController(), tm = setTimeout(() => c.abort(), 15000);
+  try {
+    const r = await fetch(SB_URL + '/rest/v1/' + path, { method, signal: c.signal, headers: { 'apikey': SB_KEY, 'Authorization': 'Bearer ' + SB_KEY, 'Content-Type': 'application/json', 'Prefer': prefer || 'return=representation' }, body: JSON.stringify(body) });
+    const tx = await r.text();
+    if (!r.ok) throw new Error(r.status + ' ' + tx);
+    return tx ? JSON.parse(tx) : [];
+  } finally { clearTimeout(tm); }
+}
+async function mtLoad() {
+  const r = await Promise.all([
+    sbGetAll('chu_mt_notes', 'deleted_at=is.null&select=*&order=mt_date.desc,created_at.desc,id'),
+    sbGetAll('chu_mt_reads', 'select=note_id,staff_id,rev&order=note_id,staff_id'),
+    MTS.staff.length ? MTS.staff : sbGetAll('staff', 'select=id,name,role,is_active&order=staff_id')
+  ]);
+  MTS.notes = (r[0] || []).map(n => Object.assign({}, n, mtNorm(n))); MTS.reads = r[1] || []; MTS.staff = r[2] || [];
+}
+/* 下書き（端末の中） */
+const mtKey = id => 'chu_mt_draft_' + mtMe() + '_' + (id || 'new');
+function mtDraft(id) { try { return JSON.parse(localStorage.getItem(mtKey(id)) || 'null'); } catch (e) { return null; } }
+function mtDraftDel(id) { try { localStorage.removeItem(mtKey(id)); } catch (e) {} }
+function mtKeep() {
+  const e = MTS.ed; if (!e) return;
+  let t = '';
+  if (mtSame(e.v, e.base)) mtDraftDel(e.key);
+  else try { localStorage.setItem(mtKey(e.key), JSON.stringify({ id: e.id, rev: e.rev, base: e.base, v: e.v, conf: e.conf })); t = '書きかけは、この端末に残っています'; } catch (x) { t = 'この端末には書きかけを残せません。早めに保存してください'; }
+  if ($('mt-k')) $('mt-k').textContent = t;
+}
+/* 入口（スタッフの最初の画面のボタン） */
+function mtRow() {
+  setTimeout(async () => {
+    try { await mtLoad(); } catch (e) { return; }
+    const n = MTS.notes.filter(x => mtWait(x).indexOf(mtMe()) !== -1).length, b = $('mt-bd');
+    if (b && n) { b.textContent = n; b.setAttribute('aria-label', 'まだ読んでいない議事録 ' + n + '件'); b.hidden = false; }
+  }, 0);
+  return '<h2>ミーティング</h2><button class="row" onclick="mtView()"><span class="t"><b>中学部 MT の議事録</b><span class="mut">話したこと・決めたことを残して、みんなで読む</span></span><span class="bd" id="mt-bd" hidden></span>›</button>';
+}
+function mtPage(html) {
+  $('app').innerHTML = '<div class="top"><div>' + logoImg() + '<div class="nm">f i t Jr.<small>' + E(STAFF.name || '') + '</small></div></div></div><div class="wrap">' + html + '</div>';
+  window.scrollTo(0, 0);
+}
+/* 一覧 */
+async function mtView() {
+  MTS.ed = null; showLoading();
+  try { await mtLoad(); } catch (e) {
+    console.warn(e); hideLoading();
+    const no = /PGRST205|42P01|does not exist|schema cache/.test(e.message);
+    mtPage('<h1>中学部 MT の議事録</h1><div class="card">' + (no ? '<b>準備中です。</b><p class="mut">データを入れる場所（SQL）がまだありません。</p>' : '<b>読み込めませんでした。</b><button class="btn" onclick="mtView()">もう一度開く</button>') + '</div><button class="btn sub" onclick="staffPick()">もどる</button>');
+    return;
+  }
+  hideLoading(); mtHome();
+}
+function mtHome() {
+  MTS.ed = null;
+  mtPage('<h1>中学部 MT の議事録</h1><button class="btn" style="margin-top:0" onclick="mtEdit()">' + (mtDraft() ? '書きかけのつづきを書く' : '新しく書く') + '</button>'
+    + '<input class="in" style="margin-top:12px" placeholder="言葉でさがす" aria-label="議事録を言葉でさがす" value="' + E(MTS.q) + '" oninput="MTS.q=this.value;mtList()"><div id="mt-l"></div><button class="btn sub" onclick="staffPick()">もどる</button>');
+  mtList();
+}
+function mtList() {
+  const w = mtTxt(MTS.q).split(/\s+/).filter(Boolean), names = a => a.map(mtName).join(' ');
+  const all = n => [n.mt_date, md(n.mt_date), n.body, n.decided, names(n.attendees), n.todos.map(t => t.what + ' ' + (t.who ? mtName(t.who) : '')).join('\n')].join('\n');
+  const l = MTS.notes.filter(n => { const t = mtTxt(all(n)); return w.every(x => t.indexOf(x) !== -1); });
+  $('mt-l').innerHTML = l.map(n => {
+    const lines = (n.decided + '\n' + n.body + '\n' + n.todos.map(t => t.what).join('\n')).split('\n').filter(s => s.trim()), hit = w.length && lines.find(s => w.some(x => mtTxt(s).indexOf(x) !== -1)), wait = mtWait(n);
+    return '<button class="row" data-id="' + E(n.id) + '" onclick="mtOpen(this.dataset.id)"><span class="t"><b>' + E(n.mt_date.slice(0, 4) + '年 ' + mdw(n.mt_date)) + (wait.indexOf(mtMe()) !== -1 ? ' <span class="tag ng">まだ読んでいません</span>' : '') + (mtDraft(n.id) ? ' <span class="tag now">書きかけ</span>' : '') + '</b><span style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-size:14px">' + E(hit || lines[0] || '') + '</span><span class="mut">読んだ ' + mtReadsOf(n).length + '人・まだ ' + wait.length + '人</span></span>›</button>';
+  }).join('') || '<p class="mut">' + (MTS.notes.length ? '当てはまる記録がありません。' : 'まだ記録がありません。') + '</p>';
+}
+/* 1回ぶん */
+function mtTodoHtml(l) { return l.map(t => '<div class="ls"><div class="b"><b>' + E(t.what) + '</b><p class="mut">' + E([t.who ? mtName(t.who) : '', t.due ? mdw(t.due) + ' まで' : ''].filter(Boolean).join('・') || 'だれが・いつまでは決まっていません') + '</p></div></div>').join(''); }
+function mtOpen(id) {
+  const n = mtBy(id); if (!n) return mtView();
+  MTS.ed = null;
+  const T = 'white-space:pre-wrap;overflow-wrap:anywhere', sec = (h, b) => '<h2>' + h + '</h2><div class="card" style="' + T + '">' + b + '</div>';
+  const rd = mtReadsOf(n), my = rd.find(r => r.staff_id === mtMe()), wait = mtWait(n), up = n.updated_at ? new Date(Date.parse(n.updated_at) + 9 * 3600e3).toISOString() : '';
+  mtPage('<h1>' + E(n.mt_date.slice(0, 4) + '年 ' + mdw(n.mt_date)) + ' の MT</h1>'
+    + (n.decided.trim() ? sec('決めたこと', E(n.decided)) : '') + (n.body.trim() ? sec('話したこと', E(n.body)) : '')
+    + (n.todos.length ? '<h2>次にやること</h2><div class="card">' + mtTodoHtml(n.todos) + '</div>' : '')
+    + (n.next_date ? sec('次回', E(mdw(n.next_date))) : '') + (n.attendees.length ? sec('出た人', E(n.attendees.map(mtName).join('、'))) : '')
+    + '<h2>読んだ印</h2><div class="card" id="mt-rd"><b>読んだ ' + rd.length + '人</b><div style="' + T + '">' + (rd.map(r => E(mtName(r.staff_id)) + (r.rev < n.rev ? '<span class="mut">（直す前）</span>' : '')).join('、') || '—') + '</div>'
+    + '<b style="display:block;margin-top:8px">まだ ' + wait.length + '人</b><div style="' + T + '">' + (E(wait.map(mtName).join('、')) || '全員読みました') + '</div>' + (n.targets.length ? '' : '<p class="mut" style="margin:6px 0 0">読んでほしい人を決めていないので、スタッフ全員で数えています（「直す」→「くわしく」で決められます）。</p>')
+    + (!my || my.rev < n.rev ? '<button class="btn" id="mt-r" data-id="' + E(id) + '" onclick="mtRead(this.dataset.id)">' + (my ? '直したあとも読んだ' : '読んだ') + '</button>' : '') + '</div>'
+    + '<p class="mut">書いた人：' + E(mtName(n.created_by)) + (n.rev > 1 && up ? '　最後に直した人：' + E(mtName(n.updated_by)) + '（' + md(up) + ' ' + up.slice(11, 16) + '）' : '') + '</p>'
+    + '<button class="btn sub" data-id="' + E(id) + '" onclick="mtEdit(this.dataset.id)">' + (mtDraft(id) ? '書きかけのつづきを直す' : '直す') + '</button><button class="btn sub" onclick="mtHome()">一覧へもどる</button>'
+    + '<button class="btn sub" style="color:#A32A22;margin-top:28px" id="mt-d" data-id="' + E(id) + '" onclick="mtDel(this.dataset.id)">この記録を消す</button>');
+}
+async function mtMark(id, rev) {
+  await mtReq('POST', 'chu_mt_reads?on_conflict=note_id,staff_id', { note_id: id, staff_id: mtMe(), rev, read_at: new Date().toISOString() }, 'resolution=merge-duplicates,return=minimal');
+  MTS.reads = MTS.reads.filter(r => r.note_id !== id || r.staff_id !== mtMe()).concat({ note_id: id, staff_id: mtMe(), rev });
+}
+async function mtRead(id) {
+  $('mt-r').disabled = true;
+  try { await mtMark(id, mtBy(id).rev); const y = window.scrollY; mtOpen(id); window.scrollTo(0, y); showToast('読んだ印をつけました', 'success'); }
+  catch (e) { console.warn(e); showToast('印をつけられませんでした。もう一度押してください', 'error'); if ($('mt-r')) $('mt-r').disabled = false; }
+}
+async function mtDel(id) {
+  const n = mtBy(id);
+  if (!confirm(mdw(n.mt_date) + ' の記録を消しますか？\nほかの人の画面からも見えなくなります。')) return;
+  $('mt-d').disabled = true;
+  try {
+    const r = await mtReq('PATCH', 'chu_mt_notes?id=eq.' + id + '&rev=eq.' + n.rev + '&deleted_at=is.null', { deleted_at: new Date().toISOString() });
+    if (!r.length) { await mtLoad(); if (mtBy(id)) mtOpen(id); else mtHome(); showToast(mtBy(id) ? 'ほかの人が直していたので、消していません。中を確かめてください' : 'もう消えていました', 'info'); return; }
+    mtDraftDel(id); MTS.notes = MTS.notes.filter(x => x.id !== id); mtHome(); showToast('消しました', 'success');
+  } catch (e) { console.warn(e); showToast('消せませんでした。もう一度押してください', 'error'); if ($('mt-d')) $('mt-d').disabled = false; }
+}
+/* 書く・直す */
+function mtUuid() { const a = crypto.getRandomValues(new Uint8Array(16)); a[6] = a[6] & 15 | 64; a[8] = a[8] & 63 | 128; const h = [...a].map(x => x.toString(16).padStart(2, '0')).join(''); return h.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-'); }
+function mtEdit(id) {
+  const n = id ? mtBy(id) : null, d = mtDraft(id);
+  if (d && d.v && d.base) {
+    MTS.ed = { key: id || '', id: d.id, rev: d.rev, base: d.base, v: d.v, conf: d.conf || {}, msg: '', back: true };
+    if (n && n.rev !== d.rev) mtRebase(n);   // 書きかけのあいだに、ほかの人が直していた
+  } else {
+    const v = n ? mtNorm(n) : mtNorm({ mt_date: getTodayJST(), targets: (MTS.notes[0] || {}).targets });   // 読んでほしい人は、前の回と同じにしておく
+    MTS.ed = { key: id || '', id: n ? n.id : mtUuid(), rev: n ? n.rev : 0, base: v, v: mtCopy(v), conf: {}, msg: '' };
+  }
+  mtForm();
+}
+// 相手が直した版の上に、自分の直しをのせ直す。2人とも直した欄だけ conf に入れて見せる。戻り値：自分の直しが残っているか
+function mtRebase(n) {
+  const e = MTS.ed, th = mtNorm(n), was = e.conf; e.conf = {};
+  MT_F.forEach(f => {
+    if (mtSame(e.v[f], th[f]) || mtSame(th[f], e.base[f]) && !(f in was)) return;
+    if (mtSame(e.v[f], e.base[f])) e.v[f] = mtCopy(th[f]); else e.conf[f] = mtCopy(th[f]);
+  });
+  e.base = th; e.rev = n.rev;
+  const who = n.updated_by === mtMe() ? 'あなた（ほかの画面）' : mtName(n.updated_by) + 'さん';
+  e.msg = '書いているあいだに、' + who + 'がこの記録を直しました。まだ保存していません。' + (Object.keys(e.conf).length ? '「' + Object.keys(e.conf).map(f => MT_L[f]).join('」「') + '」は2人とも直しています。下で相手の文を見てから、もう一度保存してください。' : '相手の直しは下に入れてあります。確かめてから、もう一度保存してください。');
+  mtKeep();
+  return !mtSame(e.v, e.base);
+}
+function mtShow(f, v) {
+  return f === 'todos' ? v.map(t => '・' + t.what + (t.who ? '（' + mtName(t.who) + '）' : '') + (t.due ? ' ' + md(t.due) + ' まで' : '')).join('\n') || '（なし）'
+    : f === 'attendees' || f === 'targets' ? v.map(mtName).join('、') || '（なし）' : /date/.test(f) ? (v ? mdw(v) : '（なし）') : v || '（空）';
+}
+function mtConf(f) {
+  const e = MTS.ed; if (!(f in e.conf)) return '';
+  return '<div class="card" style="background:#FFF1D6;border-color:#C98A1B;margin:6px 0"><b>相手が直した「' + MT_L[f] + '」</b><div style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow:auto">' + E(mtShow(f, e.conf[f])) + '</div><div class="chips"><button type="button" onclick="mtTake(\'' + f + '\',0)">相手のほうにする</button>' + (f === 'body' || f === 'decided' ? '<button type="button" onclick="mtTake(\'' + f + '\',1)">自分の文の下に足す</button>' : '') + '<button type="button" onclick="mtTake(\'' + f + '\',2)">自分のままにする</button></div></div>';
+}
+function mtTake(f, how) {
+  const e = MTS.ed, t = e.conf[f];
+  if (how === 0) e.v[f] = t; else if (how === 1) e.v[f] = e.v[f].replace(/\s+$/, '') + '\n' + t;
+  delete e.conf[f]; mtKeep(); mtForm(true);
+}
+function mtPeople(f) {   // 名前のボタン。前の回に出てきた人を先に、ほかはたたむ
+  const v = MTS.ed.v[f], near = new Set(v); MTS.notes.slice(0, 5).forEach(n => n.attendees.concat(n.targets).forEach(x => near.add(x)));
+  const l = MTS.staff.filter(s => s.is_active !== false && s.role !== 'pe' || v.indexOf(s.id) !== -1);
+  const B = a => '<div class="chips">' + a.map(s => '<button type="button" style="min-height:42px" data-f="' + f + '" data-id="' + E(s.id) + '" aria-pressed="' + (v.indexOf(s.id) !== -1) + '" class="' + (v.indexOf(s.id) !== -1 ? 'on' : '') + '" onclick="mtTog(this)">' + E(s.name) + '</button>').join('') + '</div>';
+  const a = l.filter(s => near.has(s.id)), b = l.filter(s => !near.has(s.id));
+  return !a.length ? B(b) : B(a) + (b.length ? '<details><summary class="mut" style="padding:11px 0;cursor:pointer">ほかのスタッフ</summary>' + B(b) + '</details>' : '');
+}
+function mtTog(b) {
+  const a = MTS.ed.v[b.dataset.f], i = a.indexOf(b.dataset.id);
+  if (i === -1) a.push(b.dataset.id); else a.splice(i, 1);
+  b.classList.toggle('on', i === -1); b.setAttribute('aria-pressed', i === -1); mtKeep();
+}
+function mtTodos() {
+  const o = t => '<option value="">だれが</option>' + MTS.staff.filter(s => s.is_active !== false && s.role !== 'pe' || s.id === t.who).map(s => '<option value="' + E(s.id) + '"' + (s.id === t.who ? ' selected' : '') + '>' + E(s.name) + '</option>').join('');
+  $('mt-t').innerHTML = MTS.ed.v.todos.map((t, i) => '<div class="card" style="padding:10px;margin-top:8px"><input class="in" style="margin-top:0" maxlength="300" placeholder="やること" aria-label="やること" value="' + E(t.what) + '" oninput="mtTodo(' + i + ',\'what\',this.value)">'
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:6px"><select class="in" aria-label="だれが" onchange="mtTodo(' + i + ',\'who\',this.value)">' + o(t) + '</select><input class="in" type="date" aria-label="いつまで" style="padding:10px 6px" value="' + E(t.due) + '" onchange="mtTodo(' + i + ',\'due\',this.value)"></div>'
+    + '<button type="button" class="mini" style="margin-top:8px;min-height:44px" onclick="MTS.ed.v.todos.splice(' + i + ',1);mtKeep();mtTodos()">この行をなくす</button></div>').join('')
+    + '<button type="button" class="mini" style="margin-top:8px;min-height:44px" onclick="MTS.ed.v.todos.push({what:\'\',who:\'\',due:\'\'});mtTodos()">＋ やることを足す</button>';
+}
+function mtTodo(i, k, v) { MTS.ed.v.todos[i][k] = v; mtKeep(); }
+function mtForm(stay) {
+  const e = MTS.ed, v = e.v, y = window.scrollY, isNew = !e.rev, D = ['attendees', 'todos', 'next_date', 'targets'];
+  const open = stay && $('mt-x') ? $('mt-x').open : v.attendees.length || v.todos.length || v.next_date || D.some(f => f in e.conf) || !isNew && v.targets.length;
+  const inp = f => ' id="mt-' + f + '" oninput="MTS.ed.v.' + f + '=this.value;mtKeep()' + (f === 'mt_date' ? ';mtDup()' : '') + '"';
+  mtPage('<h1>' + (isNew ? '議事録を書く' : '議事録を直す') + '</h1>'
+    + (e.msg ? '<div class="card" role="alert" style="background:#FFF1D6;border-color:#C98A1B;font-weight:700">' + E(e.msg) + '</div>' : '')
+    + (e.back ? '<div class="card"><b>前の書きかけを出しています。</b><button class="btn sub" style="margin-top:8px" onclick="mtReset()">書きかけをやめて、はじめから</button></div>' : '')
+    + mtConf('mt_date') + '<label class="f">日付<input type="date"' + inp('mt_date') + ' value="' + E(v.mt_date) + '"></label><div id="mt-dup"></div>'
+    + mtConf('body') + '<label class="f">話したこと<textarea rows="8" maxlength="20000"' + inp('body') + '>\n' + E(v.body) + '</textarea></label>'
+    + mtConf('decided') + '<label class="f">決めたこと<textarea rows="4" maxlength="10000"' + inp('decided') + '>\n' + E(v.decided) + '</textarea></label>'
+    + '<details class="card" style="margin-top:14px" id="mt-x"' + (open ? ' open' : '') + '><summary style="font-weight:700;cursor:pointer;padding:8px 0">くわしく<span class="mut">　出た人・次にやること・次回・読んでほしい人</span></summary>'
+    + '<h2 style="margin-top:10px">出た人</h2>' + mtConf('attendees') + mtPeople('attendees')
+    + '<h2>次にやること</h2>' + mtConf('todos') + '<div id="mt-t"></div>'
+    + mtConf('next_date') + '<label class="f" style="margin-top:20px">次回の日付<input type="date"' + inp('next_date') + ' value="' + E(v.next_date) + '"></label>'
+    + '<h2>読んでほしい人</h2><p class="mut" style="margin:0">選ばないと、スタッフ全員になります。次の回からは、同じ人が先に選ばれます。</p>' + mtConf('targets') + mtPeople('targets') + '</details>'
+    + '<div class="err" id="mt-e" role="alert"></div><button class="btn" id="mt-s" onclick="mtSave()">保存する</button><p class="mut" id="mt-k" role="status" style="text-align:center;margin:6px 0 0"></p><button class="btn sub" onclick="mtBack()">もどる</button>');
+  mtTodos(); mtDup(); mtKeep();
+  if (stay) window.scrollTo(0, y);
+}
+function mtDup() {   // 同じ日の記録がもうあるとき、知らせる（止めはしない）
+  const e = MTS.ed, o = MTS.notes.find(n => n.mt_date === e.v.mt_date && n.id !== e.id);
+  $('mt-dup').innerHTML = o ? '<p class="mut" style="margin:6px 0 0;color:#7A4A06">この日の記録がもうあります（書いた人：' + E(mtName(o.created_by)) + '）。<button type="button" class="mini" style="min-height:44px" data-id="' + E(o.id) + '" onclick="mtOpen(this.dataset.id)">それを開く</button></p>' : '';
+}
+function mtBack() { const e = MTS.ed; if (e.rev && mtBy(e.id)) mtOpen(e.id); else mtHome(); }
+function mtReset() {
+  if (!confirm('書きかけを消して、はじめからにしますか？')) return;
+  const k = MTS.ed.key; mtDraftDel(k); mtEdit(k || undefined);
+}
+async function mtSave() {
+  const e = MTS.ed, er = t => { hideLoading(); if ($('mt-e')) $('mt-e').textContent = t; if ($('mt-s')) $('mt-s').disabled = false; };
+  e.v.todos = e.v.todos.filter(t => t.what.trim() || t.who || t.due);
+  if (!e.v.mt_date) return er('日付を入れてください');
+  if (!e.v.body.trim() && !e.v.decided.trim()) return er('話したことか、決めたことを書いてください');
+  if (e.v.todos.some(t => !t.what.trim())) { $('mt-x').open = true; mtTodos(); return er('「次にやること」の中身を書いてください'); }
+  if (Object.keys(e.conf).length) return er('2人とも直したところ（黄色）が残っています。どちらにするか選んでください');
+  $('mt-s').disabled = true; $('mt-e').textContent = ''; showLoading('保存しています...');
+  const row = Object.assign({}, e.v, { next_date: e.v.next_date || null }), same = e.id;
+  try {
+    let r = null;
+    if (!e.rev) {
+      const o = await sbGet('chu_mt_notes', 'mt_date=eq.' + e.v.mt_date + '&deleted_at=is.null&id=neq.' + e.id + '&select=*') || [];
+      const fresh = o.filter(n => !mtBy(n.id));
+      if (fresh.length) {   // 書いているあいだに、ほかの人が同じ日の記録を作っていた
+        fresh.forEach(n => MTS.notes.unshift(Object.assign({}, n, mtNorm(n)))); mtDup();
+        return er('書いているあいだに、' + mtName(fresh[0].created_by) + 'さんが同じ日の記録を作りました。上の「それを開く」で見られます。別の記録として残すときは、もう一度保存してください');
+      }
+      try { r = await mtReq('POST', 'chu_mt_notes', Object.assign({ id: e.id }, row)); }
+      catch (x) { if (!/^409|23505/.test(x.message)) throw x; }   // 前の保存が、じつは届いていた → 下で取り直す
+    } else r = await mtReq('PATCH', 'chu_mt_notes?id=eq.' + e.id + '&rev=eq.' + e.rev + '&deleted_at=is.null', row);
+    if (!r || !r.length) {
+      const now = (await sbGet('chu_mt_notes', 'id=eq.' + e.id + '&select=*') || [])[0];
+      if (!now || now.deleted_at) {
+        e.id = mtUuid(); e.rev = 0; e.back = false; e.msg = 'この記録は、ほかの人が消しました。書いた文は残っています。もう一度保存すると、新しい記録として入ります。';
+        if (!mtDraft()) { mtDraftDel(e.key); e.key = ''; }   // 新しい記録の書きかけが別にあれば、それは消さない
+        e.base = mtNorm({}); e.conf = {}; MTS.notes = MTS.notes.filter(n => n.id !== same); hideLoading(); mtForm(); return;
+      }
+      const n = Object.assign({}, now, mtNorm(now)); MTS.notes = MTS.notes.filter(x => x.id !== n.id).concat(n);
+      if (mtRebase(n)) { e.back = false; hideLoading(); mtForm(); return; }
+      r = [now];   // 中身が同じ＝もう保存できている
+    }
+    const n = Object.assign({}, r[0], mtNorm(r[0]));
+    mtDraftDel(e.key); MTS.ed = null;
+    try { await mtMark(n.id, n.rev); } catch (x) { console.warn(x); }   // 書いた人・直した人は、読んだことにする
+    MTS.notes = MTS.notes.filter(x => x.id !== n.id).concat(n).sort((a, b) => b.mt_date.localeCompare(a.mt_date) || String(b.created_at).localeCompare(String(a.created_at)));
+    hideLoading(); mtOpen(n.id); showToast('保存しました', 'success');
+  } catch (x) { console.warn(x); er('保存できませんでした。書いた文はこの端末に残っています。もう一度押してください'); }
 }
 
 /* ==== 読み込み ==== */
