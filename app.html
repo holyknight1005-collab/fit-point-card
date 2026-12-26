@@ -73839,6 +73839,12 @@ function isEnrolledNow(s) {
   return true;
 }
 
+// ks287: 「今いる在籍」の人数に数えるか。入塾日がまだ来ていない子（来月入塾の登録など）は数えない（人数推移と同じ）。
+// 生徒一覧・売上・講習は isEnrolledNow のまま（入塾前の子も名簿や申し込みには出す）
+function isEnrolledToday(s) {
+  return isEnrolledNow(s) && !(s.enroll_date && String(s.enroll_date).slice(0, 10) > getTodayJST());
+}
+
 // ===== 📊 増減レポート（代表向け）=====
 // 直近7日/30日の 入塾(created_at) と 退塾(inactive_at, inactive_reason='退塾') を集計。
 // 卒業・除外はストップに含めない。除外生徒は全集計から弾く。admin限定（将来 enrollment_flow 権限に差し替え可）。
@@ -73883,13 +73889,13 @@ async function renderEnrollmentFlow() {
     const pend = await sbGet('students', 'select=id,name,school,grade,withdraw_status,withdraw_requested_at,withdraw_effective_date,inactive_reason,inactive_at,division&division=eq.'+encodeURIComponent(currentDivision)+'&withdraw_status=eq.申し出&order=withdraw_requested_at.desc') || [];
     pendRows = pend.filter(s => s.inactive_reason !== '除外');
     // 在籍総数（集計用の在籍判定で数える）
-    allActive = await sbGet('students', 'select=id,is_active,inactive_reason,inactive_at,withdraw_status,withdraw_effective_date,division&is_active=eq.true&division=eq.'+encodeURIComponent(currentDivision)+'') || [];
+    allActive = await sbGetAll('students', 'select=id,enroll_date,is_active,inactive_reason,inactive_at,withdraw_status,withdraw_effective_date,division&division=eq.'+encodeURIComponent(currentDivision)+'') || [];   // ks287: 停止ずみでも在籍最終日までは在籍（経営サマリーと同じ）
   } catch (e) {
     wrap.innerHTML = '<div style="border:1px solid #E8B4B4;border-radius:10px;padding:14px;margin-bottom:14px;background:#FDF2F2;color:#A04040;font-size:12px">増減レポートの取得に失敗しました（' + escapeHtml(e.message || '') + '）</div>';
     return;
   }
 
-  const activeCount = allActive.filter(s => isEnrolledNow(s)).length;
+  const activeCount = allActive.filter(s => isEnrolledToday(s)).length;
 
   // roster（名簿台帳）からアプリ未登録分を合算。students に氏名＋学校で一致する子は除外（students優先）。
   let rosterIn = [], rosterOut = [], rosterNoDate = [];
@@ -79578,12 +79584,12 @@ async function loadExecDashboard() {
 // 在籍判定は在籍カードと同じ isEnrolledNow（退塾確定は発効日ベースで除外）に統一。
 async function computeHsCampusMatrix() {
   let stu = await sbGetAll('students',
-    'division=eq.' + encodeURIComponent('高校部') + '&or=(is_active.eq.true,withdraw_status.eq.' + encodeURIComponent('確定') + ',withdraw_status.eq.' + encodeURIComponent('退塾') + ')&select=id,grade,school,is_active,inactive_reason,withdraw_status,withdraw_effective_date,membership_status') || [];   // ks189: school も
+    'division=eq.' + encodeURIComponent('高校部') + '&or=(is_active.eq.true,withdraw_status.eq.' + encodeURIComponent('確定') + ',withdraw_status.eq.' + encodeURIComponent('退塾') + ')&select=id,grade,school,enroll_date,is_active,inactive_reason,withdraw_status,withdraw_effective_date,membership_status') || [];   // ks189: school も
   let ids = stu.map(s => s.id);
   ids = await excludeDemoIds(ids);
   const keep = new Set(ids);
   // 通常のみ（時期別のみは除外）。未設定は通常扱い。dlm36
-  stu = stu.filter(s => keep.has(s.id) && s.inactive_reason !== '除外' && isEnrolledNow(s) && (s.membership_status || '通常') !== '時期別のみ');
+  stu = stu.filter(s => keep.has(s.id) && s.inactive_reason !== '除外' && isEnrolledToday(s) && (s.membership_status || '通常') !== '時期別のみ');
 
   const byGrade = { '1年': 0, '2年': 0, '3年': 0 };
   const bySchool = {};   // ks189: 学校×学年
@@ -79606,12 +79612,12 @@ async function computeHsCampusMatrix() {
 // それぞれ学年内訳(中1/中2/中3)付きで数える。在籍判定は在籍カードと同じ isEnrolledNow に統一。
 async function computeJhsCampusMatrix() {
   let stu = await sbGetAll('students',
-    'division=eq.' + encodeURIComponent('中学部') + '&or=(is_active.eq.true,withdraw_status.eq.' + encodeURIComponent('確定') + ',withdraw_status.eq.' + encodeURIComponent('退塾') + ')&select=id,campus,grade,school,is_active,inactive_reason,withdraw_status,withdraw_effective_date,membership_status') || [];
+    'division=eq.' + encodeURIComponent('中学部') + '&or=(is_active.eq.true,withdraw_status.eq.' + encodeURIComponent('確定') + ',withdraw_status.eq.' + encodeURIComponent('退塾') + ')&select=id,campus,grade,school,enroll_date,is_active,inactive_reason,withdraw_status,withdraw_effective_date,membership_status') || [];
   let ids = stu.map(s => s.id);
   ids = await excludeDemoIds(ids);
   const keep = new Set(ids);
   // 通常のみ（時期別のみは除外）。未設定は通常扱い。dlm36
-  stu = stu.filter(s => keep.has(s.id) && s.inactive_reason !== '除外' && isEnrolledNow(s) && (s.membership_status || '通常') !== '時期別のみ');
+  stu = stu.filter(s => keep.has(s.id) && s.inactive_reason !== '除外' && isEnrolledToday(s) && (s.membership_status || '通常') !== '時期別のみ');
 
   // 学校名→種別 のマップ
   await loadSchools(true);
@@ -79666,7 +79672,7 @@ function computeExecStats(stuAll, regularSet, division) {
       // 在籍（enrolledAt）は発効日超過で外れるため、月末までは在籍に残る＝「退塾は即・在籍は月末で減らす」。
       const withdraw = ((s.withdraw_status === '確定' || s.withdraw_status === '退塾') && s.withdraw_effective_date) ? s.withdraw_effective_date : null;
       // 現在在籍判定は isEnrolledNow に統一（退塾確定は発効日ベース。人数表・月別表と同基準）
-      const enrolledNowFlag = isEnrolledNow(s);
+      const enrolledNowFlag = isEnrolledToday(s);   // ks287: 入塾日が先の子は「今いる在籍」に入れない
       if (enrolledNowFlag) {
         currentEnrolled++;
         if (!enroll) { missingEnrollDate++; missingList.push({ id: s.id, name: s.name || '', school: s.school || '', detail: s.school_detail || '', grade: s.grade || '' }); }
@@ -79986,7 +79992,7 @@ async function loadStudentAnalysis() {
   renderEnrollmentFlow();
   renderEnrollmentTrend();
   const includeInactive = document.getElementById('sa-include-inactive') && document.getElementById('sa-include-inactive').checked;
-  let q = 'select=id,name,gender,school,grade,course_track,univ1,univ2,univ3,desired_subjects,is_active,inactive_reason,withdraw_status,withdraw_effective_date,membership_status,division';
+  let q = 'select=id,name,gender,school,grade,course_track,univ1,univ2,univ3,desired_subjects,enroll_date,is_active,inactive_reason,withdraw_status,withdraw_effective_date,membership_status,division';
   // is_active=eq.true だけだと、退塾処理で is_active=false にした「発効日前の退塾確定生」を取りこぼす。
   // 退塾確定生も取得し、後段の isEnrolledNow（発効日ベース）で正しく在籍判定させる。
   if (!includeInactive) q += '&or=(is_active.eq.true,withdraw_status.eq.' + encodeURIComponent('確定') + ',withdraw_status.eq.' + encodeURIComponent('退塾') + ')';
@@ -80004,7 +80010,7 @@ async function loadStudentAnalysis() {
   // 除外生徒（デモ等）は卒業含む表示でも常に弾く
   studentsRaw = studentsRaw.filter(s => s.inactive_reason !== '除外');
   // 通常表示（卒業含むOFF）では、退塾確定で在籍最終日を過ぎた生徒も母数から外す
-  if (!includeInactive) studentsRaw = studentsRaw.filter(s => isEnrolledNow(s));
+  if (!includeInactive) studentsRaw = studentsRaw.filter(s => isEnrolledToday(s));   // ks287
   // 在籍区分モード（通常のみ／時期別含む）。「通常のみ」は時期別のみを母数から除外。
   const saMemRegularOnly = document.getElementById('sa-regular-only') && document.getElementById('sa-regular-only').checked;
   if (saMemRegularOnly) studentsRaw = studentsRaw.filter(s => (s.membership_status || '通常') !== '時期別のみ');
