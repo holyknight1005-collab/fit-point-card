@@ -30,7 +30,8 @@ body{margin:0;font-family:"Noto Sans JP",-apple-system,"Hiragino Kaku Gothic Pro
 <div id="gate" class="gate" style="display:none"></div>
 
 <script>
-const KOSOTSU_VERSION = '20261226ko35';   // ko35: 🏠 寮生の帰宅報告（寮に着いたら押す・帰らない届け・スタッフの一覧・報告がない人を高卒担当と担任にメール）（SQL ry1・関数 kosotsu-dorm-mail）
+const KOSOTSU_VERSION = '20261226ko37';   // ko37: 📺 ビデオ補習（休んだ授業を動画で見る・なければ予約フォーム・完了報告→スタッフが確認で +2pt と出欠を補習に・動画の登録。動画は入室中だけ見られる）（SQL なし。ko36 は LINE の PR #148）
+// (ko35) KOSOTSU_VERSION = '20261226ko35';   // ko35: 🏠 寮生の帰宅報告（寮に着いたら押す・帰らない届け・スタッフの一覧・報告がない人を高卒担当と担任にメール）（SQL ry1・関数 kosotsu-dorm-mail）
 // (ko34) KOSOTSU_VERSION = '20261226ko34';   // ko34: スマホで成績の画面が横にはみ出すのを直した（SQL なし）
 // (ko33) KOSOTSU_VERSION = '20261226ko33';   // ko33: 進研の A3 スキャンを左右に分けた大きい画像で AI に渡す（小さい字の読み間違い）・読んだ点の合計が合うかを自動で確かめる・科目名の書き方（SQL なし）
 // (ko32) KOSOTSU_VERSION = '20261225ko32';   // ko32: 📂 成績表を読み込むとき、模試の名前・会社・型・実施日も成績表から自動で（先に模試を作らなくてよい）・模試を直す/消す（SQL なし）
@@ -4475,6 +4476,7 @@ function koHome(noHash) {
       koTile('🧑‍🏫', '担任のページ', '受け持ちの生徒の今日・出欠・朝テスト・模試・面談で話したこと・保護者へのコメント', 'openKeTannin()', { main: true }) +
       koTile('🔔', '入退室・欠席連絡', '入室と退室・欠席・遅刻・早退の連絡と、9:00 未入室のお知らせ', 'openKnManage()', { main: true, n: koS.kn }) +
       koTile('🏠', '寮生の帰宅', '寮に着いた報告の一覧・まだの人の確認・寮生を選ぶ・知らせ方', 'openRyTonight()', { n: koS.ry }) +   // ko35
+      koTile('📺', 'ビデオ補習', '休んだ授業の補習の確認・まだの人・動画の登録', 'openKvStaff()', { n: koS.kv }) +   // ko37
       koTile('📋', '学習計画のチェック', '生徒の進み具合の報告をチェック・担任の割り当て・見せる範囲', 'openKplanManage()', { n: koS.kp }) +
       koTile('📣', 'お知らせ', '高卒生だけのお知らせを出す・確認した人とまだの人', 'openKwNews()') +
       koTile('🗓', '時間割', '高卒の授業の今日の流れ・2週間・月', 'openKtTimetable()') +
@@ -4498,6 +4500,7 @@ function koHome(noHash) {
       koTile('📣', 'お知らせ', '高卒部からのお知らせ。読んだら「確認しました」', 'openKwNews()', { n: koS.kw ? '未読 ' + koS.kw : 0, main: !!koS.kw }) +
       (khReady() ? '' : koTile('🗓', '時間割', koS.tt || '今日の流れ・週・月', 'openKtTimetable()')) +
       koTile('📮', '欠席・遅刻・早退の連絡', '休むとき・遅れるとき・早く帰るときはここから', "knOpenForm('" + currentStudent.id + "','student')") +
+      koTile('📺', 'ビデオ補習', '休んだ授業を動画で見る・予約する・完了報告', 'openKvMine()', { n: koS.kv ? 'まだ ' + koS.kv + 'コマ' : 0 }) +   // ko37
       '</div><div class="sec">勉強のアプリ</div><div class="grid">' +   // ko28
       koTile('📐', '数学の基本動作', '公式を見ずに解けるかを確かめる。小テストもここから', '', { href: 'math.html' }) +
       koTile('🧪', '化学の小テスト', 'レベルアップ・まとめて覚える・テキストの範囲でテスト・電気分解の手順', '', { href: 'rika.html?s=chem' }) +
@@ -4514,6 +4517,252 @@ function koHome(noHash) {
   el.innerHTML = h;
   window.scrollTo(0, 0);
 }
+// ===== ko37: 📺 ビデオ補習（SQL なし）。接頭 kv =====
+// 表は fitアプリのビデオ補習と同じ：video_lessons（授業＋授業日ごとの YouTube）・video_makeups（reserved → reported → approved／rejected。生徒＋授業＋日で1行）・video_views。
+// 欠席は session_attendance の absent。動画があればここで見る、なければ今の LINE の予約フォーム（Junki 12/26）。保護者には出さない。
+// スタッフが確認すると +2pt（app.html の approveMakeup と同じ）に加えて、出欠も absent → makeup にする
+const KV_RESERVE_URL = 'https://liff.line.me/1654282071-GLZNj98x?liff_id=1654282071-GLZNj98x&is=H8U8GywQD5';   // app.html の VIDEO_RESERVE_URL と同じ
+const KV_DAYS = 30, KV_PTS = 2;
+let kvS = null;
+function kvKey(r) { return r.class_master_id + '|' + r.session_date; }
+function kvIn(ids) { return 'in.(' + ids.join(',') + ')'; }
+function kvErr(e) { return 'うまくいきませんでした。もう一度押してください（' + String(e && e.message || e).slice(0, 80) + '）'; }
+async function kvPatchRows(table, query, body) {   // 直せた行を返す（0行＝ほかの人が先に処理した）
+  const res = await fetch(SB_URL + '/rest/v1/' + table + '?' + query, { method: 'PATCH', headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY, 'Content-Type': 'application/json', Prefer: 'return=representation' }, body: JSON.stringify(body) });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+// 生徒（sids）の、この30日の欠席と補習。1つの授業日＝1件（同じ日に2コマあっても、動画も報告も1つ）
+async function kvLoad(sids) {
+  const today = getTodayJST(), from = ktAdd(today, -KV_DAYS), out = { items: [], cls: {}, vids: {} };
+  if (!sids.length) return out;
+  const who = 'student_id=' + kvIn(sids), rng = '&session_date=gte.' + from + '&session_date=lte.' + today;
+  const [att, mk, old, ap] = await Promise.all([
+    sbGetAll('session_attendance', who + rng + '&status=in.(absent,makeup)&select=id,student_id,class_master_id,session_date,period,status&order=session_date.desc,id.asc'),
+    sbGetAll('video_makeups', who + rng + '&select=id,student_id,class_master_id,session_date,status,reflection&order=id.asc'),
+    sbGet('video_makeups', who + '&session_date=lt.' + from + '&status=in.(reported,pending)&select=id,student_id,class_master_id,session_date,status,reflection&order=id.asc'),   // 30日より前でも、確認待ちは残す
+    sbGet('attendance_appeals', who + rng + '&status=eq.pending&select=student_id,class_master_id,session_date').catch(() => [])]);
+  const by = {}, get = r => { const k = r.student_id + '|' + kvKey(r); return by[k] || (by[k] = { sid: r.student_id, class_master_id: r.class_master_id, session_date: r.session_date, per: [], absent: false, att: false, mk: null, ap: false }); };
+  (att || []).forEach(r => { const x = get(r); x.att = true; if (r.status === 'absent') x.absent = true; if (r.period != null && !x.per.includes(r.period)) x.per.push(r.period); });
+  (mk || []).concat(old || []).forEach(r => { get(r).mk = r; });
+  (ap || []).forEach(r => { const k = r.student_id + '|' + kvKey(r); if (by[k]) by[k].ap = true; });
+  out.items = Object.values(by).filter(x => x.att || x.mk).sort((a, b) => b.session_date.localeCompare(a.session_date));
+  out.items.forEach(x => { x.st = kvState(x); x.per.sort(); });
+  const cids = [...new Set(out.items.map(x => x.class_master_id))];
+  if (cids.length) {
+    const [cm, vs] = await Promise.all([sbGet('class_master', 'id=' + kvIn(cids) + '&select=id,name'),
+      sbGet('video_lessons', 'class_master_id=' + kvIn(cids) + '&session_date=gte.' + out.items.reduce((m, x) => x.session_date < m ? x.session_date : m, from) + '&select=id,class_master_id,session_date,title,source_type,source_id,is_active,created_at&order=created_at.asc')]);
+    (cm || []).forEach(c => { out.cls[c.id] = c.name; });
+    (vs || []).forEach(v => { (out.vids[kvKey(v)] = out.vids[kvKey(v)] || []).push(v); });
+  }
+  return out;
+}
+function kvState(x) {
+  const m = x.mk && x.mk.status;
+  if (m === 'reported' || m === 'pending') return 'wait';
+  if (m === 'approved' || (x.att && !x.absent)) return 'done';
+  if (x.ap) return 'appeal';
+  return m === 'reserved' ? 'reserved' : m === 'rejected' ? 'back' : 'todo';
+}
+const KV_ST = { todo: ['まだ', '#FBEAEA', '#C0412E'], back: ['もう一度', '#FBEAEA', '#C0412E'], reserved: ['予約済み', '#FCE9CE', '#9A5B0C'], wait: ['確認待ち', '#FCE9CE', '#9A5B0C'], appeal: ['出席の申請中', '#EDF1F5', '#5A6B7B'], done: ['補習済み', '#E6F4EC', '#1A7340'] };
+function kvTag(st) { const t = KV_ST[st]; return '<span style="flex:none;font-size:12px;font-weight:800;border-radius:20px;padding:3px 10px;white-space:nowrap;background:' + t[1] + ';color:' + t[2] + '">' + t[0] + '</span>'; }
+function kvOpenN(items) { return items.filter(x => x.st === 'todo' || x.st === 'back' || x.st === 'reserved').length; }
+function kvVids(x) { return (kvS.vids[kvKey(x)] || []).filter(v => v.is_active); }
+function kvName(x) { return kvS.cls[x.class_master_id] || '（授業名なし）'; }
+function kvWhen(x) { return kpMD(x.session_date) + (x.per && x.per.length ? ' ' + x.per.join('・') + '限' : ''); }
+function kvShow(h) { if (location.hash !== '#video') history.replaceState(null, '', '#video'); moShow(h, true); }
+
+// ---------- 生徒 ----------
+async function openKvMine() {
+  if (!currentStudent) return;
+  showLoading('読み込み中...');
+  try { kvS = Object.assign({ mode: 'me', ask: -1 }, await kvLoad([currentStudent.id])); hideLoading(); }
+  catch (e) { hideLoading(); showToast('読み込めませんでした', 'error'); return; }
+  koS.kv = kvOpenN(kvS.items);
+  kvMineRender(); window.scrollTo(0, 0);
+}
+function kvMineRender() {
+  const n = kvOpenN(kvS.items);
+  let h = moHead('📺 ビデオ補習') + '<div class="mo-bd" style="max-width:720px;margin:0 auto"><div style="margin:2px 2px 10px">この' + KV_DAYS + '日に休んだ授業　' + (n ? '<b style="color:#C0412E">まだ ' + n + 'コマ</b>' : '<b style="color:#1A7340">まだの授業はありません</b>') + '</div>';
+  h += kvS.items.map((x, i) => {
+    const has = kvVids(x).length, open = x.st === 'todo' || x.st === 'back' || x.st === 'reserved';
+    let b = '';
+    if (open && has) b = '<button class="btn" style="width:100%;margin-top:10px" onclick="kvOpenPlayer(' + i + ')">▶ 動画を見る</button>';
+    else if (open && kvS.ask === i) b = '<div style="margin-top:10px;background:#FFF6E5;border-radius:10px;padding:10px"><b>予約できましたか？</b><div class="row0" style="margin:8px 0 0"><button class="btn s" onclick="kvReserved(' + i + ')">予約できた</button><button class="btn o s" onclick="kvS.ask=-1;kvMineRender()">まだ</button></div></div>';
+    else if (x.st === 'reserved') b = '<div class="row0" style="margin:10px 0 0"><button class="btn" style="flex:1" onclick="kvReport(' + i + ')">✅ 見終わったので完了報告</button><button class="btn o" onclick="kvReserve(' + i + ')">予約し直す</button></div>';
+    else if (open) b = '<button class="btn o" style="width:100%;margin-top:10px" onclick="kvReserve(' + i + ')">📹 ビデオ補習を予約する</button>';
+    const sub = x.st === 'back' ? 'スタッフから差し戻しがありました。もう一度見て報告してください' : x.st === 'wait' ? 'スタッフの確認を待っています' : open && !has ? 'アプリで見られる動画はまだありません' : open ? '塾で入室しているあいだだけ見られます' : '';
+    return '<div class="card"><div style="display:flex;gap:8px;align-items:center"><div style="flex:1;min-width:0"><b style="font-size:15px">' + kpEsc(kvName(x)) + '</b><div class="sm mut">' + kvWhen(x) + (sub ? '<br>' + sub : '') + '</div></div>' + kvTag(x.st) + '</div>' + b + '</div>';
+  }).join('');
+  if (!kvS.items.length) h += '<div class="card mut">この' + KV_DAYS + '日に休んだ授業はありません。</div>';
+  kvShow(h + '<div class="sm mut" style="margin:8px 2px 20px">見終わって報告すると、スタッフの確認のあと +' + KV_PTS + 'pt がつきます。休んでいないのに出ているときは、スタッフに伝えてください。</div></div>');
+}
+function kvReserve(i) { window.open(KV_RESERVE_URL, '_blank', 'noopener'); kvS.ask = i; kvMineRender(); }
+// 予約・報告の保存。前の行があれば直す（確認ずみの行にはさわらない）
+async function kvSaveMk(x, body) {
+  const q = 'student_id=eq.' + currentStudent.id + '&class_master_id=eq.' + x.class_master_id + '&session_date=eq.' + x.session_date;
+  const cur = await sbGet('video_makeups', q + '&select=id,status') || [];
+  if (!cur.length) { await sbPost('video_makeups', Object.assign({ student_id: currentStudent.id, class_master_id: x.class_master_id, session_date: x.session_date, points_awarded: 0 }, body)); return true; }
+  if (cur[0].status === 'approved') return false;
+  return (await kvPatchRows('video_makeups', 'id=eq.' + cur[0].id + '&status=neq.approved', body)).length > 0;
+}
+async function kvReserved(i) {
+  showLoading('記録しています…');
+  try { await kvSaveMk(kvS.items[i], { status: 'reserved' }); hideLoading(); showToast('予約済みにしました', 'success'); } catch (e) { hideLoading(); showToast(kvErr(e), 'error'); return; }
+  openKvMine();
+}
+async function kvReport(i, note) {
+  if (!confirm('このビデオ補習を見終わりましたか？\nスタッフの確認のあと +' + KV_PTS + 'pt がつきます。')) return;
+  const x = kvS.items[i], p = kvS.play; showLoading('報告しています…');
+  try {
+    const ok = await kvSaveMk(x, Object.assign({ status: 'reported' }, note ? { reflection: note } : {}));
+    if (p && p.i === i) { try { await sbPatch('video_views', 'student_id=eq.' + currentStudent.id + '&video_lesson_id=eq.' + p.vs[0].id, { completed: true, last_viewed_at: new Date().toISOString() }); } catch (e) {} }
+    hideLoading(); showToast(ok ? '完了報告しました。スタッフの確認を待ってください' : 'もう確認が済んでいます', 'success');
+  } catch (e) { hideLoading(); showToast(kvErr(e), 'error'); return; }
+  openKvMine();
+}
+// 見られるのは今 入室中のときだけ（Junki 12/26：チェックインしないと見られないように）。退室したら見られない。fitアプリの臨時パスワード（家で見る）はここでは使わない
+async function kvUnlock() {
+  const ci = await sbGet('checkins', 'student_id=eq.' + currentStudent.id + '&checkin_date=eq.' + getTodayJST() + '&checkout_time=is.null&select=id&limit=1');
+  return (ci || []).length ? 'checkin' : null;
+}
+async function kvOpenPlayer(i) {
+  const x = kvS.items[i], vs = kvVids(x); if (!vs.length) return;
+  showLoading('確認しています…');
+  let how = null, need = false;
+  try {
+    how = await kvUnlock();
+    if (how) need = !((await sbGet('checkins', 'student_id=eq.' + currentStudent.id + '&checkin_date=eq.' + x.session_date + '&select=id&limit=1')) || []).length;   // 授業の日に来ていない人は感想も書く（fitアプリと同じ）
+  } catch (e) { hideLoading(); showToast('読み込めませんでした', 'error'); return; }
+  hideLoading();
+  if (!how) {
+    kvShow(moHead('📺 ビデオ補習', 'openKvMine()') + '<div class="mo-bd" style="max-width:720px;margin:0 auto"><div class="card" style="line-height:1.8"><b>今はまだ見られません</b><br>ビデオ補習は、塾で入室しているあいだだけ見られます。fitアプリの QR で入室してから、もう一度開いてください。</div></div>');
+    return;
+  }
+  kvS.play = { i: i, vs: vs, n: 0, need: need };
+  kvShow(moHead('📺 ' + kpEsc(kvName(x)) + '　' + kvWhen(x), 'openKvMine()') + '<div class="mo-bd" style="max-width:900px;margin:0 auto">' + (vs.length > 1 ? '<div class="tabs s">' + vs.map((v, k) => '<button id="kv-p' + k + '" onclick="kvPart(' + k + ')">' + (k + 1) + '. ' + kpEsc(v.title || '動画') + '</button>').join('') + '</div>' : '') +
+    '<div id="kv-fr" style="position:relative;width:100%;padding-top:56.25%;background:#000;border-radius:12px;overflow:hidden"></div>' +
+    '<div class="sm mut" style="margin:8px 2px">' + (vs.length > 1 ? '動画は' + vs.length + '本あります。全部見たら報告してください。' : '最後まで見たら報告してください。') + '</div>' +
+    (need ? '<div class="card"><b>📝 授業の感想</b><div class="sm mut" style="margin:4px 0 6px">わかったこと・むずかしかったこと・質問など</div><textarea id="kv-note" rows="4" maxlength="1000" style="width:100%;box-sizing:border-box;font:inherit;font-size:16px;padding:10px;border:1.5px solid var(--border);border-radius:10px"></textarea></div>' : '') +
+    '<button class="btn" style="width:100%" onclick="kvPlayDone()">✅ 見終わったので完了報告</button></div>');
+  kvPart(0); window.scrollTo(0, 0);
+  try {
+    const now = new Date().toISOString(), q = 'student_id=eq.' + currentStudent.id + '&video_lesson_id=eq.' + vs[0].id, ex = await sbGet('video_views', q + '&select=id&limit=1') || [];
+    if (ex.length) await sbPatch('video_views', 'id=eq.' + ex[0].id, { last_viewed_at: now, access_method: how });
+    else await sbPost('video_views', { student_id: currentStudent.id, video_lesson_id: vs[0].id, access_method: how, first_viewed_at: now, last_viewed_at: now });
+  } catch (e) { /* 記録に失敗しても見られる */ }
+}
+function kvPart(k) {
+  const p = kvS.play, v = p.vs[k], el = document.getElementById('kv-fr'); if (!el) return;
+  el.innerHTML = window.FIT_DEMO_ROLE ? '<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#fff">▶ ここに授業の動画が出ます（デモ）</div>' : v.source_type === 'youtube' ? '<iframe src="https://www.youtube-nocookie.com/embed/' + encodeURIComponent(v.source_id) + '?rel=0&playsinline=1&hl=ja" title="ビデオ補習" style="position:absolute;inset:0;width:100%;height:100%;border:0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>' : '<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#fff">この動画はここでは見られません。スタッフに伝えてください</div>';
+  p.vs.forEach((_, j) => { const b = document.getElementById('kv-p' + j); if (b) b.className = j === k ? 'on' : ''; });
+}
+function kvPlayDone() {
+  const el = document.getElementById('kv-note'), t = el ? el.value.trim() : '';
+  if (kvS.play.need && !t) { showToast('授業の感想を書いてから報告してください', 'error'); if (el) el.focus(); return; }
+  kvReport(kvS.play.i, t);
+}
+
+// ---------- スタッフ ----------
+async function kvStudents() { return await sbGet('students', 'school=eq.高卒&is_active=not.is.false&roster_only=not.is.true&select=id,name&order=name_kana.asc.nullslast,name') || []; }
+async function kvStaffCount() {   // ホームの赤い数（確認待ち）
+  try {
+    const rows = await sbGet('video_makeups', 'status=in.(reported,pending)&select=student_id') || []; if (!rows.length) return 0;
+    const ids = new Set((await kvStudents()).map(s => s.id)), n = rows.filter(r => ids.has(r.student_id)).length;
+    return n ? '確認待ち ' + n : 0;
+  } catch (e) { return 0; }
+}
+async function openKvStaff(tab) {
+  if (!currentStaff) return;
+  const keep = tab || (kvS && kvS.mode === 'staff' && kvS.tab) || 'wait';
+  showLoading('読み込み中...');
+  try {
+    const st = await kvStudents(), d = await kvLoad(st.map(s => s.id));
+    kvS = Object.assign({ mode: 'staff', tab: keep, nm: {}, reg: null }, d);
+    st.forEach(s => { kvS.nm[s.id] = s.name; });
+    hideLoading();
+  } catch (e) { hideLoading(); showToast('読み込めませんでした', 'error'); return; }
+  const w = kvS.items.filter(x => x.st === 'wait').length; koS.kv = w ? '確認待ち ' + w : 0;
+  kvStaffRender();
+}
+function kvTab(t) { kvS.tab = t; kvS.reg = null; kvStaffRender(); }
+function kvOpenItems() { return kvS.items.filter(x => x.absent && (x.st === 'todo' || x.st === 'back' || x.st === 'reserved')); }
+function kvStaffRender() {
+  const wait = kvS.items.filter(x => x.st === 'wait'), op = kvOpenItems(), T = [['wait', '確認待ち', wait.length], ['todo', 'まだの人', new Set(op.map(x => x.sid)).size], ['vid', '動画の登録', 0]];
+  kvShow(moHead('📺 ビデオ補習') + '<div class="mo-bd" style="max-width:820px;margin:0 auto"><div class="tabs">' + T.map(t => '<button class="' + (kvS.tab === t[0] ? 'on' : '') + '" onclick="kvTab(\'' + t[0] + '\')">' + t[1] + (t[2] ? ' <span class="cnt">' + t[2] + '</span>' : '') + '</button>').join('') + '</div>' +
+    (kvS.tab === 'wait' ? kvWaitHtml(wait) : kvS.tab === 'todo' ? kvTodoHtml(op) : kvVidHtml(op)) + '</div>');
+}
+function kvWaitHtml(ws) {
+  if (!ws.length) return '<div class="card mut">確認待ちの報告はありません。</div>';
+  return ws.map(x => { const i = kvS.items.indexOf(x); return '<div class="card"><b style="font-size:15px">' + kpEsc(kvS.nm[x.sid] || '') + '</b><div class="sm mut">' + kvWhen(x) + '　' + kpEsc(kvName(x)) + '</div>' + (x.mk.reflection ? '<div class="adv" style="white-space:pre-wrap">📝 ' + kpEsc(x.mk.reflection) + '</div>' : '') +
+    '<div class="row0" style="margin:10px 0 0"><button class="btn s" onclick="kvApprove(' + i + ')">確認しました（+' + KV_PTS + 'pt・出欠を補習に）</button><button class="btn o s" onclick="kvReject(' + i + ')">差し戻す</button></div></div>'; }).join('') + '<div class="sm mut" style="margin:8px 2px 20px">fitアプリの「承認待ち」にも同じものが出ます。どちらで確認しても1回だけです。</div>';
+}
+async function kvApprove(i) {
+  const x = kvS.items[i], now = new Date().toISOString(), by = currentStaff.staff_id || null;
+  showLoading('記録しています…');
+  let step = '確認';
+  try {
+    // 先に「確認済み」にできた人だけがポイントをつける（2人が同時に押しても1回）
+    const got = await kvPatchRows('video_makeups', 'id=eq.' + x.mk.id + '&status=in.(reported,pending)', { status: 'approved', points_awarded: KV_PTS, approved_by: by, approved_at: now });
+    if (!got.length) { hideLoading(); showToast('ほかのスタッフが先に処理しました'); openKvStaff(); return; }
+    step = 'ポイント';
+    const s = (await sbGet('students', 'id=eq.' + x.sid + '&select=id,points') || [])[0];
+    if (s) { await sbPatch('students', 'id=eq.' + s.id, { points: (s.points || 0) + KV_PTS }); await sbPost('point_logs', { student_id: s.id, points: KV_PTS, reason: 'ビデオ補習（' + x.session_date + '）', type: 'video_makeup' }); }
+    step = '出欠';
+    await sbPatch('session_attendance', 'student_id=eq.' + x.sid + '&class_master_id=eq.' + x.class_master_id + '&session_date=eq.' + x.session_date + '&status=eq.absent', { status: 'makeup', updated_by: by, updated_at: now });
+    hideLoading(); showToast('確認しました（+' + KV_PTS + 'pt）', 'success');
+  } catch (e) { hideLoading(); alert(step === '確認' ? kvErr(e) : '確認済みにしましたが、' + step + 'の記録に失敗しました。fitアプリで' + step + 'を確かめてください。\n' + String(e && e.message || e).slice(0, 120)); }
+  openKvStaff();
+}
+async function kvReject(i) {
+  const x = kvS.items[i];
+  if (!confirm((kvS.nm[x.sid] || '') + ' さんの報告を差し戻しますか？\n生徒の画面に「もう一度」と出ます。')) return;
+  showLoading('記録しています…');
+  try { const got = await kvPatchRows('video_makeups', 'id=eq.' + x.mk.id + '&status=in.(reported,pending)', { status: 'rejected' }); hideLoading(); showToast(got.length ? '差し戻しました' : 'ほかのスタッフが先に処理しました'); }
+  catch (e) { hideLoading(); showToast(kvErr(e), 'error'); return; }
+  openKvStaff();
+}
+function kvTodoHtml(op) {
+  const by = {}; op.forEach(x => { (by[x.sid] = by[x.sid] || []).push(x); });
+  const ids = Object.keys(by).sort((a, b) => by[b].length - by[a].length);
+  if (!ids.length) return '<div class="card mut">この' + KV_DAYS + '日の欠席で、補習がまだの人はいません。</div>';
+  return '<div class="sm mut" style="margin:0 2px 8px">この' + KV_DAYS + '日の欠席で、補習がまだの授業です。</div>' + ids.map(sid => {
+    return '<div class="card"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:15px">' + kpEsc(kvS.nm[sid]) + '</b><span class="cnt">' + by[sid].length + '</span></div>' +
+      by[sid].map(x => '<div class="pl" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span style="flex:1;min-width:180px">' + kvWhen(x) + '　' + kpEsc(kvName(x)) + '</span>' + (x.st === 'todo' ? '' : kvTag(x.st)) + '<span class="tag" style="' + (kvVids(x).length ? 'background:#E6F4EC;color:#1A7340' : '') + '">' + (kvVids(x).length ? '動画あり' : '動画なし') + '</span></div>').join('') + '</div>';
+  }).join('');
+}
+// 動画の登録：まだの人が多い授業から並べる。1本登録すると、その授業を休んだ全員が見られる
+function kvVidHtml(op) {
+  const g = {}; op.forEach(x => { const k = kvKey(x); (g[k] = g[k] || { x: x, n: 0 }).n++; });
+  const ks = Object.keys(g).sort((a, b) => g[b].n - g[a].n || g[b].x.session_date.localeCompare(g[a].x.session_date)), no = ks.filter(k => !kvVids(g[k].x).length);
+  kvS.rk = no;
+  const vs = Object.values(kvS.vids).flat().sort((a, b) => b.session_date.localeCompare(a.session_date)); kvS.vl = vs;
+  let h = '<h3>動画がない授業</h3>' + (no.length ? '' : '<div class="card mut">補習がまだの授業には、全部動画があります。</div>');
+  h += no.map((k, i) => { const x = g[k].x, t = (+x.session_date.slice(5, 7)) + '/' + (+x.session_date.slice(8)) + ' ' + kvName(x); return '<div class="card" style="padding:10px 12px;margin-bottom:6px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:180px"><b>' + kpEsc(kvName(x)) + '</b><div class="sm mut">' + kpMD(x.session_date) + '・まだの人 ' + g[k].n + '人</div></div>' + (kvS.reg === k ? '' : '<button class="btn o s" onclick="kvS.reg=kvS.rk[' + i + '];kvStaffRender()">＋ 動画を登録</button>') + '</div>' +
+    (kvS.reg === k ? '<div style="margin-top:10px;display:grid;gap:8px"><input id="kv-t" maxlength="100" value="' + kpEsc(t) + '" aria-label="タイトル" style="font:inherit;font-size:16px;padding:9px;border:1.5px solid var(--border);border-radius:10px"><input id="kv-u" placeholder="YouTube の URL（限定公開）" aria-label="YouTube の URL" style="font:inherit;font-size:16px;padding:9px;border:1.5px solid var(--border);border-radius:10px"><div class="row0" style="margin:0"><button class="btn s" onclick="kvAddVid()">登録する</button><button class="btn o s" onclick="kvS.reg=null;kvStaffRender()">やめる</button></div></div>' : '') + '</div>'; }).join('');
+  h += '<h3 style="margin-top:18px">登録した動画</h3>' + (vs.length ? '' : '<div class="card mut">まだありません。</div>');
+  h += vs.map((v, i) => '<div class="card" style="padding:10px 12px;margin-bottom:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:180px"><b>' + kpEsc(v.title || '') + '</b><div class="sm mut">' + kpMD(v.session_date) + '　' + kpEsc(kvS.cls[v.class_master_id] || '') + (v.is_active ? '' : '・<span class="warn">非公開</span>') + '</div></div>' + (v.source_type === 'youtube' ? '<a class="btn o s" style="text-decoration:none" target="_blank" rel="noopener" href="https://youtu.be/' + encodeURIComponent(v.source_id) + '">見る</a>' : '') + '<button class="btn o s" onclick="kvToggleVid(' + i + ')">' + (v.is_active ? '非公開にする' : '公開する') + '</button></div>').join('');
+  return h + '<div class="sm mut" style="margin:8px 2px 20px">高卒生が休んだ授業だけが並びます。同じ授業を受けた高校部の生徒の画面にも、同じ動画が出ます。</div>';
+}
+function kvYt(raw) {   // app.html の extractYouTubeId と同じ
+  const s = String(raw || '').trim(); if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+  const m = s.match(/(?:[?&]v=|youtu\.be\/|\/embed\/|\/shorts\/|\/live\/)([A-Za-z0-9_-]{11})/); return m ? m[1] : null;
+}
+async function kvAddVid() {
+  const t = document.getElementById('kv-t').value.trim(), id = kvYt(document.getElementById('kv-u').value), p = String(kvS.reg).split('|');
+  if (!t) { showToast('タイトルを書いてください', 'error'); return; }
+  if (!id) { showToast('YouTube の URL を確かめてください', 'error'); return; }
+  showLoading('登録しています…');
+  try { await sbPost('video_lessons', { class_master_id: p[0], session_date: p[1], title: t, source_type: 'youtube', source_id: id, is_active: true, created_by: currentStaff.staff_id || null }); hideLoading(); showToast('動画を登録しました', 'success'); }
+  catch (e) { hideLoading(); showToast(kvErr(e), 'error'); return; }
+  openKvStaff();
+}
+async function kvToggleVid(i) {
+  const v = kvS.vl[i]; showLoading('記録しています…');
+  try { await sbPatch('video_lessons', 'id=eq.' + v.id, { is_active: !v.is_active }); hideLoading(); } catch (e) { hideLoading(); showToast(kvErr(e), 'error'); return; }
+  openKvStaff();
+}
+// ===== /ko37 =====
 // ===== ko35: 🏠 寮生の帰宅報告（SQL ry1・関数 kosotsu-dorm-mail）。接頭 ry =====
 // 寮生だけ：寮に着いたら「寮に着きました」を1回押す／帰らない日は届け出る。保護者は見るだけ（届け出はできる）。スタッフは全員が一覧を見られる。
 // しめきりまでに報告がない人を、高卒担当と担任にメールで知らせる（Junki 12/26）。保護者には自動で知らせない。
@@ -4944,12 +5193,13 @@ async function koCounts() {
   const today = getTodayJST();
   const c = async (t, q) => { try { const r = await fetch(SB_URL + '/rest/v1/' + t + '?' + q + '&select=id&limit=1', { headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY, Prefer: 'count=exact' } }); const m = (r.headers.get('content-range') || '').split('/')[1]; return r.ok ? (+m || 0) : 0; } catch (e) { return 0; } };
   const [mo, kp, kn] = await Promise.all([c('moshi_results', 'status=eq.check'), c('kp_reports', 'checked_at=is.null'), c('kosotsu_contacts', 'contact_date=eq.' + today)]);
-  const [asa, ry] = await Promise.all([kaHomeLine(), ryCount()]);
-  koS = Object.assign(koS, { ry: ry, kn: kn ? '今日 ' + kn + '件' : 0, kp: kp, mo: mo, asa: asa });
+  const [asa, ry, kv] = await Promise.all([kaHomeLine(), ryCount(), kvStaffCount()]);
+  koS = Object.assign(koS, { ry: ry, kv: kv, kn: kn ? '今日 ' + kn + '件' : 0, kp: kp, mo: mo, asa: asa });
   if (document.getElementById('ko-home') && document.getElementById('ko-home').style.display !== 'none' && !location.hash) koHome(true);
 }
 async function koStuCounts() {
   if (!currentStudent) return;
+  kvLoad([currentStudent.id]).then(d => { koS.kv = kvOpenN(d.items); if (koS.kv && document.getElementById('ko-home') && document.getElementById('ko-home').style.display !== 'none' && !location.hash) koHome(true); }).catch(() => {});   // ko37
   const [tt, asa] = await Promise.all([ktTodayLine().then(async x => { await khLoad(); return x; }), kaHomeLine(), kcLoad(), (async () => { try { kwS = await kwLoad(); } catch (e) { kwS = { news: [], rd: {}, err: e }; } })(), kgHomeLoad(), ryLoadMe()]);
   koS.tt = tt; koS.asa = asa; koS.kw = kwUnreadN();
   if (document.getElementById('ko-home') && document.getElementById('ko-home').style.display !== 'none' && !location.hash) koHome(true);
@@ -4970,8 +5220,10 @@ function koRoute() {
     if (want === 'asa') { koHome(true); openKrRecord(); return; }
     if (want === 'tannin') { hide(); openKeTannin(); return; }
     if (want === 'ryou') { hide(); openRyTonight(); return; }
+    if (want === 'video') { hide(); openKvStaff(); return; }
   } else if (currentStudent) {
     if (want === 'mine') { hide(); moOpenMine(); return; }
+    if (want === 'video') { hide(); openKvMine(); return; }
     if (want === 'plan') { koHome(true); kpOpenStudent(); return; }
     if (want === 'contact') { koHome(true); knOpenForm(currentStudent.id, 'student'); return; }
     if (want === 'att') { hide(); openKyAtt(); return; }
