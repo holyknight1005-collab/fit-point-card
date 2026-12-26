@@ -4,7 +4,7 @@
   'use strict';
   var SB = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
   var realFetch = window.fetch.bind(window);
-  var DB_KEY = 'fit_demo_db_v10';
+  var DB_KEY = 'fit_demo_db_v11';
   var FB = '6b1d0c3e-0000-4000-8000-000000000b20';
   var G1 = '6b1d0c3e-0000-4000-8000-000000000c01', G2 = '6b1d0c3e-0000-4000-8000-000000000c02';
   var SET_K = '6b1d0c3e-4a2f-4e8b-9c51-202612190a01', SET_B = '6b1d0c3e-4a2f-4e8b-9c51-202612190a02', SET_E = '6b1d0c3e-4a2f-4e8b-9c51-202612240a03';
@@ -244,6 +244,12 @@
     });
     d.kosotsu_notices = []; d.kosotsu_notice_settings = [{ key: 'main', value: { deadline: '09:00' } }];
 
+    // ko35: 寮生の帰宅（u1〜u5 が寮生・u4 は実家）
+    d.kosotsu_dorm_members = ['u1', 'u2', 'u3', 'u4', 'u5'].map(function (x) { return { student_id: x }; });
+    d.ry_reports = [{ sid: 'u2', d: today, home_at: today + 'T00:46:00Z' }];
+    d.ry_aways = [{ sid: 'u4', from: today, until: add(today, 2), place: 'home', note: null }];
+    d.ry_set = { enabled: true, cutoff: '22:00' }; d.ry_mails = [{ id: 'st1', tanto: true, mail: 'demo@example.com' }];
+
     // 学習計画
     var mon = today.slice(0, 7) + '-01';
     d.kp_plans = [{ id: 'kp1', student_id: 'u1', month: mon, is_published: true, interview_date: add(today, -14), made_by_name: '見本 先生', talk_note: '英単語は毎朝のテストで9割をめざす。数学は計算をていねいに。', goals: { '英語': { mark: '150' }, '数学': { mark: '140' }, '国語': { mark: '130' }, '理科': { mark: '130' }, '情報': { mark: '60' } }, ratio: {}, created_at: add(today, -14) + 'T08:00:00Z' }];
@@ -415,7 +421,30 @@
   function myRes(did) { var w = whoKey(); return db.asa_results.filter(function (r) { return r.delivery_id === did && (w.student_id ? r.student_id === w.student_id : r.staff_id === w.staff_id) && r.finished_at; })[0]; }
   function norm(s) { return String(s == null ? '' : s).trim().toLowerCase(); }
   function calcAns(q) { var a = +q.a, b = +q.b; return q.op === '+' ? a + b : q.op === '-' ? a - b : q.op === '×' ? a * b : Math.round(a / b); }
+  // ko35: 寮生の帰宅（SQL ry1 のまね。デモの1日は0時で切りかわる）
+  function ryRow(sid, d) {
+    var ci = db.checkins.filter(function (c) { return c.student_id === sid && c.checkin_date === d; }), l = ci[ci.length - 1];
+    var r = db.ry_reports.filter(function (x) { return x.sid === sid && x.d === d; })[0] || {}, a = db.ry_aways.filter(function (x) { return x.sid === sid && x.from <= d && x.until > d; })[0];
+    return { student_id: sid, name: db.students.filter(function (s) { return s.id === sid; })[0].name, in_at: ci[0] ? ci[0].created_at : null, out_at: l ? l.checkout_time : null, home_at: r.home_at || null, confirmed_at: r.confirmed_at || null, confirmed_by: r.confirmed_by || null, memo: r.memo || null,
+      away_place: a ? a.place : null, away_note: a ? a.note : null, away_until: a ? a.until : null, state: r.home_at ? 'home' : r.confirmed_at ? 'confirmed' : a ? 'away' : ci.length ? 'missing' : 'off' };
+  }
+  function ryRep(sid, d) { var r = db.ry_reports.filter(function (x) { return x.sid === sid && x.d === d; })[0]; if (!r) { r = { sid: sid, d: d }; db.ry_reports.push(r); } return r; }
+  function ryOver(d) { return new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 16) >= d + 'T' + db.ry_set.cutoff; }
+  function ryMe(sid) { if (!db.kosotsu_dorm_members.some(function (m) { return m.student_id === sid; })) return { dorm: false }; return Object.assign(ryRow(sid, today), { dorm: true, date: today, cutoff: db.ry_set.cutoff, over: ryOver(today) }); }
+  function ryOff(sid) { db.ry_aways = db.ry_aways.filter(function (a) { return a.sid !== sid; }); }
   var RPC = {
+    ry_me: function (a) { return ryMe(a.p_sid); },
+    ry_report: function () { var s = me()[1], r = ryRep(s, today); r.home_at = r.home_at || nowIso(); ryOff(s); return ryMe(s); },
+    ry_report_undo: function () { ryRep(me()[1], today).home_at = null; return ryMe(me()[1]); },
+    ry_away: function (a) { if (a.p_until <= today) throw 'bad date'; ryOff(a.p_sid); db.ry_aways.push({ sid: a.p_sid, from: today, until: a.p_until, place: a.p_place, note: a.p_note }); return ryMe(a.p_sid); },
+    ry_away_cancel: function (a) { ryOff(a.p_sid); return ryMe(a.p_sid); },
+    ry_list: function (a) { var d = a.p_date || today; return { date: d, today: today, cutoff: db.ry_set.cutoff, enabled: db.ry_set.enabled, over: ryOver(d), check: null, rows: db.kosotsu_dorm_members.map(function (m) { return ryRow(m.student_id, d); }) }; },
+    ry_confirm: function (a) { var r = ryRep(a.p_sid, a.p_date); r.confirmed_at = a.p_on ? nowIso() : null; r.confirmed_by = a.p_on ? '見本 先生' : null; r.memo = a.p_memo || null; return null; },
+    ry_set_member: function (a) { db.kosotsu_dorm_members = db.kosotsu_dorm_members.filter(function (m) { return m.student_id !== a.p_sid; }); if (a.p_on) db.kosotsu_dorm_members.push({ student_id: a.p_sid }); return null; },
+    ry_receivers: function () { return { mine: (db.ry_mails.filter(function (m) { return m.id === 'st1'; })[0] || {}).mail || null, admin: true, staff: db.staff.map(function (s) { var m = db.ry_mails.filter(function (x) { return x.id === s.id; })[0] || {}; return { id: s.id, name: s.name, tanto: !!m.tanto, mail: !!m.mail, homeroom: db.kosotsu_homeroom.some(function (h) { return h.staff_id === s.id; }) }; }) }; },
+    ry_my_mail: function (a) { var m = db.ry_mails.filter(function (x) { return x.id === 'st1'; })[0]; if (!m) db.ry_mails.push(m = { id: 'st1' }); m.mail = a.p_email; return null; },
+    ry_set_tanto: function (a) { var m = db.ry_mails.filter(function (x) { return x.id === a.p_staff; })[0]; if (!m) db.ry_mails.push(m = { id: a.p_staff }); m.tanto = a.p_on; return null; },
+    ry_set_settings: function (a) { db.ry_set = { enabled: a.p_enabled, cutoff: a.p_cutoff }; return null; },
     fit_my_students: function () { var r = me(); if (r[0] === 'student') return db.students.filter(function (s) { return s.id === r[1]; }); if (r[0] === 'parent') { var ids = db.parent_students.filter(function (x) { return x.parent_id === r[1]; }).map(function (x) { return x.student_id; }); return db.students.filter(function (s) { return ids.indexOf(s.id) >= 0; }); } return []; },
     kn_my_kosotsu: function () { return RPC.fit_my_students(); },
     kw_parent_kids: function () { return RPC.fit_my_students(); },
