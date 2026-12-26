@@ -513,6 +513,8 @@
     kw_parent_kids: function () { return RPC.fit_my_students(); },
     kp_staff_can: function () { return true; },
     kn_check_now: function () { return 0; },
+    kn_off_dates: function () { return []; },   // SQL md2 のまね
+    kn_deadline: function () { return '09:00'; },
     fit_touch_checkin: function () { return null; },
     fit_award_points: function () { return null; },
     kn_contact_add: function (a) { var id = uid(); db.kosotsu_contacts.push({ id: id, student_id: a.p_sid, contact_date: a.p_date, kind: a.p_kind, at_time: a.p_time || null, reason: a.p_reason, sender: me()[0] === 'parent' ? 'parent' : 'student', created_at: nowIso() }); return id; },
