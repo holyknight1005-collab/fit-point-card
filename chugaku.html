@@ -559,7 +559,9 @@ async function staffPick() {
     + '<h1>生徒の画面を見る</h1><p class="mut" style="margin-top:-6px">生徒を選ぶと、その生徒のスマホと同じ画面が出ます（見るだけ）。</p>'
     + '<div class="chips" id="st-g">' + ['', '中1', '中2', '中3'].map(g => '<button data-g="' + g + '" onclick="stQ.g=this.dataset.g;staffList()">' + (g || '全員') + '</button>').join('') + '</div>'
     + '<input class="in" style="margin-top:10px" placeholder="名前・中学校でさがす" aria-label="名前・中学校でさがす" value="' + E(stQ.q) + '" oninput="stQ.q=this.value;staffList()"><div id="st-l"></div>'
-    + '<h2>成績</h2><button class="row" onclick="kmView()"><span class="t"><b>県模試の PDF を入れる</b><span class="mut">1つの PDF から、受けた全員の成績が入ります</span></span>›</button><a class="btn sub" href="app.html">f i t アプリへもどる</a></div>';
+    + '<h2>成績</h2><button class="row" onclick="kmView()"><span class="t"><b>県模試の PDF を入れる</b><span class="mut">1つの PDF から、受けた全員の成績が入ります</span></span>›</button>'
+    + '<button class="row" onclick="nzView()"><span class="t"><b>人数と追いかけ</b><span class="mut">校舎と学年の人数・今月の入塾と退塾・LINE に貼る文</span></span>›</button>'
+    + '<a class="btn sub" href="app.html">f i t アプリへもどる</a></div>';
   staffList();
 }
 function staffList() {
@@ -684,6 +686,188 @@ async function kmSave() {
     const n = await fitRpc('fit_kenmoshi_save', { p: body });
     $('km-r').innerHTML = '<div class="card"><b>' + (+n) + '人ぶんを保存しました。</b><p class="mut">「もどる」から生徒を選ぶと、生徒に見える画面を確かめられます。</p></div>'; KM = null; showToast('保存しました', 'success');
   } catch (e) { console.warn(e); $('km-m').textContent = /PGRST202|404/.test(e.message) ? '保存の準備（SQL ch3）がまだです。' : '保存できませんでした。1人も入っていません。時間をおいてもう一度ためしてください'; $('km-s').disabled = false; }
+}
+
+/* ==== スタッフ：人数と追いかけ（nz） ====
+   新しい表は作らない。人数＝students、両方の校舎＝今とっている通常授業の名前、追いかけ＝prospects（app.html の入来塾管理・来塾・あと追いと同じ行）。
+   数え方は app.html の isEnrolledNow・computeExecStats・computeJhsCampusMatrix と同じ（通常と「時期別のみ」を分ける・除外は入れない・退塾は最終日まで在籍）。
+   追いかけの子の校舎は、列がないので prospects.custom_values の campus に入れる（app.html は custom_values をそのまま残す）。
+   見える範囲も app.html の rjInScopeFn と同じ：責任者＝全部／中学部スタッフ＝中学部の子／ほかの人＝自分が担当か、自分が入れた子。
+   校舎を直せる人は app.html の「基本情報一括」と同じ（canUseBasicEdit）。 */
+const NZ_CAMP = ['大街道', '石井'], NZ_NONE = '校舎なし', NZ_G = ['中1', '中2', '中3'];
+const NZ_ST = ['☆入塾書待ち', '◎入塾濃厚', '○入塾前向き', '△あと追い継続', '問合せ', '×見送り'];
+let NZ = null;
+const nzCamp = c => NZ_CAMP.indexOf(c) !== -1 ? c : NZ_NONE;
+const nzGrade = s => { const m = String(s.grade || '').match(/[1-3]/); return m ? '中' + m[0] : ''; };
+const nzStage = st => NZ_ST.indexOf(st) !== -1 ? st : ({ '体験': '○入塾前向き', '面談': '◎入塾濃厚', '入塾': '☆入塾書待ち', '見送り': '×見送り' })[st] || '問合せ';
+const nzPCamp = p => nzCamp((p.custom_values || {}).campus);
+const nzLeft = s => s.withdraw_status === '確定' || s.withdraw_status === '退塾';
+const nzSea = s => s.membership_status === '時期別のみ';
+const nzYm = iso => new Date(Date.parse(iso) + 9 * 3600e3).toISOString().slice(0, 7);
+function nzIn(s) {   // app.html の isEnrolledNow と同じ
+  const T = getTodayJST();
+  if (s.inactive_reason === '除外') return false;
+  if (s.inactive_reason === '卒業') { const fy = ym => +ym.slice(0, 4) - (+ym.slice(5, 7) < 4 ? 1 : 0); return !!s.inactive_at && fy(nzYm(s.inactive_at)) === fy(T); }
+  if (nzLeft(s)) return !!s.withdraw_effective_date && T <= s.withdraw_effective_date;
+  return s.is_active !== false;
+}
+async function nzView() {
+  NZ = { tab: '', nm: false }; window.scrollTo(0, 0);
+  $('app').innerHTML = '<style>.nz-t{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}.nz-t th{font-size:12px;color:var(--muted);text-align:right;padding:4px 2px}.nz-t td{text-align:right;padding:8px 2px;border-top:1px solid var(--border)}.nz-t th:first-child,.nz-t td:first-child{text-align:left;white-space:nowrap}.nz-t .s td{font-weight:900;border-top:2px solid var(--main)}.nz-t .m td{color:var(--muted);font-size:13px}'
+    + '.nz-c .chips button,#nz-tab button{min-height:44px;padding:7px 12px}.nz-p{padding:12px 0;border-top:1px solid var(--border);overflow-wrap:anywhere}.nz-p:first-child{border-top:none;padding-top:0}.nz-p .g{display:grid;grid-template-columns:1fr 1fr;gap:8px}.nz-p select{min-height:44px;padding:8px}.nz-d summary{min-height:44px;display:flex;align-items:center;font-weight:700;cursor:pointer}</style>'
+    + '<div class="top"><div>' + logoImg() + '<div class="nm">f i t Jr.<small>' + E(STAFF.name || '') + '</small></div></div></div><div class="wrap nz-c"><h1>人数と追いかけ</h1><div id="nz-b" role="status">読み込み中...</div><button class="btn sub" onclick="staffPick()">もどる</button></div>';
+  await nzLoad();
+}
+async function nzLoad() {
+  const d = NZ, J = encodeURIComponent('中学部'), safe = async f => { try { return await f(); } catch (e) { console.warn(e); return null; } };
+  const sid = STAFF.staff_id || '';
+  try {
+    const [stu, cls, pro, sch, perm, grant] = await Promise.all([
+      sbGetAll('students', 'division=eq.' + J + '&select=id,name,school,grade,campus,enroll_date,is_active,inactive_reason,inactive_at,withdraw_status,withdraw_effective_date,membership_status&order=grade,name,id'),
+      safe(() => sbGetAll('class_enrollments', 'ended_on=is.null&select=student_id,class_master!inner(name,category,division)&class_master.division=eq.' + J)),
+      safe(() => sbGetAll('prospects', 'or=(deleted.is.null,deleted.eq.false)&select=id,name,school,grade,division,status,source,note,next_date,next_action,inquiry_date,visit_date,assigned_to,created_by,enrolled_student_id,custom_values,updated_at&order=next_date.asc.nullslast,id')),
+      safe(() => sbGet('schools', 'is_active=eq.true&division=eq.' + J + '&order=sort_order,name&select=name')),
+      STAFF.role === 'admin' ? [] : safe(() => sbGet('staff_permissions', 'staff_id=eq.' + encodeURIComponent(sid) + '&select=is_chugaku_staff,is_manager')),
+      safe(() => sbGet('temp_access_grants', 'staff_id=eq.' + encodeURIComponent(STAFF.id) + '&feature=eq.basicedit&status=eq.approved&expires_at=gt.' + encodeURIComponent(new Date().toISOString()) + '&limit=1&select=expires_at'))
+    ]);
+    const pm = (perm || [])[0] || {}, all = STAFF.role === 'admin' || pm.is_manager === true;
+    d.fix = STAFF.role === 'admin' || ['fit021', 'fit010'].indexOf(String(sid).toLowerCase()) !== -1 || !!(grant && grant.length);
+    d.sch = (sch || []).map(s => s.name);
+    d.wide = all || pm.is_chugaku_staff === true;
+    d.stu = (stu || []).filter(s => s.inactive_reason !== '除外');
+    // 今とっている通常授業から、どちらの校舎に来ているか（授業の名前に「石井」がある＝石井。ほかは大街道）
+    d.go = cls && cls.reduce((m, e) => { const c = e.class_master || {}; const k = /石井/.test(c.name || '') ? '石井' : '大街道'; if ((c.category || 'normal') === 'normal') { const o = m[e.student_id] = m[e.student_id] || {}; (o[k] = o[k] || []).push(c.name || ''); } return m; }, {});
+    d.pro = pro && pro.filter(p => p.division === '中学部' && (d.wide || (sid && (p.assigned_to === sid || p.created_by === sid))));
+  } catch (e) { console.warn(e); if (NZ === d && $('nz-b')) $('nz-b').innerHTML = '<p>読み込めませんでした。</p><button class="btn" onclick="nzLoad()">もう一度読み込む</button>'; return; }
+  if (NZ === d) nzDraw();
+}
+function nzCalc(tab) {
+  const d = NZ, ym = getTodayJST().slice(0, 7), on = d.stu.filter(s => !tab || nzCamp(s.campus) === tab), now = on.filter(nzIn), reg = now.filter(s => !nzSea(s));
+  const cnt = l => NZ_G.map(g => l.filter(s => nzGrade(s) === g).length).concat(l.length);
+  const pro = (d.pro || []).filter(p => !tab || nzPCamp(p) === tab);
+  return {
+    reg, cnt, sea: now.filter(nzSea),
+    join: on.filter(s => String(s.enroll_date || '').slice(0, 7) === ym).sort((a, b) => a.enroll_date < b.enroll_date ? -1 : 1),
+    left: on.filter(s => nzLeft(s) && String(s.withdraw_effective_date || '').slice(0, 7) === ym).sort((a, b) => a.withdraw_effective_date < b.withdraw_effective_date ? -1 : 1),
+    both: d.go ? d.stu.filter(s => nzIn(s) && !nzSea(s) && nzCamp(s.campus) !== NZ_NONE && Object.keys(d.go[s.id] || {}).some(c => c !== s.campus)) : [],
+    act: pro.filter(p => nzStage(p.status) !== '×見送り' && !p.enrolled_student_id), out: pro.filter(p => nzStage(p.status) === '×見送り')
+  };
+}
+function nzDraw() {
+  if (!$('nz-b')) return;
+  const d = NZ, c = nzCalc(d.tab), T = getTodayJST(), all = nzCalc('');
+  const who = s => '<b>' + E(s.name) + '</b> <span class="mut">' + E(nzGrade(s) || s.grade || '学年なし') + ' ' + E(s.school || '') + (d.tab ? '' : '・' + E(nzCamp(s.campus))) + '</span>' + (nzSea(s) ? ' <span class="tag">時期別のみ</span>' : '');
+  const tr = (n, l, k) => '<tr' + (k ? ' class="' + k + '"' : '') + '><td>' + n + '</td>' + c.cnt(l).map(x => '<td>' + x + '</td>').join('') + '</tr>';
+  const flow = (t, l, k) => '<details class="card nz-d"' + (l.length && l.length < 9 ? ' open' : '') + '><summary>' + t + '　' + l.length + '人</summary>' + (l.map(s => '<div class="ls"><div class="d">' + mdw(s[k]) + '</div><div class="b">' + who(s) + '</div></div>').join('') || '<p class="mut">いません。</p>') + '</details>';
+  const none = d.stu.filter(s => nzIn(s) && nzCamp(s.campus) === NZ_NONE), noG = c.reg.filter(s => !nzGrade(s)).length;
+  const sel = (p, col, cur, ops) => '<select class="in" aria-label="' + E(p.name) + ' の' + col + '" data-id="' + E(p.id) + '" onchange="' + (col === '段階' ? 'nzStageSet' : 'nzPCampSet') + '(this)">' + ops.map(o => '<option' + (o === cur ? ' selected' : '') + '>' + E(o) + '</option>').join('') + '</select>';
+  const card = p => '<div class="nz-p"><b>' + E(p.name) + '</b> <span class="mut">' + E([p.grade, p.school].filter(Boolean).join(' ')) + '</span>'
+    + (nzStage(p.status) === '×見送り' ? '' : '<div>次：' + (p.next_date || p.next_action ? (p.next_date ? '<b' + (p.next_date < T ? ' style="color:#A32A22"' : '') + '>' + mdw(p.next_date) + (p.next_date < T ? ' すぎています' : '') + '</b> ' : '') + E(p.next_action || '') : '<span class="mut">決まっていません</span>') + '</div>')
+    + '<div class="g">' + sel(p, '段階', nzStage(p.status), NZ_ST) + sel(p, '校舎', nzPCamp(p), NZ_CAMP.concat(NZ_NONE)) + '</div></div>';
+  const st = NZ_ST.slice(0, 5).map(s => [s, c.act.filter(p => nzStage(p.status) === s)]).filter(x => x[1].length);
+  const key = x => x.querySelector('summary').textContent.split('　')[0], was = d.last === d.tab ? [...document.querySelectorAll('#nz-b details')].map(x => [key(x), x.open]) : [];
+  d.last = d.tab;   // 保存して描き直しても、開いていた所は開いたまま
+  $('nz-b').innerHTML = '<div class="chips" id="nz-tab">' + ['', ...NZ_CAMP, NZ_NONE].map(t => '<button data-t="' + t + '" class="' + (t === d.tab ? 'on' : '') + '" aria-pressed="' + (t === d.tab) + '" onclick="NZ.tab=this.dataset.t;nzDraw()">' + (t || '全部') + ' ' + all.reg.filter(s => !t || nzCamp(s.campus) === t).length + '</button>').join('') + '</div>'
+    + '<div class="hero" style="grid-template-columns:repeat(3,1fr);margin-top:12px"><div><div class="l">在籍（通常）</div><div class="v">' + c.reg.length + '<i>人</i></div></div><div><div class="l">今月の入塾</div><div class="v">' + c.join.length + '<i>人</i></div></div><div><div class="l">今月の退塾</div><div class="v">' + c.left.length + '<i>人</i></div></div></div>'
+    + '<div class="card" style="margin-top:10px"><table class="nz-t"><tr><th></th>' + NZ_G.map(g => '<th>' + g + '</th>').join('') + '<th>計</th></tr>'
+    + (d.tab ? '' : NZ_CAMP.concat(NZ_NONE).map(k => tr(k, c.reg.filter(s => nzCamp(s.campus) === k))).join('')) + tr(d.tab || '合計', c.reg, 's') + tr('時期別のみ', c.sea, 'm') + '</table>'
+    + '<p class="mut" style="margin:8px 0 0">「時期別のみ」（講習だけの子）は、在籍の人数に入れていません。' + (noG ? '学年がない子が' + noG + '人います（計にだけ入れています）。' : '') + '</p></div>'
+    + (none.length && (!d.tab || d.tab === NZ_NONE) ? '<details class="card nz-d"' + (d.tab ? ' open' : '') + '><summary>校舎が入っていない子　' + none.length + '人</summary>'
+      + (d.fix ? '' : '<p class="mut">校舎を入れられるのは、f i t アプリの「基本情報一括」を使える人です。</p>')
+      + none.map(s => { const g = Object.keys((d.go || {})[s.id] || {}).sort(); return '<div class="nz-p">' + who(s) + (g.length ? '<div class="mut">今の授業：' + g.join('と') + '</div>' : '') + (d.fix ? '<div class="chips">' + NZ_CAMP.map(k => '<button data-id="' + E(s.id) + '" data-c="' + k + '" onclick="nzCampSet(this)">' + k + 'にする</button>').join('') + '</div>' : '') + '</div>'; }).join('') + '</details>' : '')
+    + flow('今月の入塾', c.join, 'enroll_date') + flow('今月の退塾', c.left, 'withdraw_effective_date')
+    + (d.go ? nzBoth(c.both.filter(s => d.tab !== NZ_NONE), who) : '<p class="mut">授業を読み込めなかったので、両方の校舎に通う子は出していません。</p>')
+    + '<h2>追いかけ中' + (d.pro ? '　' + c.act.length + '人' : '') + '</h2>'
+    + (!d.pro ? '<p>追いかけの一覧を読み込めませんでした。</p><button class="btn sub" onclick="nzLoad()">もう一度読み込む</button>'
+      : (d.wide ? '' : '<p class="mut">自分が担当の子と、自分が入れた子だけが出ています。</p>')
+      + '<button class="btn" style="margin:0 0 10px" onclick="nzAdd()">追いかける子を足す</button>'
+      + (st.map(x => '<div class="card"><h2 style="margin:0 0 10px">' + x[0] + '　' + x[1].length + '人</h2>' + x[1].map(card).join('') + '</div>').join('') || '<div class="card">いま追いかけ中の子はいません。</div>')
+      + (c.out.length ? '<details class="card nz-d"><summary>×見送り　' + c.out.length + '人</summary>' + c.out.map(card).join('') + '</details>' : '')
+      + '<p class="mut">f i t アプリの「来塾・あと追い」と同じ一覧です。対応の記録は、アプリで入れてください。</p>')
+    + '<h2>LINE に貼る文</h2><label style="display:flex;align-items:center;gap:10px;min-height:44px"><input type="checkbox" style="width:20px;height:20px"' + (d.nm ? ' checked' : '') + ' onchange="NZ.nm=this.checked;$(\'nz-l\').value=nzText()">名前も入れる</label>'
+    + '<textarea class="in" id="nz-l" rows="13" aria-label="LINE に貼る文"></textarea><button class="btn" onclick="nzCopy()">コピー</button><p class="mut">ここからは送りません。LINE に貼って送ってください。</p>';
+  document.querySelectorAll('#nz-b details').forEach(x => { const w = was.find(y => y[0] === key(x)); if (w) x.open = w[1]; });
+  $('nz-l').value = nzText();
+}
+function nzBoth(l, who) {
+  return '<details class="card nz-d"><summary>両方の校舎に通う子　' + l.length + '人</summary><p class="mut" style="margin:0">今とっている通常の授業から出しています（名前に「石井」がある授業＝石井、ほか＝大街道）。人数は、登録の校舎に1回だけ数えています。</p>'
+    + (l.map(s => '<div class="nz-p">' + who(s) + '<div class="mut">登録は' + E(s.campus) + '。' + NZ_CAMP.filter(k => k !== s.campus).map(k => k + 'の授業：' + E(NZ.go[s.id][k].join('、'))).join('') + '</div></div>').join('') || '<p class="mut">いません。</p>') + '</details>';
+}
+function nzText() {
+  const d = NZ, c = nzCalc(d.tab), L = [], nm = l => d.nm && l.length ? '\n　' + l.map(s => s.name + (s.grade ? '（' + s.grade + '）' : '')).join('、') : '';
+  const line = (n, l) => { const k = c.cnt(l); return n + ' ' + k[3] + '人（' + NZ_G.map((g, i) => g + ' ' + k[i]).join('・') + '）'; }, sea = l => { const n = l.filter(nzSea).length; return n ? '（うち時期別のみ ' + n + '人）' : ''; };
+  L.push('【中学部' + (d.tab ? ' ' + d.tab : '') + '】' + mdw(getTodayJST()), '', '■人数（通常）');
+  if (!d.tab) NZ_CAMP.concat(NZ_NONE).forEach(k => { const l = c.reg.filter(s => nzCamp(s.campus) === k); if (l.length || k !== NZ_NONE) L.push(line(k, l)); });
+  L.push(line('合計', c.reg)); if (c.sea.length) L.push('ほかに時期別のみ ' + c.sea.length + '人');
+  L.push('', '■今月', '入塾 ' + c.join.length + '人' + sea(c.join) + nm(c.join), '退塾 ' + c.left.length + '人' + sea(c.left) + nm(c.left));
+  if (d.pro) {
+    L.push('', '■追いかけ中 ' + c.act.length + '人' + (d.wide ? '' : '（自分の担当だけ）'));
+    NZ_ST.slice(0, 5).forEach(s => { const l = c.act.filter(p => nzStage(p.status) === s); if (l.length) L.push(s + ' ' + l.length + '人' + nm(l)); });
+    const o = c.out.filter(p => nzYm(p.updated_at) === getTodayJST().slice(0, 7)); if (o.length) L.push('×見送り（今月） ' + o.length + '人' + nm(o));
+  }
+  return L.join('\n');
+}
+async function nzCopy() {
+  const t = $('nz-l'); let ok = false;
+  try { await navigator.clipboard.writeText(t.value); ok = true; } catch (e) { t.focus(); t.select(); try { ok = document.execCommand('copy'); } catch (e2) {} }
+  showToast(ok ? 'コピーしました' : 'コピーできませんでした。文を長押ししてコピーしてください', ok ? 'success' : 'error');
+}
+async function nzWrite(f, msg) {   // 保存 → 読み直して描き直す。失敗したら元の表示にもどす
+  const d = NZ; showLoading('保存中...');
+  try { await f(); showToast(msg, 'success'); await nzLoad(); return true; }
+  catch (e) { console.warn(e); showToast('保存できませんでした。時間をおいてもう一度ためしてください', 'error'); if (NZ === d) nzDraw(); return false; }
+  finally { hideLoading(); }
+}
+function nzCampSet(b) {
+  const s = NZ.stu.find(x => String(x.id) === b.dataset.id), k = b.dataset.c;
+  if (!NZ.fix || !s || NZ_CAMP.indexOf(k) === -1 || !confirm(s.name + 'さんの校舎を「' + k + '」にしますか？')) return;
+  nzWrite(() => sbPatch('students', 'id=eq.' + encodeURIComponent(s.id), { campus: k }), '校舎を入れました');
+}
+function nzStageSet(el) {
+  const p = NZ.pro.find(x => String(x.id) === el.dataset.id), v = el.value;
+  if (!p || NZ_ST.indexOf(v) === -1) return;
+  if (v === '×見送り' && !confirm(p.name + 'さんを「×見送り」にしますか？')) { el.value = nzStage(p.status); return; }
+  nzWrite(() => sbPatch('prospects', 'id=eq.' + encodeURIComponent(p.id), { status: v, updated_at: new Date().toISOString() }), '「' + v + '」にしました');
+}
+function nzPCampSet(el) {
+  const id = encodeURIComponent(el.dataset.id), v = el.value;
+  nzWrite(async () => {   // ほかの欄（アプリのチェック項目）を消さないよう、今の中身を読み直してから足す
+    const r = await sbGet('prospects', 'id=eq.' + id + '&select=custom_values'); if (!r.length) throw new Error('not found');
+    const cv = Object.assign({}, r[0].custom_values); if (v === NZ_NONE) delete cv.campus; else cv.campus = v;
+    await sbPatch('prospects', 'id=eq.' + id, { custom_values: cv, updated_at: new Date().toISOString() });
+  }, '校舎を変えました');
+}
+function nzAdd() {
+  const op = (l, f) => (f ? '<option value="">' + f + '</option>' : '') + l.map(x => '<option>' + E(x) + '</option>').join('');
+  modal('追いかける子を足す', '<form onsubmit="nzAddSave(event)"><label class="f">名前<input id="nz-n" maxlength="40" autocomplete="off"></label>'
+    + '<label class="f">学年<select id="nz-g">' + op(NZ_G, '選ぶ') + '</select></label><label class="f">中学校' + (NZ.sch.length ? '<select id="nz-s">' + op(NZ.sch, '選ぶ') + '</select>' : '<input id="nz-s" maxlength="30">') + '</label>'
+    + '<label class="f">校舎<select id="nz-c">' + op(NZ_CAMP, 'まだ決まっていない') + '</select></label>'
+    + '<label class="f">はじまり<select id="nz-k">' + op(['問い合わせ', '来塾', '体験']) + '</select></label><label class="f">きっかけ<select id="nz-o">' + op(['電話', '来塾', '紹介', 'Web・SNS', 'チラシ', 'その他'], '選ぶ（なくてもよい）') + '</select></label>'
+    + '<label class="f">話したこと（なくてもよい）<textarea id="nz-t" rows="2" maxlength="1000"></textarea></label><label class="f">次にする日<input id="nz-d" type="date" min="' + getTodayJST() + '"></label><label class="f">次にすること<input id="nz-a" maxlength="100" placeholder="例：体験の日を電話で決める"></label>'
+    + '<div class="err" id="nz-e" role="alert"></div><button class="btn" id="nz-w">足す</button></form>');
+  if (NZ_CAMP.indexOf(NZ.tab) !== -1) $('nz-c').value = NZ.tab;
+}
+async function nzAddSave(ev) {
+  ev.preventDefault();
+  const v = k => $('nz-' + k).value.trim(), er = t => { if ($('nz-e')) $('nz-e').textContent = t; if ($('nz-w')) $('nz-w').disabled = false; };
+  const name = v('n'), T = getTodayJST(), k = v('k'), key = x => kmN(x).toLowerCase(), by = STAFF.staff_id || null;
+  if (!name) return er('名前を入れてください');
+  if (!v('g')) return er('学年を選んでください');
+  if (!v('s')) return er('中学校を入れてください');
+  if (!v('d') || !v('a')) return er('次にする日と、することを入れてください');
+  $('nz-w').disabled = true; $('nz-e').textContent = '';
+  // app.html の「問い合わせ・来塾」と同じ形の行。体験・来塾は ○入塾前向き から
+  const text = (k === '問い合わせ' ? '問い合わせ' + (v('o') ? '（' + v('o') + '）' : '') : k) + (v('t') ? '：' + v('t') : '');
+  const row = { name, division: '中学部', school: v('s'), grade: v('g'), source: v('o') || null, status: k === '問い合わせ' ? '問合せ' : '○入塾前向き', inquiry_date: T, visit_date: k === '問い合わせ' ? null : T,
+    next_date: v('d'), next_action: v('a'), assigned_to: by, created_by: by, custom_values: v('c') ? { campus: v('c') } : {},
+    logs: JSON.stringify([{ date: T.slice(5).replace('-', '/'), d: T, kind: k === '問い合わせ' ? (v('o') === '電話' ? '電話' : 'その他') : k, text, by: STAFF.name || '' }]), updated_at: new Date().toISOString() };
+  try {
+    const old = await sbGetAll('prospects', 'or=(deleted.is.null,deleted.eq.false)&select=id,name,school,grade,status'), same = (old || []).filter(p => key(p.name) === key(name)).map(p => '・' + p.name + '（' + [p.school, p.grade, nzStage(p.status)].filter(Boolean).join(' ') + '）')
+      .concat(NZ.stu.filter(s => nzIn(s) && key(s.name) === key(name)).map(s => '・' + s.name + '（在籍 ' + [s.school, s.grade].filter(Boolean).join(' ') + '）'));
+    if (same.length && !confirm('同じ名前の子が、もういます：\n' + same.join('\n') + '\n\n別の子として足しますか？')) return er('');
+    await sbPostReturn('prospects', row);
+  } catch (e) { console.warn(e); er('保存できたか分かりません。画面を開き直して、一覧にいないか見てから、もう一度入れてください'); return; }
+  closeModal(); showToast('足しました', 'success'); if (NZ.tab && nzPCamp(row) !== NZ.tab) NZ.tab = ''; await nzLoad();
 }
 
 /* ==== 読み込み ==== */
