@@ -4,7 +4,7 @@
   'use strict';
   var SB = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
   var realFetch = window.fetch.bind(window);
-  var DB_KEY = 'fit_demo_db_v15';
+  var DB_KEY = 'fit_demo_db_v16';
   var FB = '6b1d0c3e-0000-4000-8000-000000000b20';
   var G1 = '6b1d0c3e-0000-4000-8000-000000000c01', G2 = '6b1d0c3e-0000-4000-8000-000000000c02';
   var SET_K = '6b1d0c3e-4a2f-4e8b-9c51-202612190a01', SET_B = '6b1d0c3e-4a2f-4e8b-9c51-202612190a02', SET_E = '6b1d0c3e-4a2f-4e8b-9c51-202612240a03';
@@ -212,16 +212,15 @@
     d.period_time_overrides = [];
     d.events = [{ id: 'e1', title: 'fit閉館（大晦日 4限〜）', event_date: '2026-12-31', blocks_class: true, period_from: 4, all_day: false, scope: 'all' }, { id: 'e2', title: 'fit閉館（元日）', event_date: '2027-01-01', blocks_class: true, all_day: true, scope: 'all' }, { id: 'e3', title: '共通テスト本番', event_date: '2027-01-16', end_date: '2027-01-17', blocks_class: false, target_schools: '高卒', scope: 'all' }];
 
-    // ko37: ビデオ補習（休んだ授業・動画・報告）。動画は見本なので実在しない ID
+    // ko37: ビデオ補習（休んだ授業・予約・報告）
     var past = d.class_sessions.filter(function (x) { return x.session_date < today && x.session_date > add(today, -21) && !x.is_makeup; }).sort(function (a, b) { return b.session_date.localeCompare(a.session_date); });
     var nth = function (c, n) { return past.filter(function (x) { return x.class_master_id === c; })[n]; };
-    d.session_attendance = []; d.video_makeups = []; d.attendance_appeals = []; d.video_views = [];
+    d.session_attendance = []; d.video_makeups = []; d.attendance_appeals = [];
     [['u1', 'c5', 0, 'absent'], ['u1', 'c2', 1, 'absent'], ['u1', 'c1', 1, 'absent', 'reported'], ['u1', 'c3', 2, 'makeup', 'approved'], ['u2', 'c5', 0, 'absent'], ['u3', 'c5', 0, 'absent'], ['u3', 'c2', 2, 'absent', 'reserved']].forEach(function (z) {
       var x = nth(z[1], z[2]); if (!x) return;
       d.session_attendance.push({ id: uid(), student_id: z[0], class_master_id: z[1], session_date: x.session_date, period: x.period, status: z[3] });
       if (z[4]) d.video_makeups.push({ id: uid(), student_id: z[0], class_master_id: z[1], session_date: x.session_date, status: z[4], reflection: z[4] === 'reported' ? '段落ごとの要点の取り方がわかりました。最後の設問をもう一度やり直します。' : null });
     });
-    var v5 = nth('c5', 0); d.video_lessons = v5 ? [{ id: 'vl1', class_master_id: 'c5', session_date: v5.session_date, title: '共通テスト対策英語', source_type: 'youtube', source_id: 'fitdemo0001', is_active: true, created_at: v5.session_date + 'T12:00:00Z' }] : [];
 
     // お知らせ
     d.kosotsu_news = [
@@ -279,9 +278,9 @@
     // ko41: 保護者の相談（pa1 は返事ずみ＝新しい相談を試せる。待っているのは別の保護者の1件）
     d.cs = { on: true, rows: [
       { id: 'cs1', student_id: 'u2', parent_id: 'pa2', parent_name: '見本の保護者', topic: 'course', want: 'call', body: '併願の私立をどこにするか、家で話がまとまりません。\n一度お話しできますか。平日は18時より後だと助かります。', created_at: add(today, -1) + 'T10:20:00Z', reply: null, done_by: null, done_at: null },
-      { id: 'cs2', student_id: 'u1', parent_id: 'pa1', parent_name: '見本 太郎さんの保護者', topic: 'study', want: 'app', body: '家ではあまり勉強の話をしません。塾ではどんな様子でしょうか。', created_at: add(today, -6) + 'T11:05:00Z', reply: '毎日、朝から自習室で勉強しています。数学の計算が前より正確になってきました。\n次の面談でも、くわしくお話しします。', done_by: '見本 先生', done_at: add(today, -5) + 'T05:30:00Z' }] };
+      { id: 'cs2', student_id: 'u1', parent_id: 'pa1', parent_name: '見本 太郎さんの保護者', topic: 'study', want: 'app', body: '家ではあまり勉強の話をしません。f i t ではどんな様子でしょうか。', created_at: add(today, -6) + 'T11:05:00Z', reply: '毎日、朝から自習室で勉強しています。数学の計算が前より正確になってきました。\n次の面談でも、くわしくお話しします。', done_by: '見本 先生', done_at: add(today, -5) + 'T05:30:00Z' }] };
     d.kp_templates = [{ id: 't1', name: '共テ直前（理系）', items: [] }]; d.kp_settings = [];
-    // ko30: プロフィール（u1 は紙から塾が入れた見本・u2 の家は「本人からでもよい」）
+    // ko30: プロフィール（u1 は紙から f i t が入れた見本・u2 の家は「本人からでもよい」）
     d.kp_student_info = [{ student_id: 'u1', section: 'exam', data: { choices: [{ kind: '国公立', rank: 1, univ: '見本大学', faculty: '工学部', dept: '機械工学科' }, { kind: '国公立', rank: 2, univ: '見本県立大学', faculty: '工学部', dept: null }], safety: '見本私立大学 理工学部（共テ利用）', required_subjects: ['英語', '数学ⅠA', '数学ⅡBC', '物理', '化学', '国語'], last_year: [{ univ: '見本大学', faculty: '工学部', dept: '機械工学科', result: '不合格' }, { univ: '見本私立大学', faculty: '理工学部', dept: null, result: '合格' }], kyotsu: { items: [], total: null, total_max: null } }, filled_on: add(today, -20), updated_at: add(today, -20) + 'T03:00:00Z', updated_by: '見本 先生' }, { student_id: 'u1', section: 'person', data: { kana: 'みほん たろう', birthday: '2007-05-03', high_school: '見本高校', hobby: 'サッカー観戦' }, filled_on: add(today, -20), updated_at: add(today, -20) + 'T03:00:00Z', updated_by: '見本 先生' }];
     d.kosotsu_family_profile = [{ student_id: 'u2', phone_model: 'iPhone 13', phone_color: '白', phone_case: '黒い手帳型', phone_photo: null, parent_tel: '090-0000-0000', tel_note: '平日の昼は母', contact_from: 'either', filled_by: 'parent', updated_at: add(today, -3) + 'T10:00:00Z', updated_by: '保護者' }];
 
