@@ -30,7 +30,7 @@ body{margin:0;font-family:"Noto Sans JP",-apple-system,"Hiragino Kaku Gothic Pro
 <div id="gate" class="gate" style="display:none"></div>
 
 <script>
-const KOSOTSU_VERSION = '20261226ko36';   // ko36: 🔔 保護者へのお知らせを LINE（塾の公式LINE）かメールで送る。本人からの連絡は保護者にも「本人から連絡がありました」。試しのあいだは LINE をつないだスタッフにだけ届く（SQL kn2・関数 kosotsu-notify）。ko23 は数学の基本動作（PR #143）（もとは ko24・PR #148 を今の main に合わせた）
+const KOSOTSU_VERSION = '20261226ko36';   // ko36: 連絡は担当が ✓ 確認したら送った人へ「確認しました」・9:00 にどちらからも連絡がないときは保護者と本人の両方へ・生徒も LINE をつなげる（SQL kn3・関数 kosotsu-notify v2）。🔔 保護者へのお知らせを LINE（塾の公式LINE）かメールで送る。本人からの連絡は保護者にも「本人から連絡がありました」。試しのあいだは LINE をつないだスタッフにだけ届く（SQL kn2・関数 kosotsu-notify）。ko23 は数学の基本動作（PR #143）（もとは ko24・PR #148 を今の main に合わせた）
 // (ko35) KOSOTSU_VERSION = '20261226ko35';   // ko35: 🏠 寮生の帰宅報告（寮に着いたら押す・帰らない届け・スタッフの一覧・報告がない人を高卒担当と担任にメール）（SQL ry1・関数 kosotsu-dorm-mail）
 // (ko34) KOSOTSU_VERSION = '20261226ko34';   // ko34: スマホで成績の画面が横にはみ出すのを直した（SQL なし）
 // (ko33) KOSOTSU_VERSION = '20261226ko33';   // ko33: 進研の A3 スキャンを左右に分けた大きい画像で AI に渡す（小さい字の読み間違い）・読んだ点の合計が合うかを自動で確かめる・科目名の書き方（SQL なし）
@@ -1488,7 +1488,7 @@ function knMgRender() {
       (c.sender === 'student' && !c.canceled_at && !(m.contacts || []).some(x => x !== c && !x.canceled_at && x.student_id === c.student_id && x.sender === 'parent') ? (m.either && m.either.has(c.student_id) ? kpTag('本人から（本人からでもよい家）', '') : kpTag('本人からだけ（保護者の連絡なし）', 'due')) : '') + '</div>' +
       '<div style="font-size:12px;color:var(--muted);margin-top:2px">' + (c.sender === 'parent' ? '保護者から' : c.sender === 'student' ? '本人から' : 'スタッフ') +
       (c.reason ? '：' + kpEsc(c.reason) : '') + (c.entered_by ? '（' + kpEsc(c.entered_by) + 'が入力）' : '') + '　' + knHM(c.created_at) + '</div>' +
-      (!c.canceled_at && !c.seen_at ? '<button onclick="knSeen(\'' + c.id + '\')" style="' + KP_BTN + ';margin-top:4px">✓ 見ました</button>' : '') +
+      (!c.canceled_at && !c.seen_at ? '<button onclick="knSeen(\'' + c.id + '\')" style="' + KP_BTN + ';margin-top:4px">✓ 確認した' + (c.sender === 'parent' || c.sender === 'student' ? '（' + (c.sender === 'parent' ? '保護者' : '本人') + 'に「確認しました」を送る）' : '') + '</button>' : '') +
       '</div>';
   });
   h += '</div>';
@@ -1569,8 +1569,8 @@ async function kzCall(action, body) {
   } catch (e) { return { ok: false, error: 'network' }; }
 }
 async function kzLoad() {
-  const kind = currentParent ? 'parent' : currentStaff ? 'staff' : '';
-  const id = currentParent ? currentParent.id : currentStaff ? (currentStaff.id || '') : '';
+  const kind = currentParent ? 'parent' : currentStaff ? 'staff' : currentStudent ? 'student' : '';
+  const id = currentParent ? currentParent.id : currentStaff ? (currentStaff.id || '') : currentStudent ? currentStudent.id : '';
   if (!kind || !id) { kzS = { ready: false, linked: false, friend: null }; return kzS; }
   try {
     const r = await sbGet('kosotsu_line_links', 'owner_kind=eq.' + kind + '&owner_id=eq.' + id + '&select=is_friend,linked_at');
@@ -1597,7 +1597,7 @@ async function kzUnlink() {
   if (!confirm('LINE のお知らせをやめますか？')) return;
   const j = await kzCall('unlink'); await kzLoad();
   showToast(j && j.ok ? 'やめました' : kzErr(j), j && j.ok ? 'success' : 'error');
-  if (currentParent) openKzParent(); else if (knMg) knMgRender();
+  if (currentParent || currentStudent) openKzParent(); else if (knMg) knMgRender();
 }
 // LINE ログインからもどってきたとき（?code=…&state=kl_…）
 async function kzFinishFromUrl() {
@@ -1611,20 +1611,21 @@ async function kzFinishFromUrl() {
   await kzLoad();
   if (j && j.ok) {
     kpOverlay(kpHead('🔔 LINE とつながりました', '') + '<div style="padding:14px;font-size:13px;line-height:1.7">' +
-      (currentStaff ? '試しのあいだは、保護者へのお知らせ（本人からの連絡・9:00 の入室確認）が、この LINE にも届きます。' : 'お子さまの欠席・遅刻・早退の連絡（本人から来たとき）や、朝の入室の確認が、この LINE に届きます。') +
+      (currentStaff ? '試しのあいだは、保護者と本人へのお知らせ（本人からの連絡・連絡を確認しました・9:00 にまだ来ていない）が、この LINE にも届きます。' : currentStudent ? '9:00 の時点で入室がないときや、あなたの連絡を塾が確認したときに、この LINE にお知らせが届きます。' : 'お子さまの欠席・遅刻・早退の連絡（本人から来たとき）や、朝の入室の確認が、この LINE に届きます。') +
       (j.friend === false ? '<div style="background:#FDECEA;border:1px solid #F0B8A8;border-radius:10px;padding:8px 10px;margin-top:10px">fit の公式LINE が、まだ友だちに入っていないようです。友だちに追加しないと、お知らせが届きません。</div>' : '') +
       '<button onclick="kzTest()" style="' + KP_BTN_MAIN + ';width:100%;margin-top:12px;min-height:46px">ためしに1通送る</button></div>');
   } else showToast(kzErr(j), 'error');
   return true;
 }
 // 保護者：🔔 お知らせの受け取り方
-async function openKzParent() {
-  if (!currentParent) return;
+async function openKzParent() {   // ko36: 生徒も同じ画面（自分の LINE をつなぐ・届いたお知らせ）
+  if (!currentParent && !currentStudent) return;
+  const kzSid = currentStudent ? currentStudent.id : koKid ? koKid.id : '';
   showLoading('読み込み中...');
   await kzLoad();
   let sends = [], notices = [];
   try {
-    if (koKid) notices = await sbGet('kosotsu_notices', 'student_id=eq.' + koKid.id + '&select=id,kind,body,status,channel,created_at&order=created_at.desc&limit=10') || [];
+    if (kzSid) notices = await sbGet('kosotsu_notices', 'student_id=eq.' + kzSid + (currentStudent ? '&to_who=in.(student,both)' : '&to_who=in.(parent,both)') + '&select=id,kind,body,status,channel,created_at&order=created_at.desc&limit=10') || [];
     if (notices.length) sends = await sbGet('kosotsu_notice_sends', 'notice_id=in.(' + notices.map(n => n.id).join(',') + ')&select=notice_id,channel,ok') || [];
   } catch (e) { notices = []; }
   hideLoading();
@@ -1635,9 +1636,10 @@ async function openKzParent() {
     (kzS.linked ? '<div style="font-size:13px;color:#2F8F56;font-weight:700">✓ つながっています</div>' + (kzS.friend === false ? '<div style="font-size:12px;color:#C0412E;margin-top:4px">fit の公式LINE を友だちに追加してください（追加しないと届きません）</div>' : '') +
       '<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button onclick="kzTest()" style="' + KP_BTN + '">ためしに1通送る</button><button onclick="kzUnlink()" style="' + KP_BTN + '">つなぐのをやめる</button></div>'
       : '<div style="font-size:12.5px;color:var(--muted);line-height:1.6;margin-bottom:10px">LINE でログインして、fit の公式LINE とこのアカウントをつなぎます。</div><button onclick="kzStart()" style="' + KP_BTN_MAIN + ';width:100%;min-height:46px;background:#06C755;border-color:#06C755">LINE でお知らせを受け取る</button>') + '</div>';
-  h += '<div style="' + KP_CARD + '"><div style="font-weight:800;font-size:14px;margin-bottom:6px">✉ メール' + (kzS.linked ? '<span style="font-size:11px;color:var(--muted);font-weight:500">（LINE に届かなかったとき）</span>' : '') + '</div>' +
+  if (currentParent) h += '<div style="' + KP_CARD + '"><div style="font-weight:800;font-size:14px;margin-bottom:6px">✉ メール' + (kzS.linked ? '<span style="font-size:11px;color:var(--muted);font-weight:500">（LINE に届かなかったとき）</span>' : '') + '</div>' +
     '<div style="font-size:13px">' + (pm ? '登録ずみ：' + kpEsc(pm) : '<span style="color:var(--muted)">まだ登録していません</span>') + '</div>' +
     '<button onclick="openKqMail()" style="' + KP_BTN + ';margin-top:8px">' + (pm ? '変える' : '登録する') + '</button></div>';
+  else h += '<div style="' + KP_CARD + ';font-size:12.5px;color:var(--muted);line-height:1.6">LINE をつないでいないときは、塾に登録してあるあなたのメールに届きます。</div>';
   h += '<div style="' + KP_CARD + '"><div style="font-weight:800;font-size:14px;margin-bottom:6px">📜 届いたお知らせ</div>' +
     (notices.length ? notices.map(n => {
       const ss = sends.filter(x => x.notice_id === n.id && x.ok);
@@ -1650,7 +1652,7 @@ async function openKzParent() {
 // スタッフ：自分の LINE（試しのお知らせが届く）
 function kzStaffHtml() {
   return '<div style="' + KP_CARD + '"><div style="font-weight:800;font-size:13px;margin-bottom:4px">💬 自分の LINE をつなぐ（試し用）</div>' +
-    '<div style="font-size:12px;color:var(--muted);line-height:1.6;margin-bottom:8px">試しのあいだは、保護者へのお知らせが保護者には届かず、LINE をつないだスタッフに届きます（どう動くかのチェック用）。</div>' +
+    '<div style="font-size:12px;color:var(--muted);line-height:1.6;margin-bottom:8px">試しのあいだは、保護者と本人へのお知らせ（本人からの連絡・連絡を確認しました・9:00 にまだ来ていない）が、保護者と本人には届かず、LINE をつないだスタッフに届きます（どう動くかのチェック用）。</div>' +
     (kzS.linked ? '<div style="font-size:13px;color:#2F8F56;font-weight:700;margin-bottom:8px">✓ つながっています' + (kzS.friend === false ? '<span style="color:#C0412E">（公式LINE を友だちに追加してください）</span>' : '') + '</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button onclick="kzTest()" style="' + KP_BTN + '">ためしに1通送る</button><button onclick="kzUnlink()" style="' + KP_BTN + '">つなぐのをやめる</button></div>'
       : '<button onclick="kzStart()" style="' + KP_BTN_MAIN + ';background:#06C755;border-color:#06C755">LINE をつなぐ</button>') + '</div>';
 }
@@ -4612,6 +4614,7 @@ function koHome(noHash) {
       koTile('📣', 'お知らせ', '高卒部からのお知らせ。読んだら「確認しました」', 'openKwNews()', { n: koS.kw ? '未読 ' + koS.kw : 0, main: !!koS.kw }) +
       (khReady() ? '' : koTile('🗓', '時間割', koS.tt || '今日の流れ・週・月', 'openKtTimetable()')) +
       koTile('📮', '欠席・遅刻・早退の連絡', '休むとき・遅れるとき・早く帰るときはここから', "knOpenForm('" + currentStudent.id + "','student')") +
+      koTile('🔔', 'お知らせの受け取り方', koS.ln ? 'LINE につないでいます' : '9:00 に入室がないときや、塾が連絡を確認したときのお知らせを LINE で', 'openKzParent()') +   // ko36
       '</div><div class="sec">勉強のアプリ</div><div class="grid">' +   // ko28
       koTile('📐', '数学の基本動作', '公式を見ずに解けるかを確かめる。小テストもここから', '', { href: 'math.html' }) +
       koTile('🧪', '化学の小テスト', 'レベルアップ・まとめて覚える・テキストの範囲でテスト・電気分解の手順', '', { href: 'rika.html?s=chem' }) +
@@ -5110,7 +5113,7 @@ async function koStart() {
   hideLoading();
   if (!r) { koGate('fitアプリでログインしてから開いてください。'); return; }
   if (r.kind === 'staff') { currentStaff = r.row; await loadMyPermissions(); koRoute(); koCounts(); kzFinishFromUrl(); return; }
-  if (r.kind === 'student') { currentStudent = r.row; koRoute(); koStuCounts(); return; }
+  if (r.kind === 'student') { currentStudent = r.row; koRoute(); koStuCounts(); kzFinishFromUrl(); kzLoad().then(z => { koS.ln = z.linked; }); return; }
   if (r.kind === 'parent') {
     currentParent = r.row;
     try { koKids = ((await fitRpc('fit_my_students', {})) || []).filter(x => x && x.school === '高卒'); } catch (e) { koKids = []; }
