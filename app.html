@@ -42274,8 +42274,10 @@ function openClassEdit(classId) {
   if (!cm) { showToast('授業が見つかりません', 'error'); return; }
 
   const subjects = ['英語','国語','数学','理科','社会','その他'];
+  // ks287: 今の値が選ぶ欄にないと（情報・小学部など）、保存しただけで先頭の値に変わってしまうので足す
+  if (cm.subject && subjects.indexOf(cm.subject) === -1) subjects.push(cm.subject);
   const subjOpts = subjects.map(s =>
-    '<option value="' + s + '"' + ((cm.subject === s) ? ' selected' : '') + '>' + s + '</option>'
+    '<option value="' + escapeHtml(s) + '"' + ((cm.subject === s) ? ' selected' : '') + '>' + escapeHtml(s) + '</option>'
   ).join('');
   const catOpts = CLASS_CATEGORIES.map(c =>
     '<option value="' + c.key + '"' + (((cm.category || 'normal') === c.key) ? ' selected' : '') + '>' + c.icon + ' ' + c.label + '</option>'
@@ -42308,6 +42310,7 @@ function openClassEdit(classId) {
         '<select class="form-select" id="cedit-division">' +
           '<option value="高校部"' + ((cm.division === '高校部') ? ' selected' : '') + '>高校部</option>' +
           '<option value="中学部"' + ((cm.division === '中学部') ? ' selected' : '') + '>中学部</option>' +
+          ['小学部'].concat(cm.division && ['高校部', '中学部', '小学部'].indexOf(cm.division) === -1 ? [cm.division] : []).map(d => '<option value="' + escapeHtml(d) + '"' + (cm.division === d ? ' selected' : '') + '>' + escapeHtml(d) + '</option>').join('') +   // ks287
         '</select>' +
         '<div style="font-size:10px;color:var(--muted);margin-top:3px;line-height:1.5">部門を間違えて登録したときはここで直せます。日程・受講生・出欠はそのまま残ります。</div></div>' +
       '<div id="cedit-total-row" style="display:' + totDisplay + ';margin-bottom:14px">' +
@@ -47003,6 +47006,7 @@ async function saveSessionCycle(classId, dateISO, periodStr, isNormal, schoolStr
   if (isNaN(no)) { showToast('回を入力してください', 'error'); return; }
   if (isNaN(y)) { showToast('年度を入力してください', 'error'); return; }
   if (isNormal && (isNaN(m) || m < 1 || m > 12)) { showToast('月を1〜12で入力してください', 'error'); return; }
+  if (!(await cmGuardEditAsync(classId))) return;   // ks287: ほかの人の授業は見るだけ（日程変更・補習の切りかえと同じ）
 
   showLoading('保存中...');
   try {
@@ -47239,7 +47243,7 @@ function openSessionDateEdit(classId, dateISO, periodStr, schoolStr) {
     '<div style="font-size:11px;color:var(--muted);margin-bottom:14px">現在：' + p[1] + '月' + p[2] + '日（' + wd[dt.getDay()] + '）' + (curPeriod != null ? '／' + curPeriod + '限' : '') + '</div>' +
     '<div class="form-label">新しい日付</div>' +
     '<input class="form-input-sm" type="date" id="session-date-new" value="' + dateISO + '" style="width:100%;margin-bottom:14px">' +
-    '<div style="font-size:10px;color:var(--muted);margin-bottom:12px;line-height:1.5">※ 出席の記録がある場合は、その記録も新しい日付の授業として一緒に移動します。</div>' +
+    '<div style="font-size:10px;color:var(--muted);margin-bottom:12px;line-height:1.5">※ 出席の記録・授業報告がある場合は、それも新しい日付の授業として一緒に移動します。</div>' +
     '<button onclick="saveSessionDate(\'' + escapeAttr(classId) + '\',\'' + dateISO + '\',\'' + (curPeriod != null ? curPeriod : '') + '\'' + (schoolStr !== undefined ? ',\'' + escapeAttr(schoolStr || '') + '\'' : '') + ')" style="width:100%;padding:12px;background:linear-gradient(135deg,var(--orange),var(--orange-d));border:none;border-radius:8px;color:#fff;font-size:14px;font-weight:700;cursor:pointer;font-family:\'Noto Sans JP\',sans-serif;margin-bottom:8px">変更する</button>' +
     '<button onclick="document.getElementById(\'session-date-modal\').remove()" style="width:100%;padding:10px;background:transparent;border:none;color:var(--muted);font-size:12px;cursor:pointer;font-family:\'Noto Sans JP\',sans-serif">閉じる</button>' +
     '</div>';
@@ -47269,11 +47273,25 @@ async function saveSessionDate(classId, oldDate, periodStr, schoolStr) {
     await sbPatch('class_sessions', q, { session_date: newDate });
     if (otherSameSlot) showToast('同じ限にほかの学校の回があるため、出席記録は移動していません。必要なら出欠画面で付け直してください', 'info');
     // 出席記録（session_attendance）も同じ日付に移動（存在すれば）
+    let leftMsg = '';   // ks287: 動かせなかったもの
     if (!otherSameSlot) try {
       let aq = 'class_master_id=eq.' + classId + '&session_date=eq.' + oldDate;
       aq += (curPeriod === null) ? '&period=is.null' : '&period=eq.' + curPeriod;
       await sbPatch('session_attendance', aq, { session_date: newDate });
-    } catch (e) { /* session_attendance に該当なし/列違いは無視 */ }
+    } catch (e) { leftMsg = '出席記録'; /* session_attendance に該当なし/列違いは無視 */ }
+    // ks287: 授業報告・授業の動画も新しい日付へ（元の日に残ると「未記入」に見えていた）。
+    //   元の日にまだ同じ授業の回が残るときは、その回の分なので動かさない（報告書は、その学校だけの分なら動かす）
+    try {
+      const sch = repSchool(schoolStr);
+      const base = 'class_master_id=eq.' + classId + '&session_date=eq.' + oldDate;
+      const left = await sbGet('class_sessions', base + '&select=school') || [];
+      const reps = await sbGet('class_reports', base + '&select=id,school') || [];
+      const mv = !left.length ? reps : (sch && !left.some(r => repSchool(r.school) === sch) ? reps.filter(r => repSchool(r.school) === sch) : []);
+      for (const r of mv) {
+        try { await sbPatch('class_reports', 'id=eq.' + r.id, { session_date: newDate }); } catch (e) { leftMsg += (leftMsg ? '・' : '') + '授業報告'; }   // 新しい日にもう報告書がある
+      }
+      if (!left.length) await sbPatch('video_lessons', base, { session_date: newDate });
+    } catch (e) { /* 動かせなくても日程変更は成功させる */ }
     // 変更履歴を記録（誰が・いつ・どの日付→どの日付か）
     try {
       await sbPost('session_change_logs', {
@@ -47287,7 +47305,7 @@ async function saveSessionDate(classId, oldDate, periodStr, schoolStr) {
     } catch (e) { /* create_session_change_logs.sql 未実行でも変更自体は成功させる */ }
     hideLoading();
     const ov = document.getElementById('session-date-modal'); if (ov) ov.remove();
-    showToast('📅 授業日を変更しました', 'success');
+    showToast('📅 授業日を変更しました' + (leftMsg ? '（' + leftMsg + 'は、新しい日にもう入っているため元の日に残しました）' : ''), leftMsg ? 'info' : 'success');
     if (typeof closeStaffCalModal === 'function') closeStaffCalModal();
     if (typeof loadStaffCalendar === 'function') { try { loadStaffCalendar(); } catch (e) {} }
     if (typeof loadStaffHomeCalendar === 'function') { try { loadStaffHomeCalendar(); } catch (e) {} }
@@ -47295,7 +47313,8 @@ async function saveSessionDate(classId, oldDate, periodStr, schoolStr) {
   } catch (e) { hideLoading(); showToast('エラー: ' + (e && e.message ? e.message : e), 'error'); }
 }
 
-function openSessionTimeEdit(classId, dateISO, periodStr, startStr, endStr, schoolStr) {
+async function openSessionTimeEdit(classId, dateISO, periodStr, startStr, endStr, schoolStr) {
+  if (!(await cmGuardEditAsync(classId))) return;   // ks287: ほかの人の授業は見るだけ
   const curPeriod = periodStr === '' ? null : parseInt(periodStr);
   const p = dateISO.split('-').map(Number);
   const wd = ['日','月','火','水','木','金','土'];
@@ -50565,12 +50584,12 @@ async function loadQuizStatusDetail(classId, targetElId, clsNameArg) {
     }
     // 各配信の結果（mini_quiz_results）をまとめて取得（answers=各問◯×も含める）
     const asgIds = assigns.map(a => a.id);
-    const results = await sbGet('mini_quiz_results', 'quiz_assignment_id=in.(' + asgIds.join(',') + ')&select=id,quiz_assignment_id,student_id,correct_count,total_count,answers');
+    const results = await sbGetAll('mini_quiz_results', 'quiz_assignment_id=in.(' + asgIds.join(',') + ')&select=id,quiz_assignment_id,student_id,correct_count,total_count,answers');
     // 各テストセットの問題順（question_id -> 表示番号）をまとめて取得
     const qOrderBySet = {}; // setId -> { question_id: num }
     if (setIds.length) {
       try {
-        const qs = await sbGet('mini_quiz_questions', 'quiz_set_id=in.(' + setIds.join(',') + ')&order=q_order&select=id,quiz_set_id') || [];
+        const qs = await sbGetAll('mini_quiz_questions', 'quiz_set_id=in.(' + setIds.join(',') + ')&order=q_order,id&select=id,quiz_set_id') || [];   // ks287: 1000件をこえても切れないように
         const counter = {};
         qs.forEach(q => {
           const m = qOrderBySet[q.quiz_set_id] || (qOrderBySet[q.quiz_set_id] = {});
