@@ -41,6 +41,14 @@ h2{font-size:15px;margin:22px 0 8px;font-weight:900}
 .hero .v{font-size:30px;font-weight:900;line-height:1.2;font-variant-numeric:tabular-nums}
 .hero .v i{font-style:normal;font-size:14px;margin-left:3px}
 .hero .v.s{font-size:22px;padding-top:6px}
+/* チェックイン（ck） */
+.ck{background:#fff;border:2px solid var(--main);border-radius:20px;padding:14px 16px 16px;margin-bottom:12px}.ck.on{background:var(--main-l)}
+.ckh{display:flex;align-items:center;justify-content:space-between;gap:10px}.ckt{display:block;font-size:18px;font-weight:900;line-height:1.4}.ckh img{width:72px;height:72px;object-fit:contain;border-radius:14px;flex:none;margin:-4px 0}
+.ckc{font-size:28px;font-weight:900;line-height:1.2;font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}.ckc small{display:block;font-size:14px;color:var(--main-d)}
+.ckp{font-size:13px;font-weight:700;color:#355F0E;margin-top:8px}.ckb{height:8px;border-radius:9px;background:#fff;overflow:hidden;margin-top:4px}.ckb div{height:100%;width:0;background:var(--main)}
+.ckr{display:flex;justify-content:space-between;border-top:1px solid var(--border);padding:7px 0;margin-top:8px;font-variant-numeric:tabular-nums}.ckr+.ckr{margin-top:0}
+.ck .ckm{background:#FFF3DC;color:#5E3A04;border-radius:12px;padding:10px 12px;margin-top:10px;font-size:14px}.ck .btn{min-height:48px}.ck .btn:not(.sub){font-size:18px;padding:15px}.ck .btn.sub{margin-top:8px}
+.ckv{position:relative;width:100%;aspect-ratio:1/1;background:#000;border-radius:14px;overflow:hidden}.ckv video{width:100%;height:100%;object-fit:cover}.ckv i{position:absolute;inset:18%;border:3px solid #fff;border-radius:14px}
 .rank{grid-column:1/-1;display:flex;align-items:center;gap:10px;border-top:1px dashed #B9D889;margin-top:8px;padding-top:10px}
 .medal{width:38px;height:38px;border-radius:50%;background:var(--mc);color:#fff;font-weight:900;font-size:18px;display:flex;align-items:center;justify-content:center;flex:none;box-shadow:inset 0 0 0 3px rgba(255,255,255,.55)}
 .rank .bar{height:7px;border-radius:9px;background:#fff;overflow:hidden;margin-top:4px}.rank .bar div{height:100%;background:var(--mc)}
@@ -532,6 +540,7 @@ async function start() {
 async function openAs(row, pv) {
   ME = row; PV = pv; S = fresh();
   shell(); render();
+  ckLoad(true);   // チェックイン（ck）
   await loadAll();
   render();
 }
@@ -808,6 +817,212 @@ function render() {
   $('main').innerHTML = (S.failed ? '<div class="card err" style="margin:0 0 10px">授業を読み込めませんでした。電波の良い場所で開きなおしてください。</div>' : '') + ({ home: vHome, class: vClass, study: vStudy, fit: vFit, me: vMe })[S.tab]();
 }
 
+/* ==== チェックイン／チェックアウト（担当 a・ck） ====
+   決まりは app.html（高校部）と同じ：f i t から100m以内の位置情報か、スタッフが出す「今日の QR」。ポイントは時間割の時間に 30分いるごとに 1pt（サーバーの fit_award_points が上限を確かめる）。
+   表は checkins。いるかどうかは端末のメモではなく表で決める（別のスマホ・スタッフの代理でも同じ画面になる）。締めの時刻は schedule_terms（なければ 21:40）。 */
+const CK_LAT = 33.840737, CK_LNG = 132.770524, CK_RADIUS = 100;   // app.html の FIT_LAT・FIT_LNG・FIT_RADIUS と同じ
+const CK_QR = { 'fit-checkin:annex': 'annex' }, CK_TOKEN = 'fit-checkin-token:';   // app.html の QR_CHECKIN_MAP・QR_TOKEN_PREFIX と同じ
+const ckClock = ts => new Date(new Date(ts).getTime() + 9 * 3600e3).toISOString().slice(11, 16).replace(/^0/, '');
+const ckMin = t => (+String(t).slice(0, 2)) * 60 + (+String(t).slice(3, 5));
+const ckIn = (o, day) => day >= o.start_date && day <= o.end_date && (!o.weekdays || !o.weekdays.length || o.weekdays.indexOf(wdOf(day) || 7) !== -1);
+const ckOpen = c => c && c.rows && c.rows.length && !c.rows[c.rows.length - 1].checkout_time ? c.rows[c.rows.length - 1] : null;
+let ckBusy = false, ckNewId = null;
+function ckSlots(day, ovr) {   // ポイントになる時間（app.html の timetableSlotsForDate と同じ。いつもと同じ日は 0限 8:00〜10:00 も入る）
+  const t = {}; Object.keys(PERIODS).forEach(p => { t[p] = PERIODS[p]; });
+  const seen = {}; (ovr || []).filter(o => ckIn(o, day)).forEach(o => { if (!seen[o.period]) { seen[o.period] = 1; t[o.period] = [String(o.start_time).slice(0, 5), String(o.end_time).slice(0, 5)]; } });
+  if (!Object.keys(t).some(p => !PERIODS[p] || PERIODS[p][0] !== t[p][0] || PERIODS[p][1] !== t[p][1])) t[0] = ['08:00', '10:00'];
+  return Object.keys(t).map(p => [ckMin(t[p][0]), ckMin(t[p][1])]);
+}
+function ckValid(a, b, slots) {   // 時間割の時間にいた分（小数あり）
+  const m = d => { const j = new Date(d.getTime() + 9 * 3600e3); return j.getUTCHours() * 60 + j.getUTCMinutes() + j.getUTCSeconds() / 60; }, x = m(a), y = m(b);
+  return y <= x ? 0 : slots.reduce((t, s) => t + Math.max(0, Math.min(y, s[1]) - Math.max(x, s[0])), 0);
+}
+function ckClose(c, day) { const h = (c.terms || []).filter(t => ckIn(t, day)).sort((a, b) => a.start_date < b.start_date ? -1 : 1).pop(); return h && h.checkout_time ? String(h.checkout_time).slice(0, 5) : '21:40'; }
+const ckLogs = () => sbGet('point_logs', 'student_id=eq.' + ME.id + '&type=eq.checkin&created_at=gte.' + new Date(getTodayJST() + 'T00:00:00+09:00').toISOString() + '&select=points');
+// 今日の記録を読む。first＝画面を開いたとき（押し忘れを締めるのは、app.html と同じくこのときだけ）
+async function ckLoad(first) {
+  const st = S, day = getTodayJST(), was = ckOpen(st.ck), c = Object.assign({ msg: null }, st.ck, { day: day });
+  const g = async (f, d) => { try { return await f() || d; } catch (e) { console.warn(e); return d; } };
+  try {
+    const r = await Promise.all([
+      sbGet('checkins', 'student_id=eq.' + ME.id + '&checkin_date=eq.' + day + '&select=id,created_at,checkout_time,stay_minutes,valid_minutes&order=created_at.asc'),
+      c.ovr || g(() => sbGet('period_time_overrides', 'select=start_date,end_date,weekdays,period,start_time,end_time'), null),
+      c.terms || g(() => sbGet('schedule_terms', 'select=start_date,end_date,weekdays,checkout_time'), null),
+      g(ckLogs, null)
+    ]);
+    if (S !== st) return false;
+    if (first) ckNewId = null;
+    c.rows = r[0] || []; c.ovr = r[1]; c.terms = r[2]; c.pl = r[3]; c.err = false;
+    if (c.rows.some(x => x.id === ckNewId)) ckNewId = null;
+    st.ck = c;
+    if (c.rows.length) st.visit.add(day);
+    if (first && !PV) await ckForgot(st);
+    const now = was && c.rows.find(x => x.id === was.id);
+    if (!first && !ckBusy && now && now.checkout_time && ckMine(st)) setTimeout(() => ckRun('チェックアウトしています...', ckLeave), 0);
+    else if (!first && !ckBusy && now && now.checkout_time) {
+      c.msg = ckClock(now.checkout_time) === ckClose(c, day).replace(/^0/, '') && !now.stay_minutes ? ['時間になったので、チェックアウトになりました', 'ポイントはつきません。次は、帰る前にチェックアウトを押してください。'] : ['スタッフがチェックアウトにしました', ''];
+      if (!PV) try { const m = await fitRpc('fit_my_students', {}); if (m && m[0] && S === st) { ME.points = m[0].points; if (st.tab === 'home') render(); } } catch (e) {}
+    }
+  } catch (e) { console.warn(e); if (S !== st) return false; c.err = true; st.ck = c; }
+  ckDraw();
+  return !c.err;
+}
+async function ckForgot(st) {   // チェックアウトの押し忘れを、その日の締めの時刻・ポイントなしで締める（app.html の checkForgotCheckout と同じ）
+  try {
+    const T = getTodayJST(), n = new Date(Date.now() + 9 * 3600e3), late = n.getUTCHours() * 60 + n.getUTCMinutes() >= ckMin(ckClose(st.ck, T));
+    const l = (await sbGet('checkins', 'student_id=eq.' + ME.id + '&checkout_time=is.null&select=id,checkin_date&order=checkin_date.asc&limit=200') || []).filter(r => r.checkin_date < T || (r.checkin_date === T && late)), done = [];
+    for (const r of l) try {
+      const at = new Date(r.checkin_date + 'T' + ckClose(st.ck, r.checkin_date) + ':00+09:00').toISOString();
+      await sbPatch('checkins', 'id=eq.' + r.id + '&checkout_time=is.null', { checkout_time: at, stay_minutes: 0, valid_minutes: 0 });
+      const x = st.ck.rows.find(y => y.id === r.id); if (x) { x.checkout_time = at; x.stay_minutes = 0; x.valid_minutes = 0; }
+      if (done.indexOf(r.checkin_date) === -1) done.push(r.checkin_date);
+    } catch (e) { console.warn(e); }
+    if (done.length) st.ck.msg = [done.map(mdw).join('、') + ' は、チェックアウトを忘れていました', '自動でチェックアウトにしました。この日のポイントはつきません。次は、帰る前にチェックアウトを押してください。'];
+  } catch (e) { console.warn(e); }
+}
+function ckDraw() { const e = $('ck'); if (e) { e.outerHTML = ckCard(); ckTick(); } }
+function ckSay(t, d) { if (S.ck) S.ck.msg = t ? [t, d || ''] : null; ckDraw(); }
+function ckCard() {   // ホームの上のカード（来たとき → いる間 → 終わったら）
+  const c = S.ck, dis = PV || ckBusy ? ' disabled' : '';
+  const bx = (h, on) => '<section id="ck" class="ck' + (on ? ' on' : '') + '" aria-label="チェックイン">' + h + '</section>';
+  const msg = c && c.msg ? '<div class="ckm" role="alert"><b>' + E(c.msg[0]) + '</b>' + (c.msg[1] ? '<br>' + E(c.msg[1]) : '') + '</div>' : '';
+  const btns = (a, t, q) => '<button class="btn" onclick="' + a + '"' + dis + '>' + t + '</button><button class="btn sub" onclick="ckScan()"' + dis + '>' + q + '</button>';
+  if (!c || (!c.rows && !c.err)) return bx('<b class="ckt">チェックイン</b><div class="mut">今日の記録を確かめています…</div>');
+  if (!c.rows) return bx('<b class="ckt">今日の記録を読み込めませんでした</b><div class="mut">電波の良い場所で、もう一度押してください。</div><button class="btn" onclick="ckLoad(true)">もう一度読み込む</button>');
+  const o = ckOpen(c), T = getTodayJST();
+  if (o) return bx('<div class="ckh"><div><b class="ckt">チェックイン中</b><div class="mut">' + ckClock(o.created_at) + ' から</div></div><div class="ckc" id="ck-t">0:00:00</div></div><div class="ckp" id="ck-p"></div><div class="ckb"><div id="ck-b"></div></div>' + msg
+    + btns('ckOut()', 'チェックアウト', 'QR でチェックアウト') + '<div class="mut" style="margin-top:8px">帰る前に、f i t の中で押してください。<b>' + ckClose(c, T).replace(/^0/, '') + '</b> をすぎると、ポイントがつきません。</div>', true);
+  if (!c.rows.length) return bx('<div class="ckh"><div><b class="ckt">f i t に来たら、チェックイン</b><div class="mut">時間割の時間に 30分いると 1pt</div></div><img src="img/stu_checkin.jpg" alt=""></div>' + msg + btns('ckGps()', 'チェックイン', 'QR でチェックイン'));
+  const p = c.pl ? c.pl.reduce((a, x) => a + (+x.points || 0), 0) : null, sum = c.rows.reduce((a, r) => a + (+r.stay_minutes || 0), 0);
+  return bx('<div class="ckh"><div><b class="ckt">今日の記録</b><div class="mut">おつかれさまでした</div></div><div class="ckc">' + hm(sum) + (p == null ? '' : '<small>+' + p + 'pt</small>') + '</div></div>'
+    + c.rows.map(r => '<div class="ckr"><span>' + ckClock(r.created_at) + '〜' + ckClock(r.checkout_time) + '</span><span>' + hm(+r.stay_minutes || 0) + '</span></div>').join('') + msg + btns('ckGps()', 'もう一度チェックイン', 'QR でチェックイン'));
+}
+function ckTick() {   // 1秒ごと：経過と、あと何分で 1pt か
+  const o = ckOpen(S.ck), t = $('ck-t'); if (!o || !t) return;
+  const a = new Date(o.created_at), n = new Date(Math.max(Date.now(), a.getTime())), s = Math.floor((n - a) / 1000), sl = ckSlots(getTodayJST(), S.ck.ovr), v = ckValid(a, n, sl), j = new Date(n.getTime() + 9 * 3600e3), m = j.getUTCHours() * 60 + j.getUTCMinutes();
+  t.textContent = Math.floor(s / 3600) + ':' + String(Math.floor(s / 60) % 60).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  $('ck-p').textContent = '+' + Math.floor(v / 30) + 'pt　' + (sl.some(x => m >= x[0] && m < x[1]) ? 'あと ' + Math.ceil(30 - v % 30) + '分で +1pt' : '今は休み時間です（ポイントはふえません）');
+  $('ck-b').style.width = (v % 30) / 30 * 100 + '%';
+}
+setInterval(() => { if (ME) ckTick(); }, 1000);
+// 日が変わったとき・スタッフがチェックアウトにしたときに、画面を合わせる
+function ckPoll() { if (ME && S.ck && !ckBusy && !document.hidden && (S.ck.day !== getTodayJST() || ckOpen(S.ck))) { if (S.ck.day !== getTodayJST()) S.ck = null; ckLoad(!S.ck); } }
+setInterval(ckPoll, 30000);
+document.addEventListener('visibilitychange', ckPoll);
+function ckPos() {   // f i t にいるか。いなければ、次にすることを出して false
+  const qr = '位置情報を使わなくても、スタッフに「チェックインの QR」を出してもらえばできます。';
+  return new Promise(ok => {
+    if (!navigator.geolocation) { ckSay('このスマホでは位置情報が使えません', qr); ok(false); return; }
+    navigator.geolocation.getCurrentPosition(p => {
+      const r = x => x * Math.PI / 180, a = Math.sin(r(CK_LAT - p.coords.latitude) / 2) ** 2 + Math.cos(r(p.coords.latitude)) * Math.cos(r(CK_LAT)) * Math.sin(r(CK_LNG - p.coords.longitude) / 2) ** 2, d = 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      if (d <= CK_RADIUS) { ok(true); return; }
+      ckSay('f i t から ' + (d < 1000 ? '約' + Math.round(d) + 'm' : '約' + (d / 1000).toFixed(1) + 'km') + ' はなれています', 'f i t に着いてから押してください。f i t にいるのに出るとき・石井校にいるときは、スタッフに「チェックインの QR」を出してもらってください。'); ok(false);
+    }, e => {
+      if (e.code === 1) ckSay('位置情報が「許可しない」になっています', 'スマホの設定で、このページの位置情報を「許可」にしてから、もう一度押してください。' + qr);
+      else ckSay('今いる場所が分かりませんでした', 'Wi-Fi をオンにして、もう一度押してください。' + qr);
+      ok(false);
+    }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
+  });
+}
+async function ckRun(text, f) {   // 二重押しを止める
+  if (noPV() || ckBusy) return;
+  ckBusy = true; ckSay(''); showLoading(text);
+  try { await f(); } catch (e) { console.warn(e); ckSay('通信がうまくいきませんでした', '電波の良い場所で、もう一度押してください。'); }
+  ckBusy = false; hideLoading(); ckDraw();
+}
+const ckNet = () => ckSay('通信がうまくいきませんでした', '電波の良い場所で、もう一度押してください。何度も出るときは、スタッフに伝えてください。');
+function ckGps() { return ckRun('今いる場所を確かめています...', async () => { if (await ckPos()) await ckEnter('fit'); }); }
+async function ckEnter(loc) {
+  showLoading('チェックインしています...');
+  if (!await ckLoad()) { ckNet(); return; }
+  if (ckOpen(S.ck)) { showToast('もうチェックインしています', 'info'); return; }
+  ckNewId = ckNewId || (window.crypto && crypto.randomUUID ? crypto.randomUUID() : null);   // 電波が切れて押しなおしても、同じ番号なので2行にならない
+  try { await sbPost('checkins', Object.assign(ckNewId ? { id: ckNewId } : {}, { student_id: ME.id, checkin_date: getTodayJST(), location: loc })); }
+  catch (e) { console.warn(e); }   // 返事だけ届かないこともあるので、入ったかどうかは表で確かめる
+  if (!await ckLoad() || !ckOpen(S.ck)) { ckNet(); return; }
+  showToast('チェックインしました。がんばろう！', 'success');
+}
+function ckOut() {
+  const o = ckOpen(S.ck); if (!o || noPV() || ckBusy) return;
+  return ckRun('今いる場所を確かめています...', async () => {
+    if (!await ckPos()) return;
+    hideLoading();
+    const a = new Date(o.created_at), n = new Date();
+    if (confirm('チェックアウトしますか？\n\nいた時間：' + hm(Math.max(0, Math.floor((n - a) / 60000))) + '\nポイント：+' + Math.floor(ckValid(a, n, ckSlots(getTodayJST(), S.ck.ovr)) / 30) + 'pt')) await ckLeave();
+  });
+}
+const ckMine = st => (st.ck.rows || []).find(r => r.checkout_time && (st.ckSent || []).indexOf(new Date(r.checkout_time).getTime()) !== -1);   // このスマホで押したチェックアウト（ポイントはまだ）
+async function ckLeave() {
+  showLoading('チェックアウトしています...');
+  if (!await ckLoad()) { ckNet(); return; }
+  const st = S, c = st.ck; const o = ckOpen(c);
+  if (o) {
+    const a = new Date(o.created_at), n = new Date(Math.max(Date.now(), a.getTime()));
+    (st.ckSent = st.ckSent || []).push(n.getTime());
+    try { await sbPatch('checkins', 'id=eq.' + o.id + '&checkout_time=is.null', { checkout_time: n.toISOString(), stay_minutes: Math.floor((n - a) / 60000), valid_minutes: Math.floor(ckValid(a, n, ckSlots(getTodayJST(), c.ovr))) }); }
+    catch (e) { console.warn(e); }
+    if (!await ckLoad()) { ckNet(); return; }
+    if (ckOpen(st.ck)) { ckNet(); return; }
+  }
+  const r = ckMine(st);
+  if (!r) { showToast('もうチェックアウトになっています', 'info'); return; }
+  st.ckSent = [];   // ここから先（ポイント）は1回だけ
+  const v = +r.valid_minutes || 0, p = Math.floor(v / 30); let got = 0, ok = true;
+  try { await fitRpc('fit_touch_checkin', {}); } catch (e) {}
+  if (p > 0) {
+    const sum = l => l.reduce((x, y) => x + (+y.points || 0), 0), give = () => fitRpc('fit_award_points', { p_type: 'checkin', p_points: p, p_reason: 'チェックアウト（授業時間 ' + v + '分）', p_ref: null });
+    let w = null;
+    try { w = await give(); } catch (e) {
+      try { const d = sum(await ckLogs()) - sum(st.ck.pl); w = d > 0 ? { awarded: d, points: (+ME.points || 0) + d } : await give(); } catch (e2) { ok = false; }   // もうついていたら、もう一度はつけない
+    }
+    if (w) { got = +w.awarded || 0; if (w.points != null) ME.points = w.points; if (st.total != null) st.total += got; }
+  }
+  if (S !== st) return;
+  await ckLoad();
+  if (!ok) st.ck.msg = ['時間は記録しました。ポイントはまだついていません', 'スタッフに「チェックアウトのポイントがついていない」と伝えてください。'];
+  render();
+  showToast('おつかれさまでした' + (got ? '　+' + got + 'pt' : ''), 'success');
+}
+/* QR（app.html と同じ QR・同じ読み取りの部品 jsQR）。QR の中身は URL ではなく文字なので、このページの中で読む */
+function ckJsQr() {
+  return window.jsQR ? Promise.resolve() : new Promise((ok, ng) => { const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js'; s.onload = ok; s.onerror = ng; document.head.appendChild(s); });
+}
+async function ckScan() {
+  if (noPV() || ckBusy) return;
+  const inn = !!ckOpen(S.ck);
+  modal(inn ? 'QR でチェックアウト' : 'QR でチェックイン', '<p class="mut" style="margin:0 0 8px">スタッフが出している QR を、枠の中にうつしてください。</p><div class="ckv"><video id="ck-v" playsinline muted></video><i></i></div><div id="ck-s" role="status" style="margin-top:10px;font-weight:700;text-align:center">カメラを開いています…</div>');
+  const v = $('ck-v'), say = t => { if (v.isConnected) $('ck-s').textContent = t; };
+  let sm = null;
+  try { await ckJsQr(); } catch (e) { say('読み取りの部品を読み込めませんでした。電波の良い場所で、もう一度開いてください。'); return; }
+  try { sm = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }); if (v.isConnected) { v.srcObject = sm; await v.play(); } }
+  catch (e) { if (sm) sm.getTracks().forEach(t => t.stop()); say('カメラを使えませんでした。スマホの設定で、カメラを「許可」にしてください。できないときは、スタッフに「代わりにチェック' + (inn ? 'アウト' : 'イン') + 'してほしい」と伝えてください。'); return; }
+  say('QR を枠に合わせてください');
+  const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
+  const stop = () => { sm.getTracks().forEach(t => t.stop()); };
+  const loop = () => {
+    if (!v.isConnected) { stop(); return; }   // 閉じたらカメラも止める
+    if (v.readyState === v.HAVE_ENOUGH_DATA && v.videoWidth) {
+      cv.width = v.videoWidth; cv.height = v.videoHeight; cx.drawImage(v, 0, 0);
+      const q = window.jsQR(cx.getImageData(0, 0, cv.width, cv.height).data, cv.width, cv.height), raw = q && q.data ? q.data.trim() : '';
+      if (Object.prototype.hasOwnProperty.call(CK_QR, raw) || raw.indexOf(CK_TOKEN) === 0) { stop(); closeModal(); ckRead(raw, inn); return; }
+      if (raw) say('これはチェックインの QR ではありません。スタッフが出している QR を読んでください。');
+    }
+    requestAnimationFrame(loop);
+  };
+  loop();
+}
+function ckRead(raw, inn) {   // inn＝読む前にチェックイン中だったか
+  return ckRun('QR を確かめています...', async () => {
+    if (CK_QR[raw]) {   // 第2教室の貼ってある QR は、チェックインだけ（app.html と同じ）
+      if (inn) ckSay('この QR はチェックイン用です', 'チェックアウトは、「チェックアウト」のボタンか、スタッフが出す今日の QR でしてください。'); else await ckEnter(CK_QR[raw]);
+      return;
+    }
+    if (!await fitRpc('fit_check_qr_token', { p_token: raw.slice(CK_TOKEN.length) })) { ckSay('この QR は使えません（今日のものではないか、作りなおされています）', 'スタッフに「今日のチェックイン QR」を出してもらって、もう一度読んでください。'); return; }
+    if (inn) await ckLeave(); else await ckEnter('fit');
+  });
+}
+/* ==== ここまで チェックイン（ck） ==== */
+
 /* ホーム */
 const RANKS = [['レギュラー', 'R', '#6E9326', [0, 20, 50]], ['シルバー', 'S', '#7C838C', [100, 200, 300]], ['ゴールド', 'G', '#B98A15', [500, 800, 1200]], ['プラチナ', 'P', '#4F86B0', [1500, 2000, 2500]], ['ダイヤモンド', 'D', '#7A64CC', [3000]]];   // 点数は app.html の FIT_RANKS と同じ
 function rankH(total) {
@@ -822,7 +1037,7 @@ function vHome() {
   const T = getTodayJST(), sk = +ME.login_streak || 0;
   const today = S.ses.filter(s => s.session_date === T), next = S.ses.filter(s => s.session_date > T).slice(0, 3), hw = hwNow();
   const closed = id => { try { return localStorage.getItem('fit_notice_closed_' + id) === '1'; } catch (e) { return false; } };
-  return '<div class="hero"><div><div class="l">使えるポイント</div><div class="v">' + (+ME.points || 0).toLocaleString() + '<i>pt</i></div></div><div><div class="l">これまでの合計</div><div class="v s">' + (S.total == null ? '—' : S.total.toLocaleString()) + '<i>pt</i></div></div>'
+  return ckCard() + '<div class="hero"><div><div class="l">使えるポイント</div><div class="v">' + (+ME.points || 0).toLocaleString() + '<i>pt</i></div></div><div><div class="l">これまでの合計</div><div class="v s">' + (S.total == null ? '—' : S.total.toLocaleString()) + '<i>pt</i></div></div>'
     + (sk ? '<div class="mut" style="grid-column:1/-1;color:#6B5327">🔥 連続 ' + sk + ' 日ログイン中</div>' : '') + rankH(S.total || 0) + '</div>'
     + S.nt.filter(n => n.closable === false || PV || !closed(n.id)).map(n => { const u = safeUrl(n.link_url), im = safeUrl(n.image_url) || (/^[\w./-]+$/.test(n.image_url || '') ? n.image_url : ''); return '<div class="nt"><b style="color:#355F0E">📢 お知らせ</b>' + (im ? '<img src="' + E(im) + '" alt="">' : '') + '<div>' + (n.title ? '<b>' + E(n.title) + '</b><br>' : '') + E(n.body || '').replace(/\n/g, '<br>') + '</div>' + (u ? '<a href="' + E(u) + '" target="_blank" rel="noopener">' + E(n.link_label || 'くわしく見る') + ' ›</a>' : '') + (n.closable !== false && !PV ? '<button class="x" onclick="ntClose(' + (+n.id) + ')" aria-label="お知らせを閉じる">✕</button>' : '') + '</div>'; }).join('')
     + '<h2>今日の授業　' + mdw(T) + '</h2>' + box(today.map(s => sesRow(s, true)), '今日の授業はありません。')
