@@ -54968,13 +54968,16 @@ async function loadKomaCount() {
     if (!cid) return;
     (classSessions[cid] || (classSessions[cid] = [])).push(s.session_date);
   });
+  // ks287: まだ来ていない授業は数えない（浪人のコマは今日まで、報告書の未記入はホームの催促と同じ「授業日の次の日から」）
+  const kcToday = getTodayJST();
   const classPlan = {};   // cid -> { plan, unfilled }
   Object.keys(classSessions).forEach(cid => {
     const dates = classSessions[cid];
     let plan = 0, unfilled = 0;
     dates.forEach(d => {
+      if (d > kcToday) return;
       plan++;
-      if (!sessionHasReport[cid + '|' + d]) unfilled++;
+      if (d < kcToday && !sessionHasReport[cid + '|' + d]) unfilled++;
     });
     classPlan[cid] = { plan: plan, unfilled: unfilled };
   });
@@ -54986,7 +54989,7 @@ async function loadKomaCount() {
     if (!sid) return;
     const o = svByStaff[sid] || (svByStaff[sid] = { koma: 0, unfilled: 0 });
     o.koma++;
-    if (!a.report_text || !String(a.report_text).trim()) o.unfilled++;
+    if (a.sv_date <= kcToday && (!a.report_text || !String(a.report_text).trim())) o.unfilled++;   // ks287: 未記入は今日の分まで（コマ数は今までどおり、決まったシフトの数）
   });
 
   // 授業区分の判定：浪人(kosotsu)を最優先で分離 → その他(体験/無料開放/定期テスト対策) → 中学/高校。
@@ -55001,8 +55004,10 @@ async function loadKomaCount() {
   };
 
   // 行を組む（授業を書いた人 ∪ 自習監督が決まった人）
-  const staffIdSet = new Set([...Object.keys(byStaff), ...Object.keys(svByStaff), ...Object.keys(tpByStaff)]);
-  const rows = [...staffIdSet].map(sid => {
+  // ks287: 1件も書いていない人ももれないように、担当の授業があった人も入れる（コマも未記入も0の人は、下で外す）
+  const staffIdSet = new Set([...Object.keys(byStaff), ...Object.keys(svByStaff), ...Object.keys(tpByStaff),
+    ...Object.keys(codeToClassIds).filter(sid => [...codeToClassIds[sid]].some(cid => (classPlan[cid] || {}).plan))]);
+  let rows = [...staffIdSet].map(sid => {
     const myClassIds = codeToClassIds[sid] || new Set();
     const cidSet = new Set(Object.keys(byStaffClass[sid] || {}));
     myClassIds.forEach(cid => { if (classPlan[cid]) cidSet.add(cid); });
@@ -55067,6 +55072,7 @@ async function loadKomaCount() {
       breakdown: breakdown
     };
   });
+  rows = rows.filter(r => r.totalKoma > 0 || r.unfilled > 0 || byStaff[r.staffId] || svByStaff[r.staffId] || tpByStaff[r.staffId]);   // ks287
   // 並び：staff_id 昇順（fit002→fit003→…）。
   rows.sort((a, b) => (a.staffId < b.staffId ? -1 : a.staffId > b.staffId ? 1 : 0));
   _kcRows = rows;
@@ -55083,7 +55089,7 @@ async function loadKomaCount() {
     '</div>' +
     '<div style="flex:1;min-width:120px;background:#EAF2FB;border:1px solid #9CC0E8;border-radius:10px;padding:12px 14px">' +
       '<div style="font-size:12px;color:#1E4276;font-weight:700">実施人数</div>' +
-      '<div style="font-size:26px;font-weight:800;color:#1E4276">' + rows.length + '<span style="font-size:13px;font-weight:700">人</span></div>' +
+      '<div style="font-size:26px;font-weight:800;color:#1E4276">' + rows.filter(r => r.totalKoma > 0).length + '<span style="font-size:13px;font-weight:700">人</span></div>' +
     '</div>' +
     '<div style="flex:1;min-width:120px;background:#FDECEC;border:1px solid #E0A0A0;border-radius:10px;padding:12px 14px">' +
       '<div style="font-size:12px;color:#C0392B;font-weight:700">報告書未記入</div>' +
@@ -55250,14 +55256,14 @@ function kcCsv() {
   if (!canSeeKomaCount()) { showToast('閲覧権限がありません', 'error'); return; }
   if (!_kcRows.length && _kcUnknown === 0) { showToast('先に集計してください', 'info'); return; }
   // dlm37: サマリー表（講師×区分）＋ 授業別内訳 の2部構成。
-  const rows = [['対象月', '講師', 'staff_id', '中学コマ', '高校コマ', 'その他コマ', '自習監督コマ', '合計コマ', '報告書未記入コマ']];
+  const rows = [['対象月', '講師', 'staff_id', '中学コマ', '高校コマ', '浪人コマ', 'その他コマ', '自習監督コマ', '合計コマ', '報告書未記入コマ']];
   _kcRows.forEach(r => {
-    rows.push([_kcMonthLabel, r.name, r.staffId, r.jhsKoma, r.hsKoma, r.otherKoma, r.svKoma, r.totalKoma, r.unfilled]);
+    rows.push([_kcMonthLabel, r.name, r.staffId, r.jhsKoma, r.hsKoma, r.roninKoma || 0, r.otherKoma, r.svKoma, r.totalKoma, r.unfilled]);   // ks287: 浪人コマ
   });
   // 合計行
   const T = (f) => _kcRows.reduce((s, r) => s + (r[f] || 0), 0);
-  rows.push([_kcMonthLabel, '合計', '', T('jhsKoma'), T('hsKoma'), T('otherKoma'), T('svKoma'), T('totalKoma'), T('unfilled')]);
-  if (_kcUnknown > 0) rows.push([_kcMonthLabel, '（実施者未記録・給与対象外）', '', '', '', '', '', _kcUnknown, '']);
+  rows.push([_kcMonthLabel, '合計', '', T('jhsKoma'), T('hsKoma'), T('roninKoma'), T('otherKoma'), T('svKoma'), T('totalKoma'), T('unfilled')]);
+  if (_kcUnknown > 0) rows.push([_kcMonthLabel, '（実施者未記録・給与対象外）', '', '', '', '', '', '', _kcUnknown, '']);
 
   // 授業別内訳（区切り行のあと）
   rows.push([]);
@@ -55265,7 +55271,7 @@ function kcCsv() {
   rows.push(['対象月', '講師', 'staff_id', '区分', '授業名', '受講人数', '反映済みコマ数', '報告書未記入コマ数']);
   _kcRows.forEach(r => {
     (r.breakdown || []).forEach(b => {
-      const div = b.bucket === 'jhs' ? '中学' : b.bucket === 'other' ? 'その他' : '高校';
+      const div = b.bucket === 'jhs' ? '中学' : b.bucket === 'other' ? 'その他' : b.bucket === 'ronin' ? '浪人' : '高校';
       rows.push([_kcMonthLabel, r.name, r.staffId, div, b.name, b.people, b.count, b.unfilled]);
     });
     if (r.svKoma > 0) rows.push([_kcMonthLabel, r.name, r.staffId, '自習', '自習監督（決定シフト）', '', r.svKoma, r.svUnfilled]);
