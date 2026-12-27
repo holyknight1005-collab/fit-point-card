@@ -374,7 +374,7 @@ async function sendSurvey() {
 }
 
 // ---------- スタッフ ----------
-const S = { tab: 'stu', track: '', school: '', q: '', rows: [], stu: [], passed: {} };
+const S = { tab: 'stu', mine: false, home: {}, staffs: {}, track: '', school: '', q: '', rows: [], stu: [], passed: {} };
 async function api(method, path, body, prefer) {
   const r = await fetch(FIT_SB_URL + '/rest/v1/' + path, { method, headers: Object.assign({}, HDR, prefer ? { Prefer: prefer } : {}), body: body ? JSON.stringify(body) : undefined });
   const t = await r.text(); if (!r.ok) throw new Error(r.status + ' ' + t.slice(0, 200)); return t ? JSON.parse(t) : null;
@@ -385,23 +385,30 @@ function schoolOf(s) {
   if (s.division === '高卒部') return /合格|MEDiT/.test(d) ? '' : d;
   return /^(SSS|その他)$/.test(s.school || '') && d ? d : (s.school || '');
 }
+// 高卒生のコース（名簿の「出身校／コース」）。担任が自分のクラスを見つけやすいように、高卒生はコースごとに並べる
+const COURSES = ['合格徹底理系', '合格徹底文系', '合格スパルタ理系', '合格スパルタ文系', 'MEDiT'];
+const courseOf = s => COURSES.find(c => String(s.school_detail || '').includes(c)) || '';
 async function loadStaff() {
   const g = 'or(and(division.eq.高校部,grade.eq.3年),division.eq.高卒部)';
-  const [rows, stu, al] = await Promise.all([
+  const [rows, stu, al, hr, sf] = await Promise.all([
     all('exam_applications?exam_year=eq.' + YEAR + '&select=*&order=created_at,id'),
     all('students?select=id,name,name_kana,school,school_detail,grade,division,is_active&or=(and(is_active.eq.true,' + g + '),and(is_active.eq.false,inactive_reason.eq.卒業,inactive_at.gte.' + (YEAR - 1) + '-04-01,' + g + '))&order=name_kana,id'),
-    all('alumni_results?exam_year=eq.' + YEAR + '&student_id=not.is.null&select=id,student_id,university,faculty,department,kind&order=id')]);
+    all('alumni_results?exam_year=eq.' + YEAR + '&student_id=not.is.null&select=id,student_id,university,faculty,department,kind&order=id'),
+    api('GET', 'kosotsu_homeroom?select=student_id,staff_id').catch(() => []), api('GET', 'staff?select=id,name').catch(() => [])]);
+  S.home = {}; hr.forEach(h => { S.home[h.student_id] = h.staff_id; }); S.staffs = {}; sf.forEach(x => { S.staffs[x.id] = x.name; });
   S.rows = rows; S.passed = {};
   al.forEach(a => (S.passed[a.student_id] = S.passed[a.student_id] || []).push(a));
-  S.stu = stu.map(s => ({ id: s.id, name: s.name, kana: s.name_kana || '', school: schoolOf(s), track: s.division === '高卒部' ? '高卒' : '現役', active: s.is_active }));
+  S.stu = stu.map(s => ({ id: s.id, name: s.name, kana: s.name_kana || '', school: schoolOf(s), track: s.division === '高卒部' ? '高卒' : '現役', course: s.division === '高卒部' ? courseOf(s) : '', active: s.is_active }));
 }
+const isMine = s => !!s.id && S.home[s.id] === staff.id;
+const tannin = s => S.staffs[S.home[s.id]] || '';
 const stuOf = id => S.stu.find(s => s.id === id);
 const label = s => s.name + '（' + [s.track === '高卒' ? '高卒' : '', s.school].filter(Boolean).join('・') + '）';
 const facs = r => [r.faculty, r.department].filter(Boolean).join(' ');
 const pend = () => S.rows.filter(r => !r.student_id);
 const person = r => stuOf(r.student_id) || { name: r.raw_name || '（名簿にない生徒）', school: r.raw_school || '', track: r.track, kana: '' };
 const stTag = s => '<span class="st st-' + esc(s) + '">' + esc(s) + '</span>';
-function okPerson(s) { return (!S.track || s.track === S.track) && (!S.school || groupOf(s) === S.school); }
+function okPerson(s) { return (!S.track || s.track === S.track) && (!S.school || groupOf(s) === S.school) && (!S.mine || isMine(s)); }
 function hit(s, rows) { return !S.q || norm([s.name, s.kana, s.school].concat(rows.map(r => r.university + facs(r))).join(' ')).includes(norm(S.q)); }
 // 学校のボタン：3年生は名簿の学校ごと（小さい学校は「ほかの高校」）、高卒生は1つにまとめる
 const MAIN = ['松山東', '松山南', '松山北', '松山中央', '松山西', '愛大附属', '済美'];
@@ -431,16 +438,19 @@ function draw() {
   $('#tabs').innerHTML = '<div class="pills">' + tabs.map(t => '<button class="pill" data-tab="' + t[0] + '" aria-pressed="' + (S.tab === t[0]) + '">' + t[1] + (t[0] === 'chk' && p ? '<span class="n">' + p + '</span>' : '') + '</button>').join('') + '</div>';
   $$('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; draw(); });
   const gs = MAIN.concat('ほかの高校', '高卒生').map(g => [g, S.stu.filter(s => groupOf(s) === g && (!S.track || s.track === S.track)).length]).filter(x => x[1]);
-  $('#f-sch').innerHTML = '<div class="pills"><button class="pill" data-sch="" aria-pressed="' + !S.school + '">全部の学校</button>' + gs.map(x => '<button class="pill" data-sch="' + x[0] + '" aria-pressed="' + (S.school === x[0]) + '">' + x[0] + ' <span style="opacity:.7">' + x[1] + '</span></button>').join('') + '</div>';
+  const mine = S.stu.filter(isMine).length; if (!mine) S.mine = false;
+  $('#f-sch').innerHTML = '<div class="pills">' + (mine ? '<button class="pill" data-mine aria-pressed="' + S.mine + '">🧑‍🏫 わたしの担任の生徒 <span style="opacity:.7">' + mine + '</span></button>' : '') + '<button class="pill" data-sch="" aria-pressed="' + !S.school + '">全部の学校</button>' + gs.map(x => '<button class="pill" data-sch="' + x[0] + '" aria-pressed="' + (S.school === x[0]) + '">' + x[0] + ' <span style="opacity:.7">' + x[1] + '</span></button>').join('') + '</div>';
+  if (mine) $('[data-mine]').onclick = () => { S.mine = !S.mine; S.school = ''; S.track = ''; $$('#trk .pill').forEach(x => x.setAttribute('aria-pressed', String(!x.dataset.v))); draw(); };
   $$('[data-sch]').forEach(b => b.onclick = () => { S.school = b.dataset.sch; draw(); });
   const L = $('#list'), by = {}; S.rows.forEach(r => { if (r.student_id) (by[r.student_id] = by[r.student_id] || []).push(r); });
   const people = S.stu.filter(s => okPerson(s) && hit(s, by[s.id] || []));
   const empty = t => '<div class="msg">' + t + '</div>';
   if (S.tab === 'stu') {
     const a = people.filter(s => by[s.id] || (s.active && !decided(s))), ng = a.filter(s => by[s.id]);   // まだの人も学校ごとに並べて、その場で入れられるように
-    const secs = MAIN.concat('ほかの高校', '高卒生').map(g => [g, a.filter(s => groupOf(s) === g)]).filter(x => x[1].length);
-    const none = s => '<tr><td class="nw"><b>' + esc(s.name) + '</b> <button class="btn sub small" data-add="' + s.id + '">＋ 大学</button></td><td class="nw">' + esc(s.school) + '</td><td colspan="7" class="mut">まだ' + (S.passed[s.id] ? '（合格ずみ：' + esc(S.passed[s.id].map(x => x.university).join('・')) + '）' : '') + '</td></tr>';
-    const has = s => by[s.id].map((r, i) => '<tr data-id="' + r.id + '"><td class="nw">' + (i ? '' : '<b>' + esc(s.name) + '</b> <button class="btn sub small" data-add="' + s.id + '">＋ 大学</button>') + '</td><td class="nw">' + (i ? '' : esc(s.school)) + '</td>' + rowCells(r) + '</tr>').join('');
+    const secs = MAIN.concat('ほかの高校').map(g => [g, a.filter(s => groupOf(s) === g)]).concat(COURSES.concat('').map(c => ['高卒生：' + (c || 'コースなし'), a.filter(s => s.track === '高卒' && s.course === c)])).filter(x => x[1].length);
+    const nm = s => '<b>' + esc(s.name) + '</b> <button class="btn sub small" data-add="' + s.id + '">＋ 大学</button>' + (tannin(s) ? '<div class="mut">担任 ' + esc(tannin(s)) + '</div>' : '');
+    const none = s => '<tr><td class="nw">' + nm(s) + '</td><td class="nw">' + esc(s.school) + '</td><td colspan="7" class="mut">まだ' + (S.passed[s.id] ? '（合格ずみ：' + esc(S.passed[s.id].map(x => x.university).join('・')) + '）' : '') + '</td></tr>';
+    const has = s => by[s.id].map((r, i) => '<tr data-id="' + r.id + '"><td class="nw">' + (i ? '' : nm(s)) + '</td><td class="nw">' + (i ? '' : esc(s.school)) + '</td>' + rowCells(r) + '</tr>').join('');
     L.innerHTML = !a.length ? empty('見つかりませんでした。') : '<div class="mut" style="margin-top:10px">回答 ' + ng.length + '人・' + ng.reduce((n, s) => n + by[s.id].length, 0) + '校／まだ ' + (a.length - ng.length) + '人</div>' +
       secs.map(x => '<h2 class="sec">' + x[0] + ' <span class="mut">回答 ' + x[1].filter(s => by[s.id]).length + '／' + x[1].length + '人</span></h2><div class="tw"><table><tr><th>生徒</th><th>高校</th>' + HEAD + '</tr>' + x[1].map(s => by[s.id] ? has(s) : none(s)).join('') + '</table></div>').join('');
   } else if (S.tab === 'uni' || S.tab === 'due') {
@@ -490,28 +500,29 @@ function openForm(r, sid) {
     '<label class="lbl">生徒<div style="position:relative"><input class="in" id="m-stu" autocomplete="off" placeholder="名前の一部を打つ" value="' + esc(cur ? label(cur) : r ? r.raw_name : '') + '"' + (lock ? ' disabled' : '') + '><div class="sug" hidden></div></div></label>' + appFields(r || {}) +
     '<div class="lbl">状態</div>' + pills('status', STATUS, r ? r.status : '予定').replace('data-pills', 'data-must data-pills') + '<p class="lead" style="font-size:12px">「合格」にすると、🌸 合格者リストにも足します。</p>' +
     '<label class="lbl">メモ<input class="in" id="m-note" maxlength="200" value="' + esc(r && r.note) + '"></label><div class="err" id="m-err" hidden></div>' +
-    '<div class="pills" style="margin-top:16px"><button class="btn" id="m-ok">保存する</button><button class="btn sub" id="m-no">やめる</button><span style="flex:1"></span>' + (r ? '<button class="btn red" id="m-del">消す</button>' : '') + '</div></div>';
+    '<div class="pills" style="margin-top:16px"><button class="btn" id="m-ok">保存する</button>' + (r ? '' : '<button class="btn sub" id="m-more">保存して、もう1校</button>') + '<button class="btn sub" id="m-no">やめる</button><span style="flex:1"></span>' + (r ? '<button class="btn red" id="m-del">消す</button>' : '') + '</div></div>';
   document.body.append(bg); wireFields(bg);
   if (!lock) { suggest($('#m-stu', bg), findStu, '見つかりません', id => { pick = id; }); $('#m-stu', bg).addEventListener('input', () => { pick = null; }); }
   $('#m-no', bg).onclick = () => bg.remove();
   if (r) $('#m-del', bg).onclick = async () => { if (!confirm(r.university + ' を消しますか？ 元に戻せません。')) return; try { await api('DELETE', 'exam_applications?id=eq.' + r.id); bg.remove(); await reload(); toast('消しました'); } catch (e) { fail(e); } };
-  $('#m-ok', bg).onclick = async () => {
+  const save = async more => {
     const er = $('#m-err', bg), bad = t => { er.textContent = t; er.hidden = false; };
     const d = Object.assign(readFields(bg), { status: pillVal(bg, 'status'), note: $('#m-note', bg).value.trim() || null });
     if (!lock && !pick) return bad('生徒を候補から選んでください。');
     if (!d.university) return bad('大学を入れてください。');
     if (badDate(bg)) return bad('日にちを確かめてください。');
     if (S.rows.some(x => (!r || x.id !== r.id) && x.student_id && x.student_id === pick && ['university', 'faculty', 'department', 'method'].every(k => (x[k] || '') === (d[k] || '')))) return bad('同じ大学・学部・入試区分が、もう入っています。');
-    const b = $('#m-ok', bg); b.disabled = true;
+    const lock2 = v => $$('#m-ok, #m-more', bg).forEach(x => { x.disabled = v; }); lock2(true);
     try {
       if (r) await api('PATCH', 'exam_applications?id=eq.' + r.id, Object.assign(d, { updated_at: new Date().toISOString() }));
       else await api('POST', 'exam_applications', Object.assign(d, { exam_year: YEAR, student_id: pick, track: stuOf(pick).track, source: 'staff', staff_id: staff.staff_id || null }), 'return=minimal');
-    } catch (e) { b.disabled = false; return bad('保存できませんでした。もう一度押してください。'); }
+    } catch (e) { lock2(false); return bad('保存できませんでした。もう一度押してください。'); }
     let msg = '保存しました';
     if (d.status === '合格' && pick && (!r || r.status !== '合格')) { try { msg = await addPass(stuOf(pick), d) ? '保存して、合格者リストにも足しました' : '保存しました（合格者リストにはもう入っています）'; } catch (e) { msg = '保存しました。合格者リストには足せなかったので、アプリから入れてください'; } }
     else if (r && r.status === '合格' && d.status !== '合格') msg = '保存しました。合格者リストの分は、アプリで直してください';
-    bg.remove(); await reload(); toast(msg);
+    bg.remove(); await reload(); toast(msg); if (more) openForm(null, pick);
   };
+  $('#m-ok', bg).onclick = () => save(false); if (!r) $('#m-more', bg).onclick = () => save(true);
 }
 async function addPass(s, d) {
   const have = await api('GET', 'alumni_results?exam_year=eq.' + YEAR + '&student_id=eq.' + s.id + '&select=university,faculty,department');
@@ -550,6 +561,9 @@ async function exportXlsx() {
   if (new URLSearchParams(location.search).get('a') === '1') return renderSurvey();
   let net = false;
   try { const me = await fitResume(); if (me && me.kind === 'staff') staff = me.row; } catch (e) { net = true; }
+  const tk = new URLSearchParams(location.search).get('t') === 'k';   // 担任に送るリンク（?t=k）：高卒生だけの一覧で開く
+  if (tk) S.track = '高卒';
+  if (!staff && !net && tk) { $('#app').innerHTML = '<div class="card"><b>スタッフ用のページです。</b><p class="lead">先に fitアプリにログインしてから、このリンクをもう一度開いてください。</p><p><a class="btn" href="app.html">fitアプリへ</a></p></div>'; return; }
   if (!staff && !net) return renderSurvey();
   if (staff) { try { await loadStaff(); return renderStaff(); } catch (e) {} }
   $('#app').innerHTML = '<div class="card"><b>読み込めませんでした。</b><p class="lead">少し待ってから、このページを開き直してください。</p><p><a class="btn" href="app.html">fitアプリへ</a></p></div>';
