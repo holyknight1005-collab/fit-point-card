@@ -7606,7 +7606,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261229ks299';   // ks299: 📣 授業の連絡を、先生と生徒みんなが1つのトークでやりとりする形に。生徒を選んで作る「連絡グループ」・名簿を貼って一気に入れる（SQL cm3）
+const APP_VERSION = '20261229ks300';   // ks300: トークの「LINE でも知らせる」は最初は外しておき、先生が必要なときだけ付ける。トークの読み直しを軽く（新しい50件・新しい書きこみがあるときだけ）（SQL なし）
+// (ks299) const APP_VERSION = '20261229ks299';   // ks299: 📣 授業の連絡を、先生と生徒みんなが1つのトークでやりとりする形に。生徒を選んで作る「連絡グループ」・名簿を貼って一気に入れる（SQL cm3）
 // (ks298) const APP_VERSION = '20261229ks298';   // ks298: 小学部のスクパス照合から、上場さんに確認を送って答えをもらう（fit kids の「🧾 請求の確認」・ToDo・LINE）・月ごとの「照合を完了」・読み直した CSV にない請求を外す（SQL kb1・関数 kubs-line・Junki 12/27・12/29）
 // (ks297) const APP_VERSION = '20261228ks297';   // ks297: 代表モードに「田尾先生 特設ページ」（tao.html）への入口。代表のアカウントのときだけ、ホームの一番上と ☰ メニューに出す（SQL なし）
 // (ks296) const APP_VERSION = '20261228ks296';   // ks296: 授業ごとの連絡。先生が「💬 生徒からの連絡」→「📣 授業のみんなに連絡を送る」で送ると、その授業を受けている生徒のホームに出る。既読・👍 わかりました・先生だけに返事。LINE にも届ける準備（SQL cm1・関数 class-notify）
@@ -8831,6 +8832,7 @@ const HELP_ARTICLES = [
       'ホームの上の<b>「💬 生徒からの連絡」</b>→<b>「💬 授業・グループのトーク」</b>を押します（使える人にだけ出ます）。',
       '自分の授業が並びます。生徒を自分で選ぶときは<b>「＋ グループを作る」</b>。<b>「📋 名簿を貼って一気に入れる」</b>なら、エクセルなどの名簿をまとめて入れられます。',
       '先生が書くとトークが始まり、生徒のアプリのホームに出ます。生徒の返事も同じトークに入り、みんなに見えます。',
+      '急ぎや大事な連絡は<b>「LINE でも知らせる」</b>を付けて送ると、LINE をつないだ生徒の LINE にも届きます（LINE の準備ができてから出ます）。',
       '<b>「読んだ人」</b>を押すと、まだ読んでいない生徒の名前が見られます。'
     ],
     tips: ['授業のトークに入る生徒は、受講登録から決まります。受講が終わった生徒には見えなくなります。', '困る書きこみは、その授業の先生が「取り消す」で消せます。', 'みんなに見えるので、1人だけのことは書かないでください。生徒は「先生だけに連絡する」も使えます。'],
@@ -10082,9 +10084,9 @@ async function staffMsgBadge() {
 }
 // ===== ks296・ks299: 授業・グループのトーク（表 class_msgs・関数 fit_cls_〜・SQL cm3・LINE は関数 class-notify） =====
 //   送る相手＝その授業を今受けている生徒（受講登録からサーバーが決める）。またはグループに入れた生徒。先生が1回書くとトークが始まり、生徒みんなも書ける。
-//   LINE に行くのは先生の連絡だけ（生徒の書きこみまで送ると通数が足りない）。先生だけに言いたいことは「先生に連絡」へ
+//   LINE に行くのは、先生が「LINE でも知らせる」を付けた連絡だけ（生徒の書きこみまで送ると通数が足りない）。先生だけに言いたいことは「先生に連絡」へ
 //   送れる人・LINE のオンオフは class_msg_settings。SQL の前・権限のない人には、ボタンを出さない
-const CLSM = { list: [], cid: null, rooms: [], un: {}, seen: {}, sig: '', staff: false, can: null, line: null, busy: false };
+const CLSM = { list: [], cid: null, rooms: [], un: {}, seen: {}, lim: 50, tick: 0, sig: '', staff: false, can: null, line: null, busy: false };
 const CLSM_BTN2 = 'border:1.5px solid #EFE4D3;background:#fff;color:#8A5A1E;border-radius:999px;padding:6px 12px;font-size:12px;font-weight:800;cursor:pointer;font-family:inherit';
 function clsmErr(e) {
   const t = String(e && e.message || '').replace(/^rpc \S+ \d+ /, '');
@@ -10136,25 +10138,32 @@ async function clsmRoom(cid) {
     (gr && c.mine ? '<button onclick="clsmGroupEdit(\'' + escapeHtml(cid) + '\')" style="' + CLSM_BTN2 + ';margin-top:8px">メンバー・名前を直す</button>' : '') +
     '<div id="smsg-thread" style="margin-top:10px;height:44vh;overflow:auto;background:#FBF6EE;border-radius:12px;padding:8px 10px;font-size:13px">読み込み中…</div>' +
     '<textarea id="clsm-body" maxlength="2000" rows="3" placeholder="例：次回は教室が2階に変わります" style="' + FITPW_IN + ';resize:vertical;margin-top:10px"></textarea>' +
-    (c.line_on ? '<label style="display:flex;align-items:center;gap:7px;font-size:13px;margin-top:8px;cursor:pointer"><input type="checkbox" id="clsm-line" checked style="width:17px;height:17px;margin:0">LINE にも送る<span style="margin-left:auto;font-size:11px;color:var(--muted)">LINE ' + c.on_line + '人・アプリだけ ' + (c.students - c.on_line) + '人</span></label>' : '') +
+    (c.line_on ? '<label style="display:flex;align-items:center;gap:7px;font-size:13px;margin-top:8px;cursor:pointer"><input type="checkbox" id="clsm-line" style="width:17px;height:17px;margin:0">LINE でも知らせる<span style="margin-left:auto;font-size:11px;color:var(--muted)">LINE ' + c.on_line + '人・アプリだけ ' + (c.students - c.on_line) + '人</span></label>' : '') +
     fitPwMsg('fitpw-msg') + '<button id="clsm-send" style="' + FITPW_BTN + ';margin-top:8px" onclick="clsmSend()">生徒' + c.students + '人に送る</button>' +
     '<div style="font-size:11px;line-height:1.6;color:var(--muted);margin-top:8px">書いたことは、先生と生徒みんなに見えます。1人だけのことは書かないでください。</div>' +
     '<button onclick="clsmOpen()" style="margin-top:8px;border:none;background:none;color:#E8730C;font-size:13px;font-weight:800;cursor:pointer;font-family:inherit">‹ 一覧へ</button>');
-  CLSM.sig = ''; CLSM.staff = true; await clsmLoad(true);
-  smsgStartPoll(clsmLoad);
+  CLSM.sig = ''; CLSM.lim = 50; CLSM.staff = true; await clsmLoad(true);
+  smsgStartPoll(clsmPoll);
+}
+// 開いているあいだの見直し：15秒ごとに未読の数だけ見て、新しい書きこみがあれば読み直す。既読や取り消しは1分ごと（通信量をおさえる）
+async function clsmPoll() {
+  const cid = CLSM.cid;
+  if (++CLSM.tick % 4 === 0) return clsmLoad();
+  if (CLSM.staff) { await clsmStaffUnread(); if (CLSM.un[cid] && CLSM.cid === cid) clsmLoad(); }
+  else { await clsmStuRefresh(); const r = CLSM.rooms.find(function (x) { return x.id === cid; }); if (r && r.unread && CLSM.cid === cid) clsmLoad(); }
 }
 // トークの中身（先生・生徒 どちらの画面も同じ）
 async function clsmLoad(down) {
   const cid = CLSM.cid, staff = CLSM.staff;
   let rows;
-  try { rows = (await fitRpc('fit_cls_talk', { p_room: cid }) || []).slice().sort(function (a, b) { return a.id - b.id; }); }
+  try { rows = (await fitRpc('fit_cls_talk?limit=' + CLSM.lim, { p_room: cid }) || []).slice().sort(function (a, b) { return a.id - b.id; }); }
   catch (e) { const b = document.getElementById('smsg-thread'); if (b && !CLSM.sig) b.textContent = '読み込めませんでした'; return; }
   const box = document.getElementById('smsg-thread');
   if (!box || CLSM.cid !== cid) return;
   const sig = JSON.stringify(rows); if (sig === CLSM.sig) return;   // 変わっていなければ描き直さない
   CLSM.sig = sig;
   const end = down === true || box.scrollHeight - box.scrollTop - box.clientHeight < 80, y = box.scrollTop;
-  box.innerHTML = rows.length ? rows.map(function (m) { return clsmBubble(m, staff); }).join('') : '<div style="text-align:center;color:var(--muted);font-size:12px;padding:16px 0">まだ書きこみはありません</div>';
+  box.innerHTML = (rows.length >= CLSM.lim && CLSM.lim < 200 ? '<button onclick="CLSM.lim=200;clsmLoad()" style="' + CLSM_BTN2 + ';display:block;margin:4px auto">前の書きこみを見る</button>' : '') + (rows.length ? rows.map(function (m) { return clsmBubble(m, staff); }).join('') : '<div style="text-align:center;color:var(--muted);font-size:12px;padding:16px 0">まだ書きこみはありません</div>');
   if (end) smsgScrollEnd(); else box.scrollTop = y;
   if (staff) {
     const last = rows.filter(function (m) { return !m.is_staff; }).pop();
@@ -10205,7 +10214,8 @@ async function clsmSend() {
     const m = document.getElementById('fitpw-msg'); if (m) m.style.display = 'none';
     showToast('送りました', 'success');
     await clsmLoad(true);
-    if (ln && ln.checked) setTimeout(function () { if (CLSM.cid === cid) clsmLoad(); }, 4000);   // LINE の結果
+    const toLine = !!(ln && ln.checked); if (ln) ln.checked = false;   // 次の連絡は、また先生が決める
+    if (toLine) setTimeout(function () { if (CLSM.cid === cid) clsmLoad(); }, 4000);   // LINE の結果
   } catch (e) { fitPwShow('fitpw-msg', '送れませんでした：' + clsmErr(e)); }
   finally { CLSM.busy = false; if (btn) btn.disabled = false; }
 }
@@ -10356,8 +10366,8 @@ async function clsmStuRefresh() {   // ホームのカードと赤い数字
 }
 function clsmLineBox() {
   const l = CLSM.line; if (!l || !l.on) return '';
-  return l.linked ? '<div style="font-size:11.5px;margin:10px 0">✅ 先生の連絡は LINE にも届きます　<a href="#" onclick="clsmLineOff(this);return false" style="color:#8A7A66">やめる</a></div>'
-    : '<button onclick="clsmLineStart(this)" style="width:100%;padding:11px;border:none;border-radius:12px;background:#06C755;color:#fff;font-size:14px;font-weight:800;cursor:pointer;font-family:inherit;margin:10px 0">先生の連絡を LINE でも受け取る</button>';
+  return l.linked ? '<div style="font-size:11.5px;margin:10px 0">✅ 大事な連絡は LINE にも届きます　<a href="#" onclick="clsmLineOff(this);return false" style="color:#8A7A66">やめる</a></div>'
+    : '<button onclick="clsmLineStart(this)" style="width:100%;padding:11px;border:none;border-radius:12px;background:#06C755;color:#fff;font-size:14px;font-weight:800;cursor:pointer;font-family:inherit;margin:10px 0">大事な連絡を LINE でも受け取る</button>';
 }
 async function clsmStuOpen(list) {   // トークが1つだけなら、すぐ開く
   if (!currentStudent || clsmDemo()) return;
@@ -10375,7 +10385,7 @@ async function clsmStuOpen(list) {   // トークが1つだけなら、すぐ開
 }
 async function clsmStuRoom(id) {
   const r = CLSM.rooms.find(function (x) { return x.id === id; }); if (!r) return;
-  CLSM.cid = id; CLSM.sig = ''; CLSM.staff = false;
+  CLSM.cid = id; CLSM.sig = ''; CLSM.lim = 50; CLSM.staff = false;
   fitPwModal(fitPwHead((r.grp ? '👥 ' : '💬 ') + escapeHtml(r.name || '')) + (CLSM.rooms.length === 1 ? clsmLineBox() : '') +
     '<div id="smsg-thread" style="margin-top:10px;height:48vh;overflow:auto;background:#FBF6EE;border-radius:12px;padding:8px 10px;font-size:13px">読み込み中…</div>' +
     '<textarea id="clsm-body" maxlength="1000" rows="2" placeholder="みんなに見えるトークに書く" style="' + FITPW_IN + ';resize:vertical;margin-top:10px"></textarea>' +
@@ -10384,7 +10394,7 @@ async function clsmStuRoom(id) {
     '<div style="display:flex;margin-top:6px">' + (CLSM.rooms.length > 1 ? '<button onclick="clsmStuOpen(true)" style="border:none;background:none;color:#E8730C;font-size:13px;font-weight:800;cursor:pointer;font-family:inherit;padding:4px 0">‹ 一覧へ</button>' : '') +
     '<button onclick="clsmReply()" style="margin-left:auto;border:none;background:none;color:#2C5FA8;font-size:12.5px;font-weight:800;cursor:pointer;font-family:inherit;padding:4px 0">先生だけに連絡する ›</button></div>');
   await clsmLoad(true);
-  smsgStartPoll(clsmLoad);
+  smsgStartPoll(clsmPoll);
 }
 async function clsmSay() {
   const ta = document.getElementById('clsm-body'), btn = document.getElementById('clsm-send'), t = ((ta || {}).value || '').trim(), cid = CLSM.cid;
