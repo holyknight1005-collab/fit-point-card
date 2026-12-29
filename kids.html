@@ -356,7 +356,8 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「保護者・生徒情報管理」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261227kd67';   // kd67：シフトの公開のあとに★を直したら、教室の担当コーチ・配置スタッフ数にもすぐ入る（SQL bd1・Junki 12/27）
+const KD_VERSION = '20261229kd68';   // kd68：教室に「🧾 請求の確認」（太田さんがスクパス照合から送った確認に、教室の管理者が答える。SQL kb1・kids.html#bill でここが開く・Junki 12/29）
+// (kd67) const KD_VERSION = '20261227kd67';   // kd67：シフトの公開のあとに★を直したら、教室の担当コーチ・配置スタッフ数にもすぐ入る（SQL bd1・Junki 12/27）
 // (kd66) const KD_VERSION = '20261227kd66';   // kd66：総点検の「中・低」の直し（振替の権利・日程の申請・休会と退会・イベントの年またぎ・お知らせの文など。SQL kc13）
 // (kd65) const KD_VERSION = '20261227kd65';   // kd65：名簿と月間日程の「メモ（スタッフだけ）」を、保護者が読めない表 kc_staff_notes から読む（SQL sec11）
 // (kd64) KD_VERSION = '20261226kd64';   // kd64：登録の申請の承認で、同じメールの保護者がもういて名前がちがうときは、つなぐ前に止める（SQL sec9）
@@ -1145,6 +1146,7 @@ async function viewStaff() {
   }
   // kd14：使えるタブの先頭にそろえる（教室だけの人は 🏊 教室）
   const can = { fam: PERM.viewFam, slot: PERM.viewSlots, cls: PERM.viewCls, ev: true, sf: PERM.viewSf, stf: PERM.viewStf };
+  if (location.hash === '#bill' && PERM.classAdmin) { TAB = 'cls'; KC.view = 'bill'; try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {} }   // kd68：ToDo・LINE から
   if (!can[TAB]) TAB = ['fam', 'slot', 'cls', 'sf', 'stf'].find(t => can[t]);
   renderStaff();
 }
@@ -2548,6 +2550,8 @@ async function paneCls() {
   const pane = $('#pane');
   try { await kcLoad(); }
   catch (e) { pane.innerHTML = '<div class="card"><div class="msg bad" style="display:block;margin-top:0">教室の表を読めませんでした（SQL kc1 がまだかもしれません）。</div><div class="muted" style="word-break:break-all;margin-top:6px">' + esc(e.message) + '</div></div>'; return; }
+  await kcAsksLoad();   // kd68
+  if (KC.view === 'bill') { if (KC.asks) return paneClsBill(); KC.view = 'roster'; }
   if (KC.view === 'month') return paneClsMonth();   // kd16
   if (KC.view === 'req') return paneClsReq();   // kd25
   if (KC.view === 'att') return paneClsAtt();   // kd26
@@ -3635,7 +3639,41 @@ function kcMakeupReqWire(done) {
   });
   pane.querySelectorAll('[data-kcmo]').forEach(b => b.onclick = () => { const c = KC.mk.cr.find(x => x.id === b.dataset.kcmo); if (c) kcStaffMakeup(c, true, done); });
 }
-function kcSubTabs() { return '<div class="tabs">' + [['roster', '👦 生徒名簿'], ['month', '🗓 月間日程'], ['req', '✅ 受講申請'], ['att', '📋 出欠管理'], ['cred', '🎫 振替権利']].map(t => '<button class="tab' + ((KC.view || 'roster') === t[0] ? ' on' : '') + '" data-kcv="' + t[0] + '">' + t[1] + '</button>').join('') + '<button class="tab" id="kc-guide" style="margin-left:auto">📖 教室の使い方</button></div>'; }
+// ===== kd68：🧾 請求の確認（SQL kb1）。app.html の小学部のスクパス照合で太田さんが送った確認に、教室の管理者が答える =====
+const KC_ANS = [['app', '申請が正しい', '太田さんがスクパスの請求を直します'], ['bill', '請求が正しい', '「✅ 受講申請」で申請を直してください'], ['checking', '保護者に確認中', 'あとで、もう一度答えてください'], ['other', 'そのほか', 'ひとことに書いてください']];
+function kcAskOpen() { return (KC.asks || []).filter(a => a.status === 'open').length; }
+async function kcAsksLoad() {
+  KC.asks = null;   // 管理者でない人・SQL kb1 がまだのときは、タブを出さない
+  if (!PERM.classAdmin) return;
+  try { KC.asks = await api('kubs_asks?select=*&order=bill_month.desc,asked_at&limit=500') || []; } catch (e) {}
+}
+function paneClsBill() {
+  const pane = $('#pane'), open = KC.asks.filter(a => a.status === 'open'), rest = KC.asks.filter(a => a.status !== 'open');
+  const ans = a => (KC_ANS.find(x => x[0] === a.answer) || [])[1] || '';
+  const row = a => '<div class="fam" data-ask="' + esc(a.id) + '"><div class="fam-h"><b>' + esc(a.student_name) + '</b><span class="muted">' + esc(a.grade || '') + '</span><span class="chip blue">' + kcMonthLabel(a.bill_month) + '</span>' +
+      (a.status === 'done' ? '<span class="chip" style="background:#E6F6EC;color:#1E7A43">済</span>' : a.answer ? '<span class="chip" style="background:#FFF4E0;color:#A0610A">' + esc(ans(a)) + '</span>' : '') + '</div>' +
+    '<div style="line-height:1.8">受講申請：' + esc(a.app_text || 'なし') + '<br>スクパスの請求：<b>' + (a.amount == null ? 'なし' : Number(a.amount).toLocaleString() + '円') + '</b>' +
+      (a.issue_text ? '<br><span style="color:#A0610A">' + esc(a.issue_text) + '</span>' : '') + (a.note ? '<br>太田さんから：<b>' + esc(a.note) + '</b>' : '') + '</div>' +
+    (a.status === 'done' ? (a.answer_note ? '<div class="muted">' + esc(a.answer_note) + '</div>' : '') :
+      '<input class="in" maxlength="300" data-asknote placeholder="ひとこと（なくてもよい）" value="' + esc(a.answer_note || '') + '" style="margin-top:8px">' +
+      '<div class="row" style="margin-top:8px;flex-wrap:wrap">' + KC_ANS.map(x => '<button class="btn ' + (a.answer === x[0] ? 'sun' : 'ghost') + ' sm" data-askans="' + x[0] + '" title="' + esc(x[2]) + '">' + x[1] + '</button>').join('') + '</div>') + '</div>';
+  pane.innerHTML = kcSubTabs() + '<div class="card"><h2 style="margin:0">🧾 請求の確認</h2><div class="muted" style="margin-top:6px;line-height:1.7">スクパスの請求と受講申請が合わない子について、太田さんからの確認です。1人ずつ答えてください。答えは太田さんの画面に出ます。<br>' +
+      KC_ANS.slice(0, 3).map(x => '<b>' + x[1] + '</b>：' + x[2]).join('<br>') + '</div></div>' +
+    (open.length ? '<div class="card"><h2 style="margin-top:0">答えていないもの（' + open.length + '件）</h2>' + open.map(row).join('') + '</div>' : '<div class="card center"><b>✅ 答え待ちはありません</b></div>') +
+    (rest.length ? '<div class="card"><h2 style="margin-top:0">答えたもの</h2>' + rest.slice(0, 60).map(row).join('') + '</div>' : '');
+  kcSubWire();
+  pane.querySelectorAll('[data-askans]').forEach(b => b.onclick = async () => {
+    const box = b.closest('[data-ask]'), y = window.scrollY; box.querySelectorAll('button').forEach(x => { x.disabled = true; });
+    try { await rpc('kubs_ask_answer', { p_id: box.dataset.ask, p_answer: b.dataset.askans, p_note: box.querySelector('[data-asknote]').value }); }
+    catch (e) { box.querySelectorAll('button').forEach(x => { x.disabled = false; }); return openOv('<div class="center"><div style="line-height:1.7">' + esc(e.message) + '</div><button class="btn wide" style="margin-top:14px" onclick="closeOv()">とじる</button></div>'); }
+    // ほかの子に書きかけのひとことは残す
+    const memo = {}; pane.querySelectorAll('[data-ask]').forEach(x => { const i = x.querySelector('[data-asknote]'); if (i && x !== box) memo[x.dataset.ask] = i.value; });
+    await kcAsksLoad(); if (!KC.asks) return paneCls(); paneClsBill();
+    pane.querySelectorAll('[data-ask]').forEach(x => { const i = x.querySelector('[data-asknote]'); if (i && memo[x.dataset.ask] != null) i.value = memo[x.dataset.ask]; });
+    window.scrollTo(0, y);
+  });
+}
+function kcSubTabs() { return '<div class="tabs">' + [['roster', '👦 生徒名簿'], ['month', '🗓 月間日程'], ['req', '✅ 受講申請'], ['att', '📋 出欠管理'], ['cred', '🎫 振替権利']].concat(KC.asks ? [['bill', '🧾 請求の確認' + (kcAskOpen() ? '（' + kcAskOpen() + '）' : '')]] : []).map(t => '<button class="tab' + ((KC.view || 'roster') === t[0] ? ' on' : '') + '" data-kcv="' + t[0] + '">' + t[1] + '</button>').join('') + '<button class="tab" id="kc-guide" style="margin-left:auto">📖 教室の使い方</button></div>'; }
 function kcSubWire() { tabsShow(); $('#pane').querySelectorAll('[data-kcv]').forEach(b => b.onclick = () => { KC.view = b.dataset.kcv; paneCls(); }); const g = $('#kc-guide'); if (g) g.onclick = () => guideOpen(0, 'cls'); guideClsMaybe(); }
 
 // 保護者：お子さまの教室の、公開した月の日程（kd16）。表がまだないとき・教室の子でないときは何も出さない
