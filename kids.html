@@ -51,6 +51,21 @@ h3{font-size:15px;margin:0 0 6px;font-weight:900}
 .tab{border:1.5px solid var(--line);background:#fff;border-radius:999px;padding:8px 14px;font-weight:700;cursor:pointer;white-space:nowrap;font-size:14px}
 .tab.on{background:var(--blue);border-color:var(--blue);color:#fff}
 .fam{border:1.5px solid var(--line);border-radius:16px;padding:12px 14px;margin-bottom:10px;background:#fff}
+.askt{border:1.5px solid var(--line);border-radius:12px;overflow:hidden;font-size:13.5px;line-height:1.45}
+.askr{display:grid;grid-template-columns:minmax(110px,1.1fr) minmax(130px,1.5fr) 62px 68px 148px;gap:0 8px;align-items:center;padding:4px 10px;border-top:1px solid var(--line);background:#fff}
+.askr:nth-child(even){background:#F3F6FA}
+.askr:first-child{border-top:0}
+.askr.hd{background:var(--ink);color:#fff;font-size:12px;font-weight:700}
+.askr.off{color:var(--muted)}
+.askr .yen{text-align:right}
+.askr .rm .sp{display:none}
+.askr .ab{display:flex;gap:4px;justify-content:flex-end;align-items:center}
+.askr .ab button{border:1.5px solid var(--line);background:#fff;border-radius:8px;min-height:34px;padding:2px 8px;font-size:12.5px;font-weight:700;cursor:pointer;white-space:nowrap}
+.askr .ab button.on{background:#2E7D32;border-color:#2E7D32;color:#fff}
+.askr .ab button:disabled{opacity:.5}
+.askr .nt{grid-column:1/-1;font-size:12px;color:#8A5208}
+.askr .pn{grid-column:1/-1;padding:6px 0 8px}
+@media(max-width:600px){.askr{grid-template-columns:1fr 54px 136px;gap:0 6px;padding:4px 8px}.askr.hd{display:none}.askr .nm{grid-column:1;grid-row:1}.askr .yen{grid-column:2;grid-row:1;font-size:12.5px;white-space:nowrap}.askr .rm{grid-column:1/3;grid-row:2;font-size:12px}.askr .rm .sp{display:inline}.askr .cs{display:none}.askr .ab{grid-column:3;grid-row:1/3}.askr .ab button{padding:2px 6px;font-size:12px}}
 .fam-h{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
 .fam-h b{font-size:16px}
 .mail{font-size:12.5px;color:var(--muted);word-break:break-all}
@@ -356,7 +371,8 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 //        スタッフ「保護者・生徒情報管理」（保護者と子どもを1回で登録 → ログイン情報をメール）・責任者「PE スタッフ」（だれが何をできるか）
 // ・表：kids_children・pe_places・pe_slots・pe_requests・pe_staff（01_メモ/20261113_kids1.sql）。小学生は students には入れない
 // ============================================================
-const KD_VERSION = '20261229kd68';   // kd68：教室に「🧾 請求の確認」（太田さんがスクパス照合から送った確認に、教室の管理者が答える。SQL kb1・kids.html#bill でここが開く・Junki 12/29）
+const KD_VERSION = '20261230kd69';   // kd69：「🧾 請求の確認」を1人1行の表に。ふだんは「✓ 申請どおり」を押すだけ、ちがうときだけ「ほか」を開く（SQL なし・Junki 12/30）
+// (kd68) const KD_VERSION = '20261229kd68';   // kd68：教室に「🧾 請求の確認」（太田さんがスクパス照合から送った確認に、教室の管理者が答える。SQL kb1・kids.html#bill でここが開く・Junki 12/29）
 // (kd67) const KD_VERSION = '20261227kd67';   // kd67：シフトの公開のあとに★を直したら、教室の担当コーチ・配置スタッフ数にもすぐ入る（SQL bd1・Junki 12/27）
 // (kd66) const KD_VERSION = '20261227kd66';   // kd66：総点検の「中・低」の直し（振替の権利・日程の申請・休会と退会・イベントの年またぎ・お知らせの文など。SQL kc13）
 // (kd65) const KD_VERSION = '20261227kd65';   // kd65：名簿と月間日程の「メモ（スタッフだけ）」を、保護者が読めない表 kc_staff_notes から読む（SQL sec11）
@@ -3647,31 +3663,59 @@ async function kcAsksLoad() {
   if (!PERM.classAdmin) return;
   try { KC.asks = await api('kubs_asks?select=*&order=bill_month.desc,asked_at&limit=500') || []; } catch (e) {}
 }
+// 「水泳 水曜17:30（月2回）・サタデースクール 土曜10:30（月2回）」→ [教室, 申請] の組
+function kcAskParts(t) {
+  return String(t || '').split(/(?<=）)・/).filter(Boolean).map(x => { const m = /^(.*?)（(.*)）$/.exec(x); return m ? [m[1], m[2].replace('今月は休会', '休会')] : [x, '']; });
+}
+// 兄弟姉妹がとなりに並ぶように、同じ名字を前の人のすぐ下に寄せる（ほかの順番は変えない）
+function kcAskSort(list) {
+  const g = new Map(); list.forEach(a => { const k = String(a.student_name).trim().split(/[\s　]+/)[0]; if (!g.has(k)) g.set(k, []); g.get(k).push(a); });
+  return [].concat(...g.values());
+}
 function paneClsBill() {
-  const pane = $('#pane'), open = KC.asks.filter(a => a.status === 'open'), rest = KC.asks.filter(a => a.status !== 'open');
+  const pane = $('#pane'), open = KC.askOpen = KC.askOpen || {};
   const ans = a => (KC_ANS.find(x => x[0] === a.answer) || [])[1] || '';
-  const row = a => '<div class="fam" data-ask="' + esc(a.id) + '"><div class="fam-h"><b>' + esc(a.student_name) + '</b><span class="muted">' + esc(a.grade || '') + '</span><span class="chip blue">' + kcMonthLabel(a.bill_month) + '</span>' +
-      (a.status === 'done' ? '<span class="chip" style="background:#E6F6EC;color:#1E7A43">済</span>' : a.answer ? '<span class="chip" style="background:#FFF4E0;color:#A0610A">' + esc(ans(a)) + '</span>' : '') + '</div>' +
-    '<div style="line-height:1.8">受講申請：' + esc(a.app_text || 'なし') + '<br>スクパスの請求：<b>' + (a.amount == null ? 'なし' : Number(a.amount).toLocaleString() + '円') + '</b>' +
-      (a.issue_text ? '<br><span style="color:#A0610A">' + esc(a.issue_text) + '</span>' : '') + (a.note ? '<br>太田さんから：<b>' + esc(a.note) + '</b>' : '') + '</div>' +
-    (a.status === 'done' ? (a.answer_note ? '<div class="muted">' + esc(a.answer_note) + '</div>' : '') :
-      '<input class="in" maxlength="300" data-asknote placeholder="ひとこと（なくてもよい）" value="' + esc(a.answer_note || '') + '" style="margin-top:8px">' +
-      '<div class="row" style="margin-top:8px;flex-wrap:wrap">' + KC_ANS.map(x => '<button class="btn ' + (a.answer === x[0] ? 'sun' : 'ghost') + ' sm" data-askans="' + x[0] + '" title="' + esc(x[2]) + '">' + x[1] + '</button>').join('') + '</div>') + '</div>';
-  pane.innerHTML = kcSubTabs() + '<div class="card"><h2 style="margin:0">🧾 請求の確認</h2><div class="muted" style="margin-top:6px;line-height:1.7">スクパスの請求と受講申請が合わない子について、太田さんからの確認です。1人ずつ答えてください。答えは太田さんの画面に出ます。<br>' +
-      KC_ANS.slice(0, 3).map(x => '<b>' + x[1] + '</b>：' + x[2]).join('<br>') + '</div></div>' +
-    (open.length ? '<div class="card"><h2 style="margin-top:0">答えていないもの（' + open.length + '件）</h2>' + open.map(row).join('') + '</div>' : '<div class="card center"><b>✅ 答え待ちはありません</b></div>') +
-    (rest.length ? '<div class="card"><h2 style="margin-top:0">答えたもの</h2>' + rest.slice(0, 60).map(row).join('') + '</div>' : '');
+  const row = a => {
+    const ps = kcAskParts(a.app_text), done = a.status === 'done', pn = open[a.id] && !done, ok = a.answer === 'app';
+    return '<div class="askr' + (done ? ' off' : '') + '" data-ask="' + esc(a.id) + '"><div class="nm"><b>' + esc(a.student_name) + '</b> <span class="muted">' + esc(a.grade || '') + '</span></div>' +
+      '<div class="rm">' + (ps.length ? ps.map(x => esc(x[0]) + '<b class="sp">　' + esc(x[1]) + '</b>').join('<br>') : '申請なし') + '</div><div class="cs"><b>' + ps.map(x => esc(x[1])).join('<br>') + '</b></div>' +
+      '<div class="yen">' + (a.amount == null ? '請求なし' : Number(a.amount).toLocaleString() + '円') + '</div>' +
+      '<div class="ab">' + (done ? '<b style="color:#1E7A43">✓ 済</b>' : '<button data-askok class="' + (ok ? 'on' : '') + '">✓ 申請どおり</button><button data-askmore aria-expanded="' + !!pn + '">' + (pn ? '▲' : 'ほか') + '</button>') + '</div>' +
+      (a.note ? '<div class="nt">太田さんから：<b>' + esc(a.note) + '</b></div>' : '') +
+      (!pn && ((a.answer && !ok) || a.answer_note) ? '<div class="nt">' + (a.answer && !ok ? '<b>' + esc(ans(a)) + '</b>　' : '') + esc(a.answer_note || '') + '</div>' : '') +
+      (pn ? '<div class="pn">' + (a.issue_text ? '<div style="color:#A0610A;margin-bottom:6px">' + esc(a.issue_text) + '</div>' : '') +
+        '<input class="in" maxlength="300" data-asknote placeholder="ひとこと（なくてもよい）" value="' + esc(a.answer_note || '') + '">' +
+        '<div class="row" style="margin-top:8px">' + KC_ANS.map(x => '<button class="btn ' + (a.answer === x[0] ? 'sun' : 'ghost') + ' sm" data-askans="' + x[0] + '" title="' + esc(x[2]) + '">' + x[1] + '</button>').join('') + '</div></div>' : '') + '</div>';
+  };
+  const months = [...new Set(KC.asks.map(a => a.bill_month))];   // 新しい月から（読み込みの順）
+  const hd = '<div class="askr hd"><div class="nm">名前</div><div class="rm">教室</div><div class="cs">申請</div><div class="yen">請求</div><div class="ab">確認</div></div>';
+  pane.innerHTML = kcSubTabs() + (months.length ? months.map((m, n) => {
+    const l = kcAskSort(KC.asks.filter(a => a.bill_month === m)), left = l.filter(a => a.status === 'open').length;
+    const t = '<div class="askt">' + hd + l.map(row).join('') + '</div>', cnt = left ? 'のこり ' + left + '人／' + l.length + '人' : '✅ 全部答えました（' + l.length + '人）';
+    return '<div class="card" style="padding:12px">' + (n && !left ? '<details><summary><b>' + kcMonthLabel(m) + '</b> <span class="muted">' + cnt + '</span></summary>' + t + '</details>' :
+      '<div class="fam-h" style="margin-bottom:8px"><b>🧾 ' + kcMonthLabel(m) + 'の請求の確認</b><span class="muted">' + cnt + '</span></div>' +
+      (n ? '' : '<div class="muted" style="margin-bottom:8px">申請が正しければ「✓ 申請どおり」。ちがうとき・ひとことを書くときは「ほか」を押してください。</div>') + t) + '</div>';
+  }).join('') : '<div class="card center"><b>✅ 答え待ちはありません</b></div>');
   kcSubWire();
-  pane.querySelectorAll('[data-askans]').forEach(b => b.onclick = async () => {
-    const box = b.closest('[data-ask]'), y = window.scrollY; box.querySelectorAll('button').forEach(x => { x.disabled = true; });
-    try { await rpc('kubs_ask_answer', { p_id: box.dataset.ask, p_answer: b.dataset.askans, p_note: box.querySelector('[data-asknote]').value }); }
-    catch (e) { box.querySelectorAll('button').forEach(x => { x.disabled = false; }); return openOv('<div class="center"><div style="line-height:1.7">' + esc(e.message) + '</div><button class="btn wide" style="margin-top:14px" onclick="closeOv()">とじる</button></div>'); }
-    // ほかの子に書きかけのひとことは残す
-    const memo = {}; pane.querySelectorAll('[data-ask]').forEach(x => { const i = x.querySelector('[data-asknote]'); if (i && x !== box) memo[x.dataset.ask] = i.value; });
-    await kcAsksLoad(); if (!KC.asks) return paneCls(); paneClsBill();
+  // 書きかけのひとことは、画面を書き直しても残す
+  const redraw = skip => {
+    const memo = {}, y = window.scrollY; pane.querySelectorAll('[data-ask]').forEach(x => { const i = x.querySelector('[data-asknote]'); if (i && x.dataset.ask !== skip) memo[x.dataset.ask] = i.value; });
+    paneClsBill();
     pane.querySelectorAll('[data-ask]').forEach(x => { const i = x.querySelector('[data-asknote]'); if (i && memo[x.dataset.ask] != null) i.value = memo[x.dataset.ask]; });
     window.scrollTo(0, y);
-  });
+  };
+  const send = async (box, answer) => {
+    const id = box.dataset.ask, a = KC.asks.find(x => x.id === id), note = box.querySelector('[data-asknote]');
+    box.querySelectorAll('button').forEach(x => { x.disabled = true; });
+    try { await rpc('kubs_ask_answer', { p_id: id, p_answer: answer, p_note: note ? note.value : (a.answer_note || '') }); }
+    catch (e) { box.querySelectorAll('button').forEach(x => { x.disabled = false; }); return openOv('<div class="center"><div style="line-height:1.7">' + esc(e.message) + '</div><button class="btn wide" style="margin-top:14px" onclick="closeOv()">とじる</button></div>'); }
+    delete open[id];
+    const old = KC.asks; await kcAsksLoad(); if (!KC.asks) KC.asks = old.map(x => x.id === id ? Object.assign({}, x, { answer: answer, answer_note: note ? note.value : x.answer_note, status: answer === 'checking' ? 'open' : 'answered' }) : x);   // 読み直しだけ失敗しても、表は消さない
+    if (KC.view === 'bill' && document.contains(pane) && pane.querySelector('.askt')) redraw(id);
+  };
+  pane.querySelectorAll('[data-askmore]').forEach(b => b.onclick = () => { const id = b.closest('[data-ask]').dataset.ask; if (open[id]) delete open[id]; else open[id] = 1; redraw(id); });
+  pane.querySelectorAll('[data-askok]').forEach(b => b.onclick = () => { if (!b.classList.contains('on')) send(b.closest('[data-ask]'), 'app'); });
+  pane.querySelectorAll('[data-askans]').forEach(b => b.onclick = () => send(b.closest('[data-ask]'), b.dataset.askans));
 }
 function kcSubTabs() { return '<div class="tabs">' + [['roster', '👦 生徒名簿'], ['month', '🗓 月間日程'], ['req', '✅ 受講申請'], ['att', '📋 出欠管理'], ['cred', '🎫 振替権利']].concat(KC.asks ? [['bill', '🧾 請求の確認' + (kcAskOpen() ? '（' + kcAskOpen() + '）' : '')]] : []).map(t => '<button class="tab' + ((KC.view || 'roster') === t[0] ? ' on' : '') + '" data-kcv="' + t[0] + '">' + t[1] + '</button>').join('') + '<button class="tab" id="kc-guide" style="margin-left:auto">📖 教室の使い方</button></div>'; }
 function kcSubWire() { tabsShow(); $('#pane').querySelectorAll('[data-kcv]').forEach(b => b.onclick = () => { KC.view = b.dataset.kcv; paneCls(); }); const g = $('#kc-guide'); if (g) g.onclick = () => guideOpen(0, 'cls'); guideClsMaybe(); }
