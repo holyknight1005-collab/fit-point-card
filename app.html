@@ -7607,7 +7607,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261230ks302';   // ks302: 週1回はアプリを開く・授業の日もチェックインする、を促す。①「📲 アプリ未登録の生徒」に「今週開いていない」「授業でチェックインしていない」のタブ（文のコピー・送った記録つき）②生徒ホームの「今日の授業」に「着いたらチェックイン」③チェックインの説明を「授業の日も」に（SQL なし・Junki 12/30）
+const APP_VERSION = '20261230ks303';   // ks303: 1・2年生の授業の出欠の画面（今日の回だけ）に「チェックインまだの子」の名前。授業の始まりに先生が声をかけて、その場で押してもらう（SQL なし・Junki 12/30）
+// (ks302) const APP_VERSION = '20261230ks302';   // ks302: 週1回はアプリを開く・授業の日もチェックインする、を促す。①「📲 アプリ未登録の生徒」に「今週開いていない」「授業でチェックインしていない」のタブ（文のコピー・送った記録つき）②生徒ホームの「今日の授業」に「着いたらチェックイン」③チェックインの説明を「授業の日も」に（SQL なし・Junki 12/30）
 // (ks301) const APP_VERSION = '20261230ks301';   // ks301: 小学部のスクパス照合を1人1行の表に（名前・教室・申請・請求・内容）。左の□を押すだけで「済」。くわしい欄は名前を押すと開く（SQL なし・Junki 12/30）
 // (ks300) const APP_VERSION = '20261229ks300';   // ks300: トークの「LINE でも知らせる」は最初は外しておき、先生が必要なときだけ付ける。トークの読み直しを軽く（新しい50件・新しい書きこみがあるときだけ）（SQL なし）
 // (ks299) const APP_VERSION = '20261229ks299';   // ks299: 📣 授業の連絡を、先生と生徒みんなが1つのトークでやりとりする形に。生徒を選んで作る「連絡グループ」・名簿を貼って一気に入れる（SQL cm3）
@@ -8694,6 +8695,7 @@ const HELP_ARTICLES = [
       '一覧から授業日の行を押します（「⚠️ 今日＋未入力」「📅 今週」「🗓 月ごと」で切りかえ）。',
       '<b>📝 授業報告</b>に「授業テーマ」「授業内容」「生徒の様子で気になったところ」「宿題」を書きます。',
       '下の名簿で、生徒ごとに <b>◯ 出席／● 補習／× 欠席／― 記録なし</b> を押します。来塾の記録があれば、はじめから出席になっています。',
+      '1・2年生の授業は、その日だけ名簿の上に<b>「📲 チェックインまだの子」</b>の名前が出ます。授業の始まりに声をかけて、押してもらってください。',
       '来塾の記録がない子が多いときは、名簿の上の<b>「◯ 全員を出席にする」</b>。まだ記録がなく「欠席」のままの子が出席に変わるので、<b>休んだ子だけ</b>「× 欠席」に直します。押しただけでは保存されません。',
       '<b>「保存して次の未入力へ ›」</b>を押すと、報告書と出欠をまとめて保存して、次のまだの回が開きます。「全員を出席にする」を使ったときは、保存の前に人数と欠席の子の名前が出ます。'
     ],
@@ -59635,6 +59637,7 @@ function renderAttendanceRoster() {
         : '') +
       '</div>';
   }
+  banner += attCiBarHtml();   // ks303
   banner += attBulkBarHtml();   // ks263
   el.innerHTML = banner + attRosterRows.map((row, i) => {
     if (attRowIsOut(row)) return '';
@@ -59775,6 +59778,48 @@ function setAttStatus(i, status) {
   attRosterRows[i].status = status;
   attRosterRows[i].touched = true;   // ks263: 自分で押した子は「全員を出席にする」で変えない
   renderAttendanceRoster();
+}
+// ===== ks303: 1・2年生の「チェックインまだの子」（今日の回だけ）=====
+// 出すのは高校部の1・2年生。先生が「欠席」にした子と、もう退塾した子は出さない。アプリ未登録の子は別に名前を出す
+function attCiRows() {
+  const sdate = attSelectedSession ? String(attSelectedSession.session_date || '').slice(0, 10) : '';
+  if (sdate !== getTodayJST()) return null;
+  const rows = attInScopeRows().filter(r => {
+    const s = r.student || {};
+    if ((s.division || '高校部') !== '高校部' || !/^[12]年$/.test(String(s.grade || '').trim())) return false;
+    if (r.status === 'absent' && (r.touched || r.hadSaved)) return false;
+    return !((s.withdraw_status === '退塾' || s.withdraw_status === '確定') && s.withdraw_effective_date && String(s.withdraw_effective_date).slice(0, 10) < sdate);
+  });
+  if (!rows.length) return null;
+  const reg = r => r.student.roster_only !== true && !/@fit\.local$|\.invalid$/i.test(String(r.student.email || '@fit.local'));
+  return { done: rows.filter(r => r.checkinTime), yet: rows.filter(r => !r.checkinTime && reg(r)), noapp: rows.filter(r => !r.checkinTime && !reg(r)) };
+}
+function attCiBarHtml() {
+  const c = attCiRows(); if (!c) return '';
+  const names = a => a.map(r => escapeHtml(r.student.name || '(不明)')).join('、');
+  const ok = !c.yet.length;
+  return '<div id="att-ci-bar" style="background:' + (ok ? 'var(--green-l)' : '#F7F2FB') + ';border:1px solid ' + (ok ? '#A8D891' : '#D9C8EA') + ';border-radius:12px;padding:10px 12px;font-size:12px;color:' + (ok ? 'var(--green-d)' : '#4B3566') + ';line-height:1.6">' +
+    '<div style="display:flex;align-items:center;gap:10px"><div style="flex:1;min-width:0;font-weight:700">' + (ok ? (c.done.length ? '✅ 1・2年生は全員チェックインずみ' : '📲 1・2年生') : '📲 チェックインまだの子（1・2年生） ' + c.yet.length + '人') + '</div>' +
+    '<button type="button" onclick="attCiReload(this)" style="flex-shrink:0;padding:7px 12px;border:1px solid #D9C8EA;border-radius:10px;background:#fff;color:#7A4FA3;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit">🔄 更新</button></div>' +
+    (ok ? '' : '<div style="font-size:14px;font-weight:700;margin-top:2px">' + names(c.yet) + '</div><div style="margin-top:2px">「アプリのホームで、チェックインを押してね」と声をかけてください。押したら「更新」で消えます。</div>') +
+    (c.noapp.length ? '<div style="margin-top:4px;color:var(--muted)">アプリ未登録：' + names(c.noapp) + '</div>' : '') + '</div>';
+}
+async function attCiReload(btn) {   // 来塾だけ読み直す（入力中の出欠・メモはそのまま）
+  const seq = attLoadSeq, ids = attRosterRows.map(r => r.student.id);
+  if (!ids.length || !attSelectedSession) return;
+  if (btn) { btn.disabled = true; btn.textContent = '読み込み中…'; }
+  try {
+    const list = await sbGet('checkins', 'student_id=in.(' + ids.join(',') + ')&checkin_date=eq.' + attSelectedSession.session_date + '&select=student_id,created_at') || [];
+    if (seq !== attLoadSeq) return;
+    const m = {}; list.forEach(c => { if (!m[c.student_id] || c.created_at < m[c.student_id]) m[c.student_id] = c.created_at; });
+    attRosterRows.forEach(r => {
+      const t = m[r.student.id]; if (!t || r.checkinTime) return;
+      r.checkinTime = t;
+      // 名簿を開いたときと同じ決まり：記録のない子は、来塾していれば「出席」から始まる
+      if (!r.hadSaved && !r.touched && !attRowIsOut(r) && (r.status === 'absent' || r.status === 'none')) { r.status = 'present'; r.st0 = 'present'; }
+    });
+  } catch (e) { if (seq === attLoadSeq) showToast('読み込めませんでした。もう一度押してください', 'error'); }
+  if (seq === attLoadSeq) renderAttendanceRoster();
 }
 // ===== ks263: 「全員を出席にする」 =====
 // 変えるのは、この回の対象で、まだ保存した記録がなく、最初の「欠席」のままの子だけ。
