@@ -7609,7 +7609,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261230ks306';   // ks306: 退塾の日を f i t の決まりに合わせる（12/27 Junki）：20日までの申し出はその月の月末・21日からは次の月の月末。生徒の詳細の「🚪 退塾登録」は名簿の編集も、申し出の日を入れると退塾の日が決まる。登録した日は使わない。退塾の登録がある子を名簿で直すと登録が消えていたのも直す（SQLなし）
+const APP_VERSION = '20261230ks307';   // ks307: 授業日を足す・動かすとき、同じ時間に同じ講師（主担当・メイン）の授業があれば「合同で行いますか？」と聞く。合同なら教室をそろえ、Google は1マスに「授業A② / 授業B③」。くらべる画面もこの書き方を読む（SQL なし・Junki 12/30）
+// (ks306) const APP_VERSION = '20261230ks306';   // ks306: 退塾の日を f i t の決まりに合わせる（12/27 Junki）：20日までの申し出はその月の月末・21日からは次の月の月末。生徒の詳細の「🚪 退塾登録」は名簿の編集も、申し出の日を入れると退塾の日が決まる。登録した日は使わない。退塾の登録がある子を名簿で直すと登録が消えていたのも直す（SQLなし）
 // (ks305) const APP_VERSION = '20261230ks305';   // ks305: 登録のお願いの文のリンクを、登録ボタンもある紹介ページ1つだけに（SQL なし・Junki 12/30）
 // (ks304) const APP_VERSION = '20261230ks304';   // ks304: 「📲 アプリ未登録の生徒」の登録のお願いの文に、アプリの説明（週1回の日程・チェックイン・ポイント）を入れた。紹介ページ about.html も今の機能に作り直し（SQL なし・Junki 12/30）
 // (ks303) const APP_VERSION = '20261230ks303';   // ks303: 1・2年生の授業の出欠の画面（今日の回だけ）に「チェックインまだの子」の名前。授業の始まりに先生が声をかけて、その場で押してもらう（SQL なし・Junki 12/30）
@@ -20188,6 +20189,10 @@ async function faiDoAdd(idx) {
   prop.state = 'checking'; faiDraw();
   await faiCheckAdd(prop);
   if (prop.items.some(it => it.problems.length)) { prop.state = 'open'; faiDraw(); showToast('登録できないところがあります', 'error'); return; }
+  const jr = [];   // ks307: 同じ時間に同じ講師の授業があれば「合同ですか？」
+  prop.items.forEach(it => { if (it.kind !== 'testprep') it.dates.forEach(r => { const t = faiRowTime(r); jr.push({ ref: r, cid: it.ss.classId, d: r.d, p: t.period, s: t.start, e: t.end }); }); });
+  if (!(await jtAsk(jr))) { prop.state = 'open'; faiDraw(); return; }
+  const jOf = new Map(jr.map(x => [x.ref, x]));
   showLoading('登録中...');
   const done = [], targets = [], errs = [];
   for (const it of prop.items) {
@@ -20201,8 +20206,8 @@ async function faiDoAdd(idx) {
         for (const r of it.dates) {
           const t = faiRowTime(r), cyc = s.makeup ? null : r.cyc;
           const rows = await sbPostReturn('class_sessions', { class_master_id: s.classId, session_date: r.d, period: t.period, start_time: t.start, end_time: t.end,
-            cycle_year: cyc ? cyc.year : null, cycle_month: cyc ? cyc.month : null, cycle_no: cyc ? cyc.no : null, is_makeup: !!s.makeup, school: s.school || null });
-          (rows || []).forEach(x => { targets.push({ t: 'class_sessions', id: x.id }); gAdds.push(x); });
+            cycle_year: cyc ? cyc.year : null, cycle_month: cyc ? cyc.month : null, cycle_no: cyc ? cyc.no : null, is_makeup: !!s.makeup, school: s.school || null, room: jOf.get(r).jroom || null });
+          (rows || []).forEach(x => { targets.push({ t: 'class_sessions', id: x.id }); gAdds.push(jtFlag(x, jOf.get(r))); });
         }
       }
       done.push(it);
@@ -20255,7 +20260,7 @@ async function faiFindDeletes(prop) {
     if (!fai.my.has(String(q.class_master_id))) { whyNot.push('「' + (faiClassName(q.class_master_id) || 'この授業') + '」は担当ではないので消せません'); continue; }
     for (const r of dates) {
       try {
-        let rows = await sbGet('class_sessions', 'class_master_id=eq.' + q.class_master_id + '&session_date=eq.' + r.d + '&select=id,class_master_id,session_date,period,start_time,end_time,school,cycle_year,cycle_month,cycle_no,is_makeup&order=period') || [];
+        let rows = await sbGet('class_sessions', 'class_master_id=eq.' + q.class_master_id + '&session_date=eq.' + r.d + '&select=id,class_master_id,session_date,period,start_time,end_time,school,cycle_year,cycle_month,cycle_no,is_makeup&order=periodselect=id,class_master_id,session_date,period,start_time,end_time,room,school,cycle_year,cycle_month,cycle_no,is_makeup&order=period') || [];
         if (r.pf) rows = rows.filter(x => String(x.period) === String(r.pf));
         else if (r.start) rows = rows.filter(x => String(x.start_time || '').slice(0, 5) === r.start);
         if (q.school) rows = rows.filter(x => (x.school || '') === q.school);
@@ -20329,7 +20334,7 @@ async function faiFindMoves(prop) {
     const cid = String(q.class_master_id);
     if (!fai.my.has(cid)) { whyNot.push('「' + (faiClassName(cid) || 'この授業') + '」は担当ではないので変えられません'); continue; }
     let rows = [];
-    try { rows = await sbGet('class_sessions', 'class_master_id=eq.' + cid + '&session_date=eq.' + fr.d + '&select=id,class_master_id,session_date,period,start_time,end_time,school,cycle_year,cycle_month,cycle_no,is_makeup&order=period') || []; } catch (e) {}
+    try { rows = await sbGet('class_sessions', 'class_master_id=eq.' + cid + '&session_date=eq.' + fr.d + '&select=id,class_master_id,session_date,period,start_time,end_time,school,cycle_year,cycle_month,cycle_no,is_makeup&order=periodselect=id,class_master_id,session_date,period,start_time,end_time,room,school,cycle_year,cycle_month,cycle_no,is_makeup&order=period') || []; } catch (e) {}
     if (fr.pf) rows = rows.filter(x => String(x.period) === String(fr.pf));
     else if (fr.start) rows = rows.filter(x => String(x.start_time || '').slice(0, 5) === fr.start);
     if (q.school) rows = rows.filter(x => (x.school || '') === q.school);
@@ -20387,6 +20392,9 @@ async function faiDoMove(idx) {
   prop.state = 'checking'; faiDraw();
   await faiFindMoves(prop);   // 直前にもう一度確かめる
   if (!prop.found.length || prop.found.some(f => f.problems.length)) { prop.state = prop.found.length ? 'open' : 'none'; faiDraw(); showToast('変えられないところがあります', 'error'); return; }
+  const jr = prop.found.map(f => ({ ref: f, cid: f.row.class_master_id, d: f.nd, p: f.np, s: f.ns, e: f.ne, room: f.row.room, exceptId: f.row.id }));   // ks307
+  if (!(await jtAsk(jr))) { prop.state = 'open'; faiDraw(); return; }
+  jr.forEach(x => { x.ref.j = x; });
   showLoading('変更中...');
   const done = [], errs = [];
   for (const f of prop.found) {
@@ -20394,7 +20402,7 @@ async function faiDoMove(idx) {
     if (!fai.my.has(cid)) { errs.push(f.cname + '：担当ではない授業です'); continue; }
     try {
       const oldD = x.session_date, oldP = x.period == null ? null : parseInt(x.period, 10);
-      await sbPatch('class_sessions', 'id=eq.' + x.id, { session_date: f.nd, period: f.np, start_time: f.ns || null, end_time: f.ne || null });
+      await sbPatch('class_sessions', 'id=eq.' + x.id, Object.assign({ session_date: f.nd, period: f.np, start_time: f.ns || null, end_time: f.ne || null }, f.j && f.j.jroom ? { room: f.j.jroom } : {}));
       // 同じ日・同じ時限に、動かさない同じ授業（学校別の回など）が残るときは、出席は動かさない
       let stay = [];
       try { stay = await sbGet('class_sessions', 'class_master_id=eq.' + cid + '&session_date=eq.' + oldD + '&select=id,period') || []; } catch (e) {}
@@ -20410,7 +20418,7 @@ async function faiDoMove(idx) {
   }
   hideLoading();
   if (done.length) await faiRecord('変更：' + done.map(f => f.label).join('、'), done.map(f => ({ t: 'class_sessions', id: f.row.id })));
-  if (done.length) ttpAuto({ removes: done.map(f => f.row), adds: done.map(f => Object.assign({}, f.row, { session_date: f.nd, period: f.np, start_time: f.ns, end_time: f.ne })) });   // ks108
+  if (done.length) ttpAuto({ removes: done.map(f => f.row), adds: done.map(f => jtFlag(Object.assign({}, f.row, { session_date: f.nd, period: f.np, start_time: f.ns, end_time: f.ne }), f.j)) });   // ks108
   prop.state = done.length ? 'done' : 'open';
   fai.hist.push({ role: 'user', text: '変更を完了させる' });
   fai.hist.push({ role: 'assistant', text: done.length ? '変えました。' : '変えられませんでした。' });
@@ -23176,6 +23184,16 @@ function ttsJointPick(joint, cls, label) {
   for (const g of joint || []) { const gl = ttsNorm(g.label); if (L ? (gl === L || gl.endsWith(L) || L.endsWith(gl)) : (gl && cn.indexOf(gl) >= 0)) return g; }
   return null;
 }
+// ks307: 1マスに「授業A② / 授業B③」（合同）。全部の名前が授業と分かるときだけ分ける。known(it) → 授業が分かれば真
+function ttsSlashParts(it, known) {
+  if (it.slash || !/[\/／]/.test(it.raw || '')) return null;
+  const ts = String(it.raw).split(/\s*[\/／]\s*/).filter(Boolean);
+  if (ts.length < 2) return null;
+  const ps = ts.map(x => Object.assign({}, it, { joint: undefined }, ttsParseCell(x), { slash: x }));
+  if (!ps.every(p => !p.joint && known(p))) return null;
+  const tm = ps.find(p => p.start); if (tm) ps.forEach(p => { if (!p.start) { p.start = tm.start; p.end = tm.end; } });
+  return ps;
+}
 // タブ全体 → { year, month, from, to, items:[{date, period, room, raw, teacher, ...ttsParseCell}] }
 function ttsParseTab(values) {
   const V = (values || []).map(r => (r || []).map(c => String(c == null ? '' : c)));
@@ -23345,9 +23363,14 @@ async function ttsCompare() {
   (tpSchools ? Object.keys(tpSchools) : ['高校部']).forEach(div => ((tpSchools && tpSchools[div]) || []).forEach(sc => ['1', '2', '3'].forEach(g => TP_SUBJECTS.forEach(sub => tpKeyOf(div, sc, g, sub).forEach(k => { tpNames[k] = true; })))));
   const tpOnly = [];
   const gItems = [], unmatched = {};
-  P.items.forEach(it => {
+  // ks307: 「授業A② / 授業B③」は授業ごとに分ける。cellOf＝Google のどのマスか（同じマス＝合同）
+  const cellOf = {}; tts.cellOf = cellOf;
+  const items = [];
+  P.items.forEach(it => { const ps = resolve(it) ? null : ttsSlashParts(it, p => { const q = resolve(p); return q && q.ids; }); if (ps) items.push(...ps); else items.push(it); });
+  items.forEach(it => {
     const r = resolve(it);
     if (r && r.ignore) return;
+    if (r) r.ids.forEach(id => { cellOf[id + '|' + it.date + '|' + it.period] = it.row + '|' + it.col; });
     if (!r) {
       // テスト対策の名前なら：アプリにあれば何もしない／なければ「テスト対策（Google だけ）」
       const nk = ttsNorm(it.name);
@@ -23372,6 +23395,7 @@ async function ttsCompare() {
       // ks133: 合同の回は、その授業の label（なければ授業名にラベルが入っているか）の回番号
       let jx = {};
       if (it.joint) { const jg = ttsJointPick(it.joint, byId[id], (r.labels || {})[id]); jx = jg ? { cycMonth: jg.cycMonth, cycNo: jg.cycNo, jointLabel: jg.label } : { cycMonth: null, cycNo: null, jointMiss: true }; }
+      if (it.slash && it.cycNo == null && !it.makeup) jx = { jointMiss: true };   // ks307
       gItems.push(Object.assign({}, it, jx, { cid: id, how: r.how }));
     });
   });
@@ -23438,7 +23462,7 @@ async function ttsCompare() {
         const am = s.cycle_month, gm = g.cycMonth != null ? g.cycMonth : (am != null ? +g.date.slice(5, 7) : null);   // 月なし＝授業日の月
         if (s.cycle_no !== g.cycNo || (gm != null && am !== gm)) ch.push({ k: 'cycle', t: (s.cycle_no != null ? ttsCycText(am, s.cycle_no) : '回なし') + ' → ' + ttsCycText(gm != null ? gm : am, g.cycNo) });
       }
-      if (g.jointMiss && !s.is_makeup) ch.push({ k: 'joint', t: 'この授業の回番号が Google に書いてありません（例「' + (g.name || '') + ' 理系③・文系⑤」）', soft: true });
+      if (g.jointMiss && !s.is_makeup) ch.push({ k: 'joint', t: 'この授業の回番号が Google に書いてありません（例「' + (g.name || '') + (g.slash ? '③ / もう一方の授業⑤' : ' 理系③・文系⑤') + '」）', soft: true });
       const ar = roomOf(s);
       if (g.room && g.room !== 'その他' && ar !== g.room) ch.push({ k: 'room', t: (ar ? dttRoomLabel(ar) : '教室未定') + ' → ' + dttRoomLabel(g.room), soft: true });
       if (ch.length) diffs.push({ type: 'change', cid: cid, date: d, g: g, s: s, ch: ch, on: ch.some(c => !c.soft) && !s.school, locked: false });
@@ -23587,9 +23611,17 @@ async function ttsApply() {
   const nA = list.filter(x => x.type === 'add').length, nR = list.filter(x => x.type === 'remove').length, nC = list.filter(x => x.type === 'change').length;
   if (!confirm('アプリを直します。\n足す ' + nA + '件／消す ' + nR + '件／直す ' + nC + '件\nよろしいですか？')) return;
   const mgr = isManagerStaff();
-  showLoading('反映しています...');
-  const done = [], targets = [];
+  const done = [], targets = [], jointPush = [];
   try { await wkLoadOverrides(); } catch (e) {}
+  // ks307: 同じ講師の授業と重なるものは「合同ですか？」。Google で同じマスに書いてあるものは、もう合同と分かるので聞かない
+  const jr = list.filter(x => x.type === 'add' || (x.type === 'change' && x.ch.some(c => c.k === 'period' || c.k === 'time'))).map(x => {
+    const g = x.g, tt = periodTimeOnDate(g.date, String(g.period));
+    return { x: x, cid: x.cid, d: g.date, p: g.period, s: g.start || (tt ? tt[0] : null), e: g.end || (tt ? tt[1] : null), room: DTT_ROOMS.some(r => r.key === g.room) ? g.room : (x.s && x.s.room) || null, exceptId: x.s ? x.s.id : null, cell: g.row + '|' + g.col };
+  });
+  const goneIds = list.filter(x => x.type === 'remove').map(x => x.s.id);
+  if (!(await jtAsk(jr, { gone: goneIds, same: (r, o) => !!r.cell && (tts.cellOf || {})[o.cid + '|' + o.d + '|' + r.p] === r.cell }))) return;
+  const jOf = new Map(jr.map(r => [r.x, r]));
+  showLoading('反映しています...');
   for (const x of list) {
     try {
       // 自分の授業か、責任者が「全部」でくらべたものだけ
@@ -23610,8 +23642,8 @@ async function ttsApply() {
         }
         if (g.makeup) cyc = null;
         const rows = await sbPostReturn('class_sessions', { class_master_id: x.cid, session_date: g.date, period: g.period, start_time: st, end_time: et,
-          cycle_year: cyc ? cyc.year : null, cycle_month: cyc ? cyc.month : null, cycle_no: cyc ? cyc.no : null, is_makeup: !!g.makeup, school: null, room: g.room && DTT_ROOMS.some(r => r.key === g.room) ? g.room : null });
-        (rows || []).forEach(r => targets.push({ t: 'class_sessions', id: r.id }));
+          cycle_year: cyc ? cyc.year : null, cycle_month: cyc ? cyc.month : null, cycle_no: cyc ? cyc.no : null, is_makeup: !!g.makeup, school: null, room: (jOf.get(x) || {}).jroom || (g.room && DTT_ROOMS.some(r => r.key === g.room) ? g.room : null) });
+        (rows || []).forEach(r => { targets.push({ t: 'class_sessions', id: r.id }); if ((jOf.get(x) || {})._joint) jointPush.push(Object.assign({}, r, { _joint: true })); });
         done.push('足す：' + ttsCname(x.cid) + ' ' + ttsMd(g.date) + ' ' + g.period + '限');
       } else if (x.type === 'remove') {
         const s = x.s;
@@ -23629,8 +23661,10 @@ async function ttsApply() {
           if (c.k === 'cycle') { const m = g.cycMonth != null ? g.cycMonth : (s.cycle_month != null ? +g.date.slice(5, 7) : null); patch.cycle_no = g.cycNo; patch.cycle_month = m; patch.cycle_year = m != null ? ttsCycYear(g.date, m) : (s.cycle_year || fiscalYearOf(g.date)); }
           if (c.k === 'room' && DTT_ROOMS.some(r => r.key === g.room)) patch.room = g.room;
         });
-        if (!Object.keys(patch).length) throw new Error('合同の回番号は、Google に「理系③・文系⑤」の形で書いてから、もう一度くらべてください');   // ks133
+        if (!Object.keys(patch).length) throw new Error('合同の回番号は、Google に「理系③・文系⑤」か「授業A③ / 授業B⑤」の形で書いてから、もう一度くらべてください');   // ks133
+        if ((jOf.get(x) || {}).jroom) patch.room = jOf.get(x).jroom;   // ks307
         await sbPatch('class_sessions', 'id=eq.' + s.id, patch);
+        if ((jOf.get(x) || {})._joint) jointPush.push(Object.assign({}, s, patch, { _joint: true }));
         // 時限が変わったら出欠もいっしょに移す（同じ時限に同じ授業のほかの回が残らないとき）
         if (patch.period != null && patch.period !== s.period) {
           const stay = await sbGet('class_sessions', 'class_master_id=eq.' + x.cid + '&session_date=eq.' + s.session_date + (s.period == null ? '&period=is.null' : '&period=eq.' + s.period) + '&select=id') || [];
@@ -23644,6 +23678,7 @@ async function ttsApply() {
     } catch (e) { x.err = String(e.message || e).slice(0, 100); }
   }
   hideLoading();
+  if (jointPush.length) ttpAuto({ adds: jointPush });   // ks307: 合同にしたものは、Google でも1マスにまとめる
   if (done.length) {
     try {
       await sbPost('fit_requests', { requested_by: null, handled_by: currentStaff.id, source: 'gsheet', request_text: 'Google とくらべる：' + tts.tab, has_image: false, summary: done.join('、').slice(0, 1000), targets: targets, status: 'done' });
@@ -23732,7 +23767,9 @@ async function ttpPush(ops, opts) {
     const layoutFor = async (d) => {
       const t = ttpTabCands(d).find(x => tabs.indexOf(x) >= 0);
       if (!t) return { error: 'タブ「' + ttpTabCands(d)[1] + '」がありません' };
-      if (!L[t]) { const rj = await ttsCall('read', { tab: t }); L[t] = (rj && rj.ok) ? Object.assign(ttpLayout(rj.values), { tab: t }) : { error: ttsErrText(rj) }; }
+      if (!L[t]) { const rj = await ttsCall('read', { tab: t }); L[t] = (rj && rj.ok) ? Object.assign(ttpLayout(rj.values), { tab: t }) : { error: ttsErrText(rj) };
+        // ks307: 「授業A② / 授業B③」のマスは授業ごとに分けて見る（joint の印で、入れ替え・動かすの対象から外す）
+        if (L[t].P) L[t].P.items = L[t].P.items.flatMap(it => idsOf(it).length ? [it] : (ttsSlashParts(it, p => idsOf(p).length) || [it]).map(p => p.slash ? Object.assign(p, { joint: true }) : p)); }
       return L[t];
     };
     // ks127: 石井の授業と教室未定の授業は、その時限の「その他」の行に書く
@@ -23744,9 +23781,18 @@ async function ttpPush(ops, opts) {
     const cur = {};   // tab|row|col → 予定のあとの中身（はじめは Google の中身）
     const cellNow = (Lt, row, col) => { const k = Lt.tab + '|' + row + '|' + col; return (k in cur) ? cur[k] : String(((Lt.V[row] || [])[col]) || ''); };
     const setCell = (op, Lt, row, col, text) => { op.cells.push({ tab: Lt.tab, row: row, col: col, orig: String(((Lt.V[row] || [])[col]) || ''), text: text }); cur[Lt.tab + '|' + row + '|' + col] = text; };
+    const slashOf = (t) => String(t || '').trim().split(/\s*[\/／]\s*/).filter(Boolean);
+    const placed = {};   // ks307: この回で書くマス → 授業の id（いっしょに登録した合同どうし）
+    let mainT = null;
+    const sameMain = async (a, b) => {   // 担当（主担当・メイン）が同じ人か
+      mainT = mainT || {};
+      const need = [a, b].filter(x => !mainT[String(x.id)]);
+      if (need.length) Object.assign(mainT, await jtMainTeachers(need));
+      return [...mainT[String(a.id)]].some(t => mainT[String(b.id)].has(t));
+    };
     const rowAt = (Lt, row) => Object.values(Lt.rowOf).find(x => x.row === row);
     // Google のマスにある「その授業・その日・その時限」（まだ予定で消していないもの）
-    const gHas = (Lt, cid, d, per, st) => Lt.P.items.filter(i => i.date === d && (i.period === per || (per == null && i.start && i.start === st)) && idsOf(i).indexOf(String(cid)) >= 0 && cellNow(Lt, i.row, i.col).trim() === String(i.raw).trim());
+    const gHas = (Lt, cid, d, per, st) => Lt.P.items.filter(i => i.date === d && (i.period === per || (per == null && i.start && i.start === st)) && idsOf(i).indexOf(String(cid)) >= 0 && (i.slash ? slashOf(cellNow(Lt, i.row, i.col)).indexOf(i.slash) >= 0 : cellNow(Lt, i.row, i.col).trim() === String(i.raw).trim()));
     const clearItem = (op, Lt, it) => { setCell(op, Lt, it.row, it.col, ''); const rr = rowAt(Lt, it.row); if (rr && rr.trow != null) setCell(op, Lt, rr.trow, it.col, ''); };
     // 消す
     for (const s of rems) {
@@ -23754,6 +23800,12 @@ async function ttpPush(ops, opts) {
       const Lt = await layoutFor(s.session_date); if (Lt.error) { out.ng.push(lb + '：' + Lt.error); continue; }
       const its = gHas(Lt, s.class_master_id, s.session_date, s.period, String(s.start_time || '').slice(0, 5));
       if (!its.length) { out.ok.push(lb + '：Google にはもともとありません'); continue; }
+      if (its[0].slash) {   // ks307: 合同のマスから、この授業の分だけ消す
+        const op = { label: lb + '（Google から消す）', cells: [] }, left = slashOf(cellNow(Lt, its[0].row, its[0].col));
+        left.splice(left.indexOf(its[0].slash), 1);
+        if (left.length) setCell(op, Lt, its[0].row, its[0].col, left.join(' / ')); else clearItem(op, Lt, its[0]);
+        plan.push(op); continue;
+      }
       if (its[0].joint) { out.ng.push(lb + '：Google は合同のマス（' + its[0].raw + '）なので、手で直してください'); continue; }   // ks133
       const op = { label: lb + '（Google から消す）', cells: [] };
       clearItem(op, Lt, its[0]);
@@ -23790,7 +23842,7 @@ async function ttpPush(ops, opts) {
       if (have.some(i => i.row === rr.row)) { if (!q0.chain) out.ok.push(lb + '：Google にもう入っています'); continue; }
       const moveFrom = have[0] || null;   // ほかの教室の行にある → 動かす
       const occ = cellNow(Lt, rr.row, col).trim();
-      let evict = null;
+      let evict = null, join = false;
       if (occ) {
         const oit0 = Lt.P.items.find(i => i.row === rr.row && i.col === col && String(i.raw).trim() === occ);
         // 2つの授業がおたがいの教室へ（入れ替え）：相手もあとで動かす予定なら、相手のマスを先にどかす
@@ -23810,9 +23862,21 @@ async function ttpPush(ops, opts) {
           }
         }
         if (chained) continue;
+        // ks307: 相手が同じ日・同じ時限・同じ教室・同じ担当＝合同 → 1マスに「授業A② / 授業B③」
+        if (!s._nojoint && (oit ? (!oit.joint || oit.slash) : true)) {
+          const oids = [...new Set((oit ? Lt.P.items.filter(i => i.row === rr.row && i.col === col).flatMap(i => idsOf(i)) : []).concat(placed[Lt.tab + '|' + rr.row + '|' + col] || []))].filter(x => String(x) !== String(s.class_master_id));
+          for (const oid of oids) {
+            const os = await sessOf(oid, s.session_date, s.period); if (!os) continue;
+            if (!cBy[String(oid)]) { const r = await sbGet('class_master', 'id=eq.' + oid + '&select=id,name,teacher_staff_id,default_room,slot_rooms') || []; if (r[0]) cBy[String(oid)] = r[0]; }
+            const oc = cBy[String(oid)];
+            if (oc && roomOf(os, oc) === room && (s._joint || (room !== 'その他' && await sameMain(c, oc)))) { join = true; break; }
+          }
+        }
+        if (!join) {
         if (opts.soft) out.wait.push(lb + '：Google のそのマス（' + dttRoomLabel(room) + '）には「' + occ + '」が入っています（入れ替えなら、もう一方を動かすとそろいます）');
         else out.ng.push(lb + '：Google のそのマス（' + dttRoomLabel(room) + '）には「' + occ + '」が入っています');
         continue;
+        }
       }
       const op = { label: lb + (moveFrom ? '（Google でも ' + dttRoomLabel(room) + ' へ動かす）' : '（Google に書く）'), cells: [] };
       let text = ttpCellText(c, s), tText = fam[String(c.teacher_staff_id)] || '';
@@ -23828,6 +23892,8 @@ async function ttpPush(ops, opts) {
         const fr = rowAt(Lt, moveFrom.row); if (fr && fr.trow != null) tText = cellNow(Lt, fr.trow, moveFrom.col) || tText;
         clearItem(op, Lt, moveFrom);
       }
+      if (join) { text = occ + ' / ' + text; op.label = lb + '（Google に合同で書く）'; if (rr.trow != null) tText = cellNow(Lt, rr.trow, col) || tText; }   // ks307
+      const pk = Lt.tab + '|' + rr.row + '|' + col; placed[pk] = (join ? placed[pk] || [] : []).concat(String(s.class_master_id));
       setCell(op, Lt, rr.row, col, text);
       if (rr.trow != null) setCell(op, Lt, rr.trow, col, tText || cellNow(Lt, rr.trow, col));
       plan.push(op);
@@ -23868,6 +23934,110 @@ function ttpReport(out, opts) {
 function ttpAuto(ops, opts) {
   if (!ttpOn()) return;
   setTimeout(() => { ttpPush(ops, opts).catch(() => {}); }, 50);
+}
+
+// ===== ks307: 同じ時間に同じ講師の授業があるときの「合同ですか？」（Junki 12/30）=====
+// ・授業日を足す・動かすとき、担当（主担当・メイン。サポートは見ない）の講師が、同じ時間にほかの授業を持っていれば聞く
+// ・合同でする：教室を相手の授業にそろえて登録（同じ講師・同じ時間・同じ教室＝合同、と見る。列は足さない）。Google は1マスに「授業A② / 授業B③」
+// ・別々の授業：そのまま登録（Google の相手のマスには書き足さない）／やめる：何も登録しない
+// rows: [{ cid, d, p, s, e, room, exceptId }] → やめたら false。答えは row.jroom（そろえる教室）・row._joint・row._nojoint に入る
+function jtRoomOf(s, c) {
+  if (s.room) return s.room;
+  let sr = c && c.slot_rooms; try { if (typeof sr === 'string') sr = JSON.parse(sr); } catch (e) { sr = null; }
+  return (sr && s.period != null && sr[dttWd(s.session_date) + s.period]) || (c && c.default_room) || '';
+}
+function jtMin(t) { const m = String(t || '').match(/^(\d{1,2}):(\d{2})/); return m ? +m[1] * 60 + +m[2] : null; }
+function jtOverlap(a, b) {   // a, b: { p, s, e }。時刻がそろっていれば時刻で（10分以上）、なければ時限で
+  const as = jtMin(a.s), ae = jtMin(a.e), bs = jtMin(b.s), be = jtMin(b.e);
+  if (as != null && ae != null && bs != null && be != null) return Math.min(ae, be) - Math.max(as, bs) >= 10;
+  return a.p != null && a.p !== '' && b.p != null && b.p !== '' && +a.p === +b.p;
+}
+// 授業ごとの担当（主担当＋メイン）の id
+async function jtMainTeachers(classes) {
+  const out = {}; classes.forEach(c => { out[String(c.id)] = new Set(c.teacher_staff_id ? [String(c.teacher_staff_id)] : []); });
+  const ids = Object.keys(out);
+  for (let i = 0; i < ids.length; i += 80) {
+    (await sbGetAll('class_teachers', 'class_master_id=in.(' + ids.slice(i, i + 80).join(',') + ')&role=eq.main&select=id,class_master_id,staff_id') || []).forEach(r => { if (r.staff_id) out[String(r.class_master_id)].add(String(r.staff_id)); });
+  }
+  return out;
+}
+async function jtAsk(rows, opts) {
+  rows = (rows || []).filter(r => r && r.cid && r.d);
+  if (!rows.length) return true;
+  let groups;
+  try { groups = await jtFind(rows, opts || {}); }
+  catch (e) { showToast('同じ時間の授業があるかは確かめられませんでした', 'info'); return true; }   // 確かめられなくても登録は止めない
+  for (const g of groups) {
+    const a = await jtPopup(g);
+    if (a === 'cancel') return false;
+    g.hits.forEach(h => {
+      if (a === 'joint') { h.row._joint = true; const rm = h.o.row ? (h.o.row.jroom || h.o.room) : h.o.room; if (rm) h.row.jroom = rm; }
+      else h.row._nojoint = true;
+    });
+  }
+  return true;
+}
+function jtFlag(s, j) { return j && (j._joint || j._nojoint) ? Object.assign({}, s, j.jroom ? { room: j.jroom } : {}, { _joint: !!j._joint, _nojoint: !j._joint }) : s; }
+// 登録ずみの1回を動かすとき。to: { d, p, s, e }（書いていないものは今のまま）→ やめたら null
+async function jtAskMove(classId, date, period, school, to) {
+  let rows = [];
+  try { rows = await sbGet('class_sessions', 'class_master_id=eq.' + classId + '&session_date=eq.' + date + (period == null ? '&period=is.null' : '&period=eq.' + period) + sessSchoolQ(school) + '&select=id,class_master_id,session_date,period,start_time,end_time,room,school,cycle_month,cycle_no,is_makeup&limit=1') || []; } catch (e) {}
+  const x = rows[0]; if (!x) return {};
+  const j = Object.assign({ cid: classId, p: x.period, s: x.start_time, e: x.end_time, room: x.room, exceptId: x.id, row: x }, to);
+  return (await jtAsk([j])) ? j : null;
+}
+// 動かしたあと、Google の時間割も同じに（ほかの変更の画面と同じ）
+function jtPushMove(j) {
+  if (!j || !j.row) return;
+  ttpAuto({ removes: [j.row], adds: [jtFlag(Object.assign({}, j.row, { session_date: j.d, period: j.p, start_time: j.s || null, end_time: j.e || null }), j)] });
+}
+// 重なりを「この授業 × 相手の授業」ごとにまとめて返す
+async function jtFind(rows, opts) {
+  const except = new Set(rows.map(r => r.exceptId).concat(opts.gone || []).filter(Boolean).map(String));
+  const dates = [...new Set(rows.map(r => r.d))], sess = [];
+  for (let i = 0; i < dates.length; i += 40) {
+    (await sbGetAll('class_sessions', 'session_date=in.(' + dates.slice(i, i + 40).join(',') + ')&select=id,class_master_id,session_date,period,start_time,end_time,room&order=id') || []).forEach(s => { if (!except.has(String(s.id))) sess.push(s); });
+  }
+  const ids = [...new Set(rows.map(r => String(r.cid)).concat(sess.map(s => String(s.class_master_id))))], cls = {};
+  for (let i = 0; i < ids.length; i += 80) (await sbGetAll('class_master', 'id=in.(' + ids.slice(i, i + 80).join(',') + ')&select=id,name,teacher_staff_id,is_active,default_room,slot_rooms&order=id') || []).forEach(c => { cls[String(c.id)] = c; });
+  const T = await jtMainTeachers(Object.values(cls));
+  const names = {}; (await sbGet('staff', 'select=id,name') || []).forEach(s => { names[String(s.id)] = s.name; });
+  const G = {};
+  const add = (r, o) => {
+    const a = String(r.cid), b = String(o.cid);
+    if (a === b || !cls[a] || !cls[b] || cls[b].is_active === false || r.d !== o.d || !jtOverlap(r, o) || (opts.same && opts.same(r, o))) return;
+    const both = [...(T[a] || [])].filter(t => T[b] && T[b].has(t)); if (!both.length) return;
+    const g = (G[a + '|' + b] = G[a + '|' + b] || { a: cls[a].name, b: cls[b].name, who: [], hits: [] });
+    both.forEach(t => { const n = names[t] || ''; if (n && g.who.indexOf(n) < 0) g.who.push(n); });
+    g.hits.push({ row: r, o: o, mine: jtRoomOf({ room: r.room, period: r.p, session_date: r.d }, cls[a]) });
+  };
+  const eff = (r) => ({ cid: r.cid, d: r.d, p: r.p, s: r.s, e: r.e, row: r, room: jtRoomOf({ room: r.room, period: r.p, session_date: r.d }, cls[String(r.cid)]) });
+  rows.forEach((r, i) => {
+    sess.filter(s => s.session_date === r.d).forEach(s => add(r, { cid: s.class_master_id, d: s.session_date, p: s.period, s: s.start_time, e: s.end_time, room: jtRoomOf(s, cls[String(s.class_master_id)]) }));
+    rows.slice(0, i).forEach(q => add(r, eff(q)));   // いっしょに登録する分どうし
+  });
+  return Object.values(G);
+}
+function jtPopup(g) {
+  return new Promise(res => {
+    const old = document.getElementById('jt-modal'); if (old) old.remove();
+    const m = document.createElement('div'); m.id = 'jt-modal';
+    m.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px';
+    const when = (h) => ttsMd(h.row.d) + ' ' + (h.row.p != null && h.row.p !== '' ? h.row.p + '限' : String(h.row.s || '').slice(0, 5) + '〜' + String(h.row.e || '').slice(0, 5));
+    const rooms = [...new Set(g.hits.map(h => h.o.row ? (h.o.row.jroom || h.o.room) : h.o.room).filter(Boolean))];
+    const btn = 'width:100%;padding:12px;border-radius:10px;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit;margin-top:8px;';
+    m.innerHTML = '<div role="dialog" aria-modal="true" style="background:var(--surface);color:var(--text);border-radius:16px;padding:20px;max-width:400px;width:100%;max-height:88vh;overflow:auto;box-sizing:border-box">' +
+      '<div style="font-size:16px;font-weight:800;margin-bottom:8px">👥 合同で行いますか？</div>' +
+      '<div style="font-size:13px;line-height:1.7;margin-bottom:10px">' + escapeHtml(g.who.map(n => n + '先生').join('・')) + 'は、同じ時間にほかの授業があります。</div>' +
+      '<div style="font-size:13px;line-height:1.7;border:1px solid var(--border);border-radius:10px;padding:10px 12px">登録する授業：<b>' + escapeHtml(g.a) + '</b><br>もうある授業：<b>' + escapeHtml(g.b) + '</b>' +
+      '<div style="font-size:12px;color:var(--muted);max-height:120px;overflow:auto">' + g.hits.map(h => escapeHtml(when(h))).join('<br>') + '</div></div>' +
+      '<button data-a="joint" style="' + btn + 'border:none;background:var(--orange);color:#fff">合同で行う</button>' +
+      '<div style="font-size:11px;color:var(--muted);margin-top:4px;line-height:1.5">' + (rooms.length ? '教室を「' + escapeHtml(rooms.map(dttRoomLabel).join('・')) + '」にそろえます。' : '') + '出欠と報告書は、授業ごとに入れます。</div>' +
+      '<button data-a="cancel" style="' + btn + 'border:1.5px solid var(--orange);background:var(--surface);color:var(--orange-d)">合同ではない（登録をやめて時間を直す）</button>' +
+      '<button data-a="sep" style="' + btn + 'border:none;background:none;color:var(--muted);font-size:12px;padding:8px">合同ではないが、このまま登録する</button></div>';
+    m.addEventListener('click', e => { const b = e.target.closest('button[data-a]'); if (!b) return; m.remove(); res(b.dataset.a); });
+    document.body.appendChild(m);
+  });
 }
 
 // ===== 📋 依頼の記録 =====
@@ -44830,6 +45000,10 @@ async function confirmSessions() {
   if (!pendingSessions.length) return;
   // 20261025ks22: 固定案（いつもの曜日・限）と違う日があれば、登録の前に確かめる
   if (csMismatchTotal > 0 && !confirm('いつもの曜日・限と違う日が ' + csMismatchTotal + '日 あります（プレビューの ⚠ の行）。\n\nこのまま登録しますか？')) return;
+  // ks307: 同じ時間に同じ講師の授業があれば「合同ですか？」
+  const csJ = pendingSessions.map(s => ({ ref: s, cid: s.class_master_id, d: s.session_date, p: s.period, s: s.start_time, e: s.end_time }));
+  if (!(await jtAsk(csJ))) return;
+  const csJOf = new Map(csJ.map(x => [x.ref, x]));
   showLoading('登録中...');
   const csDupSkipped = [];   // 20261011sc1
   const csOk = [];   // ks108: Google にも書く
@@ -44846,10 +45020,11 @@ async function confirmSessions() {
           cycle_year: s.cycle_year ?? null,
           cycle_month: s.cycle_month ?? null,
           cycle_no: s.cycle_no ?? null,
-          is_makeup: !!s.is_makeup
+          is_makeup: !!s.is_makeup,
+          room: csJOf.get(s).jroom || null
         });
         success++;
-        csOk.push(s);   // ks108
+        csOk.push(jtFlag(s, csJOf.get(s)));   // ks108
       } catch(e) { csDupSkipped.push(s.session_date.slice(5).replace('-', '/') + (s.period != null ? ' ' + s.period + '限' : '') + ' ' + (s.class_name || '')); }   // 20261011sc1
     }
     hideLoading();
@@ -45367,6 +45542,11 @@ async function sbkSave() {
   if (rows.length !== sbkState.plan.length) { showToast('保存できない回があります', 'error'); return; }
   if (!confirm(rows.length + '回の授業日を変更します。よろしいですか？')) return;
   var cid = sbkState.classId;
+  // ks307: 日・時間が変わる回だけ、同じ時間に同じ講師の授業があれば「合同ですか？」
+  var sbkJ = rows.filter(function (r) { return r.nd !== r.s.session_date || r.np !== (r.s.period == null ? null : parseInt(r.s.period, 10)) || String(r.ns || '') !== String(r.s.start_time || '').slice(0, 5); })
+    .map(function (r) { return { ref: r, cid: cid, d: r.nd, p: r.np, s: r.ns, e: r.ne, room: r.nr, exceptId: r.s.id }; });
+  if (!(await jtAsk(sbkJ))) return;
+  sbkJ.forEach(function (x) { x.ref.j = x; if (x.jroom) x.ref.nr = x.jroom; });
   // 前へ動かすときは古い順、後ろへは新しい順に（途中で同じ日・限がぶつからないように）
   var dsum = rows.reduce(function (a, r) { return a + (r.nd < r.s.session_date ? -1 : (r.nd > r.s.session_date ? 1 : 0)); }, 0);
   rows.sort(function (a, b) { return dsum <= 0 ? (a.s.session_date < b.s.session_date ? -1 : 1) : (a.s.session_date > b.s.session_date ? -1 : 1); });
@@ -45402,7 +45582,7 @@ async function sbkSave() {
     }
     hideLoading();
     showToast('📅 ' + done + '回の授業日を変更しました', 'success');
-    try { ttpAuto({ removes: rows.map(function (r) { return r.s; }), adds: rows.map(function (r) { return Object.assign({}, r.s, { session_date: r.nd, period: r.np, start_time: r.ns || null, end_time: r.ne || null, room: r.nr || r.s.room || null }); }) }); } catch (e) {}   // ks108
+    try { ttpAuto({ removes: rows.map(function (r) { return r.s; }), adds: rows.map(function (r) { return jtFlag(Object.assign({}, r.s, { session_date: r.nd, period: r.np, start_time: r.ns || null, end_time: r.ne || null, room: r.nr || r.s.room || null }), r.j); }) }); } catch (e) {}   // ks108
     var cid2 = cid; sbkClose();
     if (typeof loadSessionList === 'function') { try { loadSessionList(); } catch (e) {} }
     if (typeof loadStaffCalendar === 'function') { try { loadStaffCalendar(); } catch (e) {} }
@@ -48315,6 +48495,8 @@ async function saveSessionDate(classId, oldDate, periodStr, schoolStr) {
   if (!newDate) { showToast('新しい日付を選んでください', 'error'); return; }
   if (newDate === oldDate) { document.getElementById('session-date-modal').remove(); return; }
   const curPeriod = periodStr === '' ? null : parseInt(periodStr);
+  const jx = await jtAskMove(classId, oldDate, curPeriod, schoolStr, { d: newDate });   // ks307
+  if (!jx) return;
   showLoading('変更中...');
   try {
     let q = 'class_master_id=eq.' + classId + '&session_date=eq.' + oldDate;
@@ -48329,7 +48511,8 @@ async function saveSessionDate(classId, oldDate, periodStr, schoolStr) {
       } catch (e) {}
     }
     q += sessSchoolQ(schoolStr);
-    await sbPatch('class_sessions', q, { session_date: newDate });
+    await sbPatch('class_sessions', q, Object.assign({ session_date: newDate }, jx.jroom ? { room: jx.jroom } : {}));
+    jtPushMove(jx);   // ks307
     if (otherSameSlot) showToast('同じ限にほかの学校の回があるため、出席記録は移動していません。必要なら出欠画面で付け直してください', 'info');
     // 出席記録（session_attendance）も同じ日付に移動（存在すれば）
     let leftMsg = '';   // ks287: 動かせなかったもの
@@ -48384,6 +48567,8 @@ async function openSessionTimeEdit(classId, dateISO, periodStr, startStr, endStr
     period: curPeriod, start: startStr, end: endStr,
     date: dateISO,
     onConfirm: async function(res) {
+      const jx = await jtAskMove(classId, dateISO, curPeriod, schoolStr, { d: dateISO, p: res.period, s: res.start, e: res.end });   // ks307
+      if (!jx) return;
       showLoading('更新中...');
       try {
         // 元のレコードを特定（class_master_id + session_date +（元period））
@@ -48405,11 +48590,12 @@ async function openSessionTimeEdit(classId, dateISO, periodStr, startStr, endStr
           }
         }
         q += sessSchoolQ(schoolStr);   // 20261011sc1
-        await sbPatch('class_sessions', q, {
+        await sbPatch('class_sessions', q, Object.assign({
           period: res.period,
           start_time: res.start,
           end_time: res.end
-        });
+        }, jx.jroom ? { room: jx.jroom } : {}));
+        jtPushMove(jx);   // ks307
         if (moveAtt) await sbPatch('session_attendance', attBase + perQ(curPeriod), { period: res.period });
         hideLoading();
         showToast('⏱ 時間を更新しました' + (moveAtt ? '（出欠も新しい限へ移しました）' : ''), 'success');
@@ -48942,6 +49128,10 @@ async function submitCourseSessions() {
   await wkLoadOverrides();
   const badCourse = dates.filter(d => courseTimeOf(d).invalid);
   if (badCourse.length) { showToast(badCourse.map(d => d.slice(5).replace('-', '/')).join('、') + ' は選んだ限が時間割にありません', 'error'); return; }
+  // ks307: 同じ時間に同じ講師の授業があれば「合同ですか？」
+  const courseJ = {};
+  dates.forEach(d => { const t = courseTimeOf(d); courseJ[d] = { cid: classId, d: d, p: t.period, s: t.start, e: t.end }; });
+  if (!(await jtAsk(Object.values(courseJ)))) return;
   showLoading('登録中...');
   // dkr: 学校別回で「引き継ぐ回番号」が指定されていれば、自動採番せずその回番号を全日に付ける。
   let fixedCyc = null;
@@ -48982,11 +49172,12 @@ async function submitCourseSessions() {
       cycle_month: useCyc ? useCyc.month : null,
       cycle_no: useCyc ? useCyc.no : null,
       is_makeup: isMakeup,
-      school: schoolVal   // dhu: 学校別回（通常回は null）
+      school: schoolVal,   // dhu: 学校別回（通常回は null）
+      room: courseJ[d].jroom || null   // ks307: 合同なら相手の教室
     };
     try {
       await sbPost('class_sessions', payload);
-      success++; courseOk.push(payload);   // ks108
+      success++; courseOk.push(jtFlag(payload, courseJ[d]));   // ks108
       if (!fixedCyc && !sameDayCyc && cursor) cursor = cycleNext(cursor, isNormal);
     } catch(e) {
       // 20261011sc1: 重複（既に同じ授業日がある）は黙って飛ばさず、あとでまとめて知らせる
@@ -87937,13 +88128,14 @@ function dttBuild() {
   var ps = Object.keys(D.periods).map(Number).filter(function (p) { return p >= 1 || used[p]; });
   Object.keys(used).forEach(function (p) { p = +p; if (ps.indexOf(p) === -1) ps.push(p); });
   ps.sort(function (a, b) { return a - b; });
-  var clash = {};   // 同じ限に同じ先生が2つ以上
+  var clash = {}, joint = {};   // 同じ限に同じ先生が2つ以上
   ps.forEach(function (p) {
     var t = {};
-    (D.list.filter(function (x) { return x.per === p; })).forEach(function (x) { if (x.teacher && x.teacher !== '英語部') (t[x.teacher] = t[x.teacher] || []).push(x.id); });
-    Object.keys(t).forEach(function (k) { if (t[k].length > 1) t[k].forEach(function (id) { clash[id] = true; }); });
+    (D.list.filter(function (x) { return x.per === p; })).forEach(function (x) { if (x.teacher && x.teacher !== '英語部') (t[x.teacher] = t[x.teacher] || []).push(x); });
+    // ks307: 同じ先生・同じ教室は合同。教室がちがう（または未定）ときだけ赤
+    Object.keys(t).forEach(function (k) { if (t[k].length < 2) return; var one = t[k][0].at && t[k].every(function (x) { return x.at === t[k][0].at; }); t[k].forEach(function (x) { (one ? joint : clash)[x.id] = true; }); });
   });
-  return { per: per, ps: ps, clash: clash };
+  return { per: per, ps: ps, clash: clash, joint: joint };
 }
 function dttTime(p) { var t = dttData.periods[p]; return t ? t[0] + '～' + t[1] : ''; }
 function dttItemHtml(x, b, small) {
@@ -87951,7 +88143,7 @@ function dttItemHtml(x, b, small) {
   return '<div class="dtt-it' + (b.clash[x.id] ? ' clash' : '') + '"' + (small ? '' : ' onclick="dttOpenEdit(\'' + x.id + '\')"') + '>' +
     '<b>' + escapeHtml(x.name) + '</b>' + (x.cyc ? '<span class="dtt-cy">' + escapeHtml(x.cyc) + '</span>' : '') +
     (x.school ? '<span class="dtt-sm">（' + escapeHtml(x.school.replace(/^SSS[：:]\s*/, '')) + '）</span>' : '') +
-    (x.makeup ? '<span class="dtt-tag">補</span>' : '') +
+    (x.makeup ? '<span class="dtt-tag">補</span>' : '') + (b.joint[x.id] ? '<span class="dtt-tag">合同</span>' : '') +
     '<div class="dtt-sub">' + escapeHtml(x.teacher || '') + ' ' + x.count + '人' + (odd ? '　' + escapeHtml(odd) : '') +
     (!small && x.room && x.room !== x.defRoom ? '　<span style="color:#2D5FA6">今日だけ</span>' : '') +
     (!small && x.at && dttRoomCap(x.at) && dttRoomLoad(x.at, x.per, null) > dttRoomCap(x.at) ? '　<span style="color:#C0392B;font-weight:700">⚠ 上限' + dttRoomCap(x.at) + '人</span>' : '') + '</div></div>';
@@ -87976,7 +88168,7 @@ function dttRender() {
   if (!dttData.roomOk) html += '<div style="font-size:12px;color:#9A5A00;background:#FFF4E5;border:1px solid #F0C27A;border-radius:8px;padding:8px 10px;margin-bottom:10px">教室の項目がまだデータベースにありません（SQL未実行）。教室はすべて「教室未定」で表示し、変更はできません。</div>';
   if (!dttData.list.length) html += '<div style="font-size:13px;color:var(--muted);padding:16px;text-align:center">この日の授業は登録されていません。</div>';
   var hasClash = Object.keys(b.clash).length;
-  if (hasClash) html += '<div style="font-size:12px;color:#C0392B;margin-bottom:8px">赤い授業名：同じ限に同じ先生の授業が2つ以上あります。</div>';
+  if (hasClash) html += '<div style="font-size:12px;color:#C0392B;margin-bottom:8px">赤い授業名：同じ限に同じ先生の授業が2つ以上あります（合同なら、同じ教室にすると「合同」になります）。</div>';
   b.ps.forEach(function (p) {
     var rooms = b.per[p] || {};
     var n = Object.keys(rooms).reduce(function (a, k) { return a + rooms[k].length; }, 0);
@@ -87991,7 +88183,7 @@ function dttRender() {
       var arr = rooms[r.key] || [];
       var nt = dttNote(p, r.key);
       if (!arr.length && !nt) return;   // 空き教室は下にまとめて書く
-      html += '<div class="dtt-room"' + (arr.length > 1 ? ' style="border-color:#C0392B"' : '') + '><div class="rn">' + escapeHtml(r.label) + (arr.length > 1 ? ' <span style="color:#C0392B">（重なり）</span>' : '') + '</div>' + arr.map(function (x) { return dttItemHtml(x, b); }).join('') +
+      html += '<div class="dtt-room"' + (arr.length > 1 && !arr.every(function (x) { return b.joint[x.id]; }) ? ' style="border-color:#C0392B"' : '') + '><div class="rn">' + escapeHtml(r.label) + (arr.length > 1 && !arr.every(function (x) { return b.joint[x.id]; }) ? ' <span style="color:#C0392B">（重なり）</span>' : '') + '</div>' + arr.map(function (x) { return dttItemHtml(x, b); }).join('') +
         (nt ? '<div class="dtt-it" style="color:#2D5FA6" onclick="dttOpenNote(' + p + ',\'' + r.key + '\')">✏️ <b>' + escapeHtml(nt) + '</b></div>' : '') + '</div>';
     });
     Object.keys(rooms).forEach(function (k) {   // 一覧に無い教室名（古いデータなど）
@@ -88074,6 +88266,10 @@ async function dttSaveEdit() {
       var t = dttData.periods[per];
       body.period = per;
       if (t) { body.start_time = t[0]; body.end_time = t[1]; }
+      // ks307
+      var jx = { cid: x.class_master_id, d: dttDate, p: per, s: t ? t[0] : x.start, e: t ? t[1] : x.end, room: room, exceptId: x.id };
+      if (!(await jtAsk([jx]))) return;
+      if (jx.jroom) { body.room = jx.jroom; room = jx.jroom; }
     }
     if (Object.keys(body).length) await sbPatch('class_sessions', 'id=eq.' + x.id, body);
     // ks108: その日の教室・時限を変えたら Google も動かす（入れ替えは、もう一方を動かしたときにそろう）
@@ -88083,7 +88279,7 @@ async function dttSaveEdit() {
         var oldPer = x.per;
         sbGet('class_sessions', 'id=eq.' + x.id + '&select=id,class_master_id,session_date,period,start_time,end_time,room,school,cycle_month,cycle_no,is_makeup').then(function (rs) {
           var row = rs && rs[0]; if (!row) return;
-          var nS = Object.assign({}, row, { room: row.room || newRoom || null });
+          var nS = jtFlag(Object.assign({}, row, { room: row.room || newRoom || null }), jx);
           if (row.period !== oldPer) ttpAuto({ removes: [Object.assign({}, row, { period: oldPer })], adds: [nS] }, { soft: true });
           else ttpAuto({ adds: [nS] }, { soft: true });
         }).catch(function () {});
