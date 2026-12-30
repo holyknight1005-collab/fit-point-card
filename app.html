@@ -7606,7 +7606,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20261229ks300';   // ks300: トークの「LINE でも知らせる」は最初は外しておき、先生が必要なときだけ付ける。トークの読み直しを軽く（新しい50件・新しい書きこみがあるときだけ）（SQL なし）
+const APP_VERSION = '20261230ks301';   // ks301: 小学部のスクパス照合を1人1行の表に（名前・教室・申請・請求・内容）。左の□を押すだけで「済」。くわしい欄は名前を押すと開く（SQL なし・Junki 12/30）
+// (ks300) const APP_VERSION = '20261229ks300';   // ks300: トークの「LINE でも知らせる」は最初は外しておき、先生が必要なときだけ付ける。トークの読み直しを軽く（新しい50件・新しい書きこみがあるときだけ）（SQL なし）
 // (ks299) const APP_VERSION = '20261229ks299';   // ks299: 📣 授業の連絡を、先生と生徒みんなが1つのトークでやりとりする形に。生徒を選んで作る「連絡グループ」・名簿を貼って一気に入れる（SQL cm3）
 // (ks298) const APP_VERSION = '20261229ks298';   // ks298: 小学部のスクパス照合から、上場さんに確認を送って答えをもらう（fit kids の「🧾 請求の確認」・ToDo・LINE）・月ごとの「照合を完了」・読み直した CSV にない請求を外す（SQL kb1・関数 kubs-line・Junki 12/27・12/29）
 // (ks297) const APP_VERSION = '20261228ks297';   // ks297: 代表モードに「田尾先生 特設ページ」（tao.html）への入口。代表のアカウントのときだけ、ホームの一番上と ☰ メニューに出す（SQL なし）
@@ -85975,7 +85976,7 @@ function canSeeKubs() {
   const tags = Array.isArray(currentStaff.tags) ? currentStaff.tags : [];
   return tags.indexOf('小学部') !== -1;
 }
-let kubsMonth = null, kubsTab = 'recon', kubsShowAll = false, kubsData = null, kubsNameFilter = '';
+let kubsMonth = null, kubsTab = 'recon', kubsShowAll = false, kubsLeftOnly = false, kubsOpenKeys = {}, kubsTicking = {}, kubsData = null, kubsNameFilter = '';
 
 function kubsThisMonth() { return getTodayJST().slice(0, 7); }
 function kubsPrevMonth(m) { const y = parseInt(m.slice(0, 4), 10), mo = parseInt(m.slice(5, 7), 10); return mo === 1 ? (y - 1) + '-12' : y + '-' + String(mo - 1).padStart(2, '0'); }
@@ -86030,8 +86031,10 @@ function setKubsTab(t) {
 // ---- 読み込み（その月の請求・前月の請求・名簿・出席表スナップショット・確認済み） ----
 async function kubsLoadMonth() {
   const body = document.getElementById('kubs-body');
+  const m = kubsMonth, pm = kubsPrevMonth(m), keepY = kubsShownMonth === m ? body.scrollTop : 0;   // ks301: 同じ月の読み直しでは、見ていた場所に戻す
+  if (kubsShownMonth !== m) kubsOpenKeys = {};
+  kubsShownMonth = m;
   body.innerHTML = '<div style="font-size:13px;color:var(--muted);padding:20px;text-align:center">読み込み中...</div>';
-  const m = kubsMonth, pm = kubsPrevMonth(m);
   try {
     const [inv, prev, students, roster, checks, asks, closed] = await Promise.all([
       sbGetAll('sukupass_invoices', 'bill_month=eq.' + m + '&select=*&order=invoice_no'),
@@ -86062,9 +86065,10 @@ async function kubsLoadMonth() {
     body.innerHTML = '<div style="font-size:12px;color:var(--red);padding:12px;border:1px solid #F5BABA;border-radius:10px;background:var(--red-l)">読み込みに失敗しました。kubs.sql の実行が必要です。<br>' + escapeHtml(String(e.message || e).slice(0, 160)) + '</div>';
     return;
   }
-  kubsRenderRecon();
+  kubsRenderRecon(); body.scrollTop = keepY;
 }
 
+let kubsShownMonth = null;
 function kubsRenderRecon() {
   const body = document.getElementById('kubs-body');
   const d = kubsData, m = kubsMonth, app = d.app;
@@ -86103,12 +86107,7 @@ function kubsRenderRecon() {
     chip('入金済', s.paid + '人', 'var(--green-d)') +
     chip('未請求', s.unbilled + '人', '#8A6D1E') +
     chip('請求合計', kubsYen(s.total), 'var(--text)') + '</div>';
-  h += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">' +
-    '<label style="font-size:12px;display:flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" ' + (kubsShowAll ? 'checked' : '') + ' onchange="kubsShowAll=this.checked;kubsRenderRecon()">全員を表示（オフ＝要確認・お知らせのみ）</label></div>';
-  h += kubsAskCardHtml(res.rows, card);
-  const list = kubsShowAll ? res.rows : res.rows.filter(r => r.open > 0 || r.openInfo > 0 || (kubsAskOf(r.key) && kubsAskOf(r.key).status !== 'done'));
-  if (!list.length) h += '<div style="' + card + 'text-align:center;color:var(--green-d);font-weight:700">✅ 要確認はありません</div>';
-  list.forEach(r => { h += kubsRowHtml(r); });
+  h += kubsAskCardHtml(res.rows, card) + kubsTableHtml(res.rows);
   body.innerHTML = h + kubsAskBarHtml();
 }
 
@@ -86124,6 +86123,75 @@ function kubsAppCardHtml(d, m, reception, card) {
       (reception ? '<div style="font-size:11px;color:#B5651D;margin-top:4px">' + (cl ? '申請の受付は ' + Number(cl.slice(5, 7)) + '/' + Number(cl.slice(8, 10)) + ' まで。しめきりのあとにもう一度確かめてください。' : 'この月の申請は、まだ始まっていません。') + '</div>' : '')
       : '<div style="font-size:12px;color:#C0392B">受講申請を読めませんでした。fit kids の「⚙ PE スタッフ」で「教室を見る」の印が必要です（請求データだけで確認します）。</div>') +
     '</div>';
+}
+
+// ===== ks301: 1人1行の表。左の□＝済（確認を送った子は「済」、ほかの子は「確認済み」）。名前を押すと、前からのくわしい欄が開く =====
+const KUBS_SHORT = { no_invoice: '請求がない', unapplied_no_invoice: '申請も請求もない', pause_billed: '休会なのに請求あり', unapplied: '受講申請がまだ', not_in_app: 'アプリの名簿にいない', not_in_roster: '出席表にいない', fee_mismatch: '月謝とちがう', overdue: '入金がない', name_variant: '名前の書き方がちがう' };
+// まだ残っている注意。確認を「済」にした子は、CSV を読み直しても直っていないもの（と入金の遅れ）だけを出す
+function kubsLeft(r) {
+  const a = kubsAskOf(r.key), open = r.issues.filter(i => !i.checked);
+  if (!a || a.status !== 'done') return open;
+  const imp = kubsData.inv.map(v => v.imported_at).filter(Boolean).reduce((x, y) => Math.max(x, new Date(y).getTime()), 0), fresh = imp > new Date(a.done_at || 0).getTime();
+  return open.filter(i => i.type === 'overdue' || (fresh && i.level !== 'info'));
+}
+function kubsRowDone(r) { const a = kubsAskOf(r.key); return (!a || a.status === 'done') && !kubsLeft(r).length; }
+function kubsParts(programs) { return programs.map(x => { const m = /^(.*?)（(.*)）$/.exec(x); return m ? [m[1], m[2].replace('今月は休会', '休会')] : [x, '']; }); }
+function kubsWhatHtml(r) {
+  const a = kubsAskOf(r.key), left = kubsLeft(r), t = [];
+  if (a) {
+    t.push(a.answer ? '<b>' + ({ app: '申請どおり', bill: '請求どおり', checking: '保護者に確認中', other: 'そのほか' }[a.answer] || escapeHtml(a.answer)) + '</b>' + (a.answer_note ? '：' + escapeHtml(a.answer_note) : '') : '<b>上場さんの答え待ち</b>');
+    if (a.status === 'done' && left.length) t.push('<span style="color:#C0392B">⚠ ' + left.map(i => escapeHtml(KUBS_SHORT[i.type] || i.text)).join('・') + '</span>');
+  } else r.issues.forEach(i => t.push((i.type === 'amount_changed' ? '先月 ' + kubsYen(r.prevAmount) : escapeHtml(KUBS_SHORT[i.type] || i.text)) + (i.checked && i.checked.note ? '：' + escapeHtml(i.checked.note) : '')));
+  return t.join('<br>');
+}
+function kubsTableHtml(rows) {
+  const has = r => r.issues.length || kubsAskOf(r.key), base = rows.filter(r => kubsShowAll || has(r)), left = rows.filter(r => has(r) && !kubsRowDone(r));
+  const list = (kubsLeftOnly ? base.filter(r => has(r) && !kubsRowDone(r)) : base).slice().sort((a, b) => String(a.kana || a.name).localeCompare(String(b.kana || b.name), 'ja'));   // かな順＝兄弟姉妹がとなりに並び、印をつけても動かない
+  const tg = (on, js, label) => '<label style="font-size:12px;display:flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" ' + (on ? 'checked' : '') + ' onchange="' + js + '=this.checked;kubsRedraw()">' + label + '</label>';
+  let h = '<style>.kbt{border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--surface);font-size:13px;line-height:1.4}' +
+    '.kbr{display:grid;grid-template-columns:30px minmax(100px,1.1fr) minmax(130px,1.4fr) 62px 68px minmax(130px,1.7fr);gap:0 8px;align-items:center;padding:3px 10px 3px 6px;border-top:1px solid var(--border)}.kbr:first-child{border-top:0}.kbr:nth-child(even){background:rgba(120,130,150,.09)}' +
+    '.kbr.hd{background:#4A4A4A;color:#fff;font-size:11px;font-weight:700}.kbr.ok{color:var(--muted)}.kbr input[type=checkbox]{width:20px;height:20px;margin:4px;cursor:pointer;accent-color:#1A7340}.kbr .yn{text-align:right}.kbr .wh{font-size:12px}' +
+    '.kbr .nm{background:none;border:0;padding:6px 0;margin:0;font:inherit;font-weight:700;color:inherit;text-align:left;cursor:pointer}.kbr .dt{grid-column:1/-1;padding:4px 0 2px 4px}' +
+    '@media(max-width:640px){.kbr{grid-template-columns:30px 1fr 56px 64px;gap:0 6px}.kbr.hd{display:none}.kbr .ck{grid-row:1/4;grid-column:1}.kbr .nm{grid-column:2/4;grid-row:1;padding:3px 0}.kbr .yn{grid-column:4;grid-row:1}.kbr .rm{grid-column:2/4;grid-row:2;font-size:12px}.kbr .cs{grid-column:4;grid-row:2;font-size:12px;text-align:right}.kbr .wh{grid-column:2/-1;grid-row:3}.kbr .dt{grid-row:4}}</style>' +
+    '<div style="display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;margin-bottom:6px"><b style="font-size:13px">' + (left.length ? 'のこり ' + left.length + '人／' + rows.filter(has).length + '人' : '✅ 要確認はありません') + '</b>' +
+    tg(kubsLeftOnly, 'kubsLeftOnly', 'のこりだけ') + tg(kubsShowAll, 'kubsShowAll', '合っている子も出す') + '<span style="font-size:11px;color:var(--muted)">終わったら左の□に印。名前を押すと、くわしい内容と「上場さんに確認する」が開きます。</span></div>';
+  if (!list.length) return h;
+  h += '<div class="kbt"><div class="kbr hd"><div class="ck">済</div><div>名前</div><div class="rm">教室</div><div class="cs">申請</div><div class="yn">請求</div><div class="wh">内容</div></div>';
+  list.forEach(r => {
+    const k = escapeAttr(r.key), a = kubsAskOf(r.key), done = has(r) && kubsRowDone(r), ps = kubsParts(r.programs), wait = a && a.status !== 'done' && !a.answer, opened = kubsOpenKeys[r.key] || Object.prototype.hasOwnProperty.call(kubsAskSel, r.key);
+    h += '<div class="kbr' + (done ? ' ok' : '') + '"><div class="ck">' + (has(r) ? '<input type="checkbox" aria-label="' + escapeAttr(r.name) + ' 済"' + (done ? ' checked' : '') + (wait || kubsTicking[r.key] ? ' disabled' : '') + ' onchange="kubsTick(\'' + k + '\',this.checked)">' : '') + '</div>' +
+      '<button class="nm" onclick="kubsToggle(\'' + k + '\')">' + escapeHtml(r.name) + ' <span style="font-size:11px;font-weight:400;color:var(--muted)">' + escapeHtml(r.grade) + ' ' + (opened ? '▲' : '▼') + '</span></button>' +
+      '<div class="rm">' + (ps.length ? ps.map(x => escapeHtml(x[0])).join('<br>') : '—') + '</div><div class="cs"><b>' + ps.map(x => escapeHtml(x[1])).join('<br>') + '</b></div>' +
+      '<div class="yn">' + (r.invoices.length ? kubsYen(r.amount) : 'なし') + '</div><div class="wh">' + kubsWhatHtml(r) + '</div>' + (opened ? '<div class="dt">' + kubsRowHtml(r) + '</div>' : '') + '</div>';
+  });
+  return h + '</div>';
+}
+function kubsRedraw() { const b = document.getElementById('kubs-body'); if (!b || kubsTab !== 'recon' || !kubsData) return; const y = b.scrollTop; kubsRenderRecon(); b.scrollTop = y; }
+function kubsToggle(key) { if (kubsOpenKeys[key]) delete kubsOpenKeys[key]; else kubsOpenKeys[key] = 1; kubsRedraw(); }
+// 続けて押せるように、読み直さずにその子だけ書きかえる
+async function kubsTick(key, on) {
+  const d = kubsData, m = kubsMonth, r = kubsRes.rows.find(x => x.key === key), a = kubsAskOf(key); if (!r || kubsTicking[key]) return kubsRedraw();
+  const notes = r.issues.filter(i => i.checked && i.checked.note).map(i => i.checked.note);
+  if (!on && !a && notes.length && !confirm(r.name + ' さんの印を外すと、メモ「' + notes.join('」「') + '」も消えます。よろしいですか？')) return kubsRedraw();
+  kubsTicking[key] = 1; kubsRedraw();
+  try {
+    if (a && (on ? a.status !== 'done' : true)) {
+      await fitRpc('kubs_ask_done', { p_id: a.id, p_done: on });
+      a.status = on ? 'done' : (!a.answer || a.answer === 'checking' ? 'open' : 'answered'); a.done_at = on ? new Date().toISOString() : null;
+      if (!on) d.closed = null;
+    } else if (on) {
+      for (const i of kubsLeft(r)) {
+        const c = { bill_month: m, target_key: key, issue_type: i.type, note: '', checked_by: (currentStaff && currentStaff.name) || '', checked_at: new Date().toISOString() };
+        await svUpsert('kubs_checks', 'bill_month,target_key,issue_type', c); d.checks.push(c);
+      }
+    } else {
+      for (const i of r.issues.filter(x => x.checked)) {
+        await sbDelete('kubs_checks', 'bill_month=eq.' + m + '&target_key=eq.' + encodeURIComponent(key) + '&issue_type=eq.' + i.type);
+        d.checks = d.checks.filter(c => !(c.target_key === key && c.issue_type === i.type));
+      }
+    }
+  } catch (e) { showToast(kubsAskErr(e), 'error'); }
+  delete kubsTicking[key]; if (kubsData === d) kubsRedraw();
 }
 
 function kubsPayBadge(r) {
@@ -86197,7 +86265,7 @@ function kubsAskCardHtml(rows, card) {
     '<span style="font-size:12px;color:var(--muted)">' + (d.asks.length ? '答え待ち ' + n('open') + '件・答えあり ' + n('answered') + '件・済 ' + n('done') + '件' : 'まだ送っていません') + '</span><span style="flex:1"></span>' +
     (d.closed ? '<span style="font-size:12px;font-weight:700;color:#1A7340">✅ ' + kubsMonthLabel(kubsMonth) + '分の照合は完了</span><button onclick="kubsClose(false)" style="' + KUBS_SBTN + '">完了を取り消す</button>' :
       '<button onclick="kubsClose(true)"' + (left || !d.inv.length ? ' disabled' : '') + ' style="' + KUBS_SBTN + ';font-weight:700' + (left || !d.inv.length ? ';opacity:.45;cursor:default' : ';border-color:#8CC7A0;color:#1A7340') + '">✅ ' + kubsMonthLabel(kubsMonth) + '分の照合を完了</button>') + '</div>' +
-    '<div style="font-size:11px;color:var(--muted);line-height:1.6;margin-top:4px">聞きたい子の「上場さんに確認する」に印をつけて、下の「送る」を押します。上場さんには ToDo と LINE で届き、答えはその子の欄に出ます。</div>';
+    '<div style="font-size:11px;color:var(--muted);line-height:1.6;margin-top:4px">聞きたい子の名前を押して「上場さんに確認する」に印をつけ、下の「送る」を押します。上場さんには ToDo と LINE で届き、答えはその子の欄に出ます。</div>';
   d.asks.filter(a => !keys[a.target_key]).forEach(a => { h += '<div style="margin-top:8px;font-size:12px"><b>' + escapeHtml(a.student_name) + '</b>（今の照合には出ていない子）' + kubsAskRowHtml(a.target_key).replace(/<div style="margin-top:7px;display:flex[\s\S]*$/, '') + '</div>'; });
   return h + '</div>';
 }
