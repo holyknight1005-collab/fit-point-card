@@ -147,12 +147,16 @@
           <input type="password" id="gatePw" autocomplete="current-password">
           <div class="flex-end" style="margin-top:12px"><button type="submit" class="btn" id="gateBtn">ログイン</button></div>
         </form>
+        <button type="button" class="btn ghost sm hidden" id="gateBack" onclick="enterAsGuest()">ログインせずに使う</button>
         <p id="gateErr" class="muted" style="color:#c8102e;margin-top:8px;display:none"></p>
       </div>
     </div>
 
     <div id="eikenMain" class="hidden">
-    <p class="muted" id="whoName" style="text-align:right;margin:0 0 8px"></p>
+    <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;margin:0 0 8px">
+      <span class="muted" id="whoName"></span>
+      <button type="button" class="btn ghost sm hidden" id="whoLogin" onclick="openGate()">ログイン</button>
+    </div>
 
     <!-- 級選択 -->
     <div id="take-grades">
@@ -548,7 +552,7 @@ const MOCK_JP_ANNOUNCE = {
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJxZHZtZnNrcG5sc2hxbGp3aHF6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkwOTYzOTksImV4cCI6MjA5NDY3MjM5OX0.I26ODw819ueVfEnfS3SN8ZT_O_oJg6ET6W8GWsRSBfU";
 /* ========================================================= */
 
-const APP_VERSION = "eiken-20261230a";
+const APP_VERSION = "eiken-20261230b";
 
 /* ---- 級の定義 ---- */
 const GRADES = {
@@ -642,6 +646,9 @@ function isConfigured(){return !SUPABASE_URL.includes("YOUR-PROJECT") && !SUPABA
 /* この画面を使えるログインの種類。
    受けられる人を増やすとき（例：P・SPO会員）は、ここと、保存場所側の関数 eiken_can_take() の2か所を直す。 */
 const EIKEN_KINDS = ["student","staff"];
+/* ひとまずログインなしでも入れる（2026-12-30・英語スタッフへの共有用）。結果は保存しない。
+   ログイン必須に戻すとき：ここを false にし、保存場所側のポリシー eiken_guest_read を消す。 */
+const EIKEN_GUEST_OK = true;
 
 // ===== fit 共通ログイン（Supabase Auth セッション）sec1 =====
 // ・ID＋PINの照合はサーバー（Edge Function fit-login）で行い、ブラウザには PIN を残さない。
@@ -844,11 +851,17 @@ function applyLoginState(note){
   document.getElementById("eikenMain").classList.toggle("hidden",!ok);
   document.getElementById("gateNote").textContent=note||"";
   document.getElementById("gateNote").classList.toggle("hidden",!note);
-  document.getElementById("whoName").textContent = ok ? (eikenUser.name||eikenUser.email)+(eikenUser.kind==="staff"?"（スタッフ）":"")+" さん" : "";
+  const guest = ok && eikenUser.kind==="guest";
+  document.getElementById("whoName").textContent = !ok ? "" : guest ? "ログインなし（結果は保存されません）"
+    : (eikenUser.name||eikenUser.email)+(eikenUser.kind==="staff"?"（スタッフ）":"")+" さん";
+  document.getElementById("whoLogin").classList.toggle("hidden",!guest);
+  document.getElementById("gateBack").classList.toggle("hidden",!EIKEN_GUEST_OK);
   applyAdminVisibility();
   applyPracticeLock();
   if(ok) renderExamGrid();
 }
+function enterAsGuest(){ eikenUser={kind:"guest",name:"おためし",email:"",school:null,grade:null}; jukuStudent=null; applyLoginState(); }
+function openGate(){ eikenUser=null; jukuStudent=null; mockStopAudio(); stopMockTimer(); applyLoginState(); backToGrades(); }
 async function gateLogin(){
   const id=(document.getElementById("gateId").value||"").trim().toLowerCase();
   const pw=(document.getElementById("gatePw").value||"").trim();
@@ -900,7 +913,7 @@ function unlockPractice(){
   applyPracticeLock();
 }
 function applyPracticeLock(){
-  const open = practiceUnlocked || isAdminUnlocked();
+  const open = practiceUnlocked || isAdminUnlocked() || (!!eikenUser && eikenUser.kind==="guest");
   const lockedEl=document.getElementById("practiceLocked");
   const openEl=document.getElementById("practiceUnlocked");
   if(lockedEl) lockedEl.classList.toggle("hidden", open);
@@ -1724,7 +1737,9 @@ async function openMockSetup(ex){
 
   document.getElementById("mkLoggedIn").classList.remove("hidden");
   document.getElementById("mkLoggedName").textContent=eikenUser.name||eikenUser.email;
-  document.getElementById("mkLoggedMeta").textContent = eikenUser.kind==="staff"
+  document.getElementById("mkLoggedMeta").textContent = eikenUser.kind==="guest"
+    ? "ログインなしの受験です。結果は保存されません。"
+    : eikenUser.kind==="staff"
     ? "スタッフの試し受験です。結果は保存されません。"
     : [eikenUser.school,eikenUser.grade].filter(Boolean).join(" ")+"（f i t 生）";
   window.scrollTo({top:0,behavior:"smooth"});
@@ -1747,7 +1762,7 @@ function mockSetMode(m){
 function collectTaker(){
   if(!eikenUser){ toast("ログインしてください"); return null; }
   return {taker_type:"internal", student_email:eikenUser.email||null, ext_school:eikenUser.school,
-          ext_name:eikenUser.name||null, ext_grade:eikenUser.grade, _preview:eikenUser.kind==="staff"};
+          ext_name:eikenUser.name||null, ext_grade:eikenUser.grade, _preview:eikenUser.kind!=="student"};
 }
 
 /* 模試の明細(set)を展開して問題を読み込む */
@@ -2282,7 +2297,7 @@ async function checkVersion(){
   awRefreshQtypes();
   checkVersion();
   // fitアプリでログインずみなら、そのまま入る
-  eikenResume().then(r=>applyLoginState(
+  eikenResume().then(r=> r!=="ok" && EIKEN_GUEST_OK ? enterAsGuest() : applyLoginState(
     r==="other" ? "いまのログインではこの画面を使えません。生徒本人のログインで入ってください。" :
     r==="error" ? "通信がうまくつながりませんでした。画面を読み込み直すか、もう一度ログインしてください。" : ""));
 })();
