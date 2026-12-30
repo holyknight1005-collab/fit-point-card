@@ -51,7 +51,7 @@
   .set-row:last-child{border-bottom:0}
   .set-row .meta{font-size:13px;color:var(--sub)}
   label.fld{display:block;font-size:13px;font-weight:600;margin:10px 0 4px;color:var(--navy)}
-  input[type=text],input[type=number],textarea,select{width:100%;padding:10px 12px;border:1px solid var(--line);
+  input[type=text],input[type=password],input[type=number],textarea,select{width:100%;padding:10px 12px;border:1px solid var(--line);
     border-radius:9px;font-size:14px;font-family:inherit;background:#fff;color:var(--ink)}
   textarea{min-height:80px;resize:vertical}
   .row2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -100,7 +100,7 @@
   <div class="nav">
     <button id="navHome" onclick="goHome()">🏠 ホーム</button>
     <button id="navTake" class="on" onclick="showView('take')">受験</button>
-    <button id="navAdmin" onclick="showView('admin')">管理</button>
+    <button id="navAdmin" onclick="showView('admin')" style="display:none">管理</button>
   </div>
 </header>
 
@@ -113,6 +113,28 @@
 
   <!-- ========== 受験ビュー ========== -->
   <div id="view-take">
+
+    <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;margin:0 0 8px">
+      <span class="muted" id="whoName"></span>
+      <button type="button" class="btn ghost sm hidden" id="whoLogin" onclick="toggleGate(true)">ログイン</button>
+    </div>
+    <div class="card hidden" id="loginCard">
+        <h2 class="sec">f i t のログイン</h2>
+        <p class="muted">fitアプリと同じログインです。生徒がログインすると、結果が自分の名前で保存されます。</p>
+        <div class="pill-tabs" style="margin:10px 0">
+          <button type="button" id="gateKindStudent" class="on" onclick="gateSetKind('student')">生徒</button>
+          <button type="button" id="gateKindStaff" onclick="gateSetKind('staff')">スタッフ</button>
+        </div>
+        <form onsubmit="event.preventDefault();gateLogin()">
+          <label class="fld" id="gateIdLabel" for="gateId">メールアドレス</label>
+          <input type="text" id="gateId" autocomplete="username" autocapitalize="none">
+          <label class="fld" style="margin-top:8px" for="gatePw">パスワード</label>
+          <input type="password" id="gatePw" autocomplete="current-password">
+          <div class="flex-end" style="margin-top:12px"><button type="submit" class="btn" id="gateBtn">ログイン</button></div>
+        </form>
+        <button type="button" class="btn ghost sm" id="gateClose" onclick="toggleGate(false)">閉じる</button>
+        <p id="gateErr" class="muted" style="color:#c8102e;margin-top:8px;display:none"></p>
+    </div>
 
     <!-- Part選択 -->
     <div id="take-parts">
@@ -138,10 +160,6 @@
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
           <span class="badge" id="examBadge"></span>
           <span class="muted" id="examTitle"></span>
-        </div>
-        <div style="margin:8px 0 14px">
-          <label class="fld">受験者名（任意）</label>
-          <input type="text" id="studentRef" placeholder="例: 山田太郎 / 空欄でも可">
         </div>
         <div id="part1Toggle" class="hidden" style="margin:0 0 14px">
           <button type="button" class="btn ghost sm" onclick="togglePart1Text()"><span id="part1ToggleLabel">選択肢テキストを表示</span></button>
@@ -265,13 +283,232 @@
 
 <script>
 /* =========================================================
-   ▼▼▼ 接続設定：新しいSupabaseプロジェクト作成後にここを書き換える ▼▼▼
+   接続設定：f i t 生徒アプリと同じ保存場所（2026-12-30 に引っ越し）
+   ログインなしでは問題を読むだけ。編集と受験結果の一覧はスタッフのログインが要る。
    ========================================================= */
-const SUPABASE_URL      = "https://jkkfdvvbpzkagbtpqkzp.supabase.co";
-const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Impra2ZkdnZicHprYWdidHBxa3pwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODYxNTg1ODIsImV4cCI6MjEwMTczNDU4Mn0.fRiZZeJVfxYh3XDarK9UDLWj94pAhB0Tnt3yl10_ovs";
+const SUPABASE_URL      = "https://bqdvmfskpnlshqljwhqz.supabase.co";
+const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJxZHZtZnNrcG5sc2hxbGp3aHF6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkwOTYzOTksImV4cCI6MjA5NDY3MjM5OX0.I26ODw819ueVfEnfS3SN8ZT_O_oJg6ET6W8GWsRSBfU";
 /* ========================================================= */
 
-const APP_VERSION = "toeic-20260808j";
+// ===== fit 共通ログイン（Supabase Auth セッション）sec1 =====
+// ・ID＋PINの照合はサーバー（Edge Function fit-login）で行い、ブラウザには PIN を残さない。
+// ・発行されたセッションは localStorage 'fit_session_v1' に保存し、同じサイトの全アプリで共有する。
+// ・Supabase への fetch は自動でログイン中のトークンに差し替え、期限切れなら自動更新して1回だけ再送する。
+const FIT_SB_URL = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
+const FIT_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJxZHZtZnNrcG5sc2hxbGp3aHF6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkwOTYzOTksImV4cCI6MjA5NDY3MjM5OX0.I26ODw819ueVfEnfS3SN8ZT_O_oJg6ET6W8GWsRSBfU';
+const FIT_SESSION_KEY = 'fit_session_v1';
+const FIT_LEGACY_KEYS = ['fit_pin', 'fit_parent_pin', 'fit_staff_hash', 'fit_staff_pin'];
+let fitSession = null;
+let fitRefreshing = null;
+const fitRawFetch = window.fetch.bind(window);
+
+function fitLoadSession() {
+  try { fitSession = JSON.parse(localStorage.getItem(FIT_SESSION_KEY) || 'null'); } catch (e) { fitSession = fitSession || null; }
+  return fitSession;
+}
+function fitSaveSession(s) {
+  fitSession = s || null;
+  try { if (s) localStorage.setItem(FIT_SESSION_KEY, JSON.stringify(s)); else localStorage.removeItem(FIT_SESSION_KEY); } catch (e) {}
+}
+function fitClearLegacy() {
+  try { FIT_LEGACY_KEYS.forEach(k => localStorage.removeItem(k)); } catch (e) {}
+}
+// 'ok' | 'invalid'（ログインし直しが必要） | 'error'（通信エラー等。セッションは残す）| 'none'
+async function fitRefresh(force) {
+  const cur = fitLoadSession();
+  if (!cur || !cur.refresh_token) return 'none';
+  const now = Math.floor(Date.now() / 1000);
+  if (!force && (cur.expires_at || 0) - now > 300) return 'ok';
+  if (fitRefreshing) return fitRefreshing;
+  fitRefreshing = (async () => {
+    try {
+      const r = await fitRawFetch(FIT_SB_URL + '/auth/v1/token?grant_type=refresh_token', {
+        method: 'POST',
+        headers: { 'apikey': FIT_ANON, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: cur.refresh_token })
+      });
+      if (r.status === 400 || r.status === 401 || r.status === 403) {
+        // 別タブが先に更新していればそちらを使う
+        const latest = fitLoadSession();
+        if (latest && latest.refresh_token !== cur.refresh_token) return 'ok';
+        fitSaveSession(null);
+        return 'invalid';
+      }
+      if (!r.ok) return 'error';
+      const j = await r.json();
+      fitSaveSession(Object.assign({}, cur, {
+        access_token: j.access_token,
+        refresh_token: j.refresh_token,
+        expires_at: j.expires_at || (now + (j.expires_in || 3600))
+      }));
+      return 'ok';
+    } catch (e) { return 'error'; }
+    finally { fitRefreshing = null; }
+  })();
+  return fitRefreshing;
+}
+// ログイン：kind = 'staff' | 'student' | 'parent' | 'online'
+// 戻り値 { ok:true, kind, account } / { ok:false, error:'invalid'|'blocked'|'locked'|... }
+async function fitLogin(kind, id, pin) {
+  let r, j = null;
+  try {
+    r = await fitRawFetch(FIT_SB_URL + '/functions/v1/fit-login', {
+      method: 'POST',
+      headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: kind, id: id, pin: pin })
+    });
+    j = await r.json();
+  } catch (e) { return { ok: false, error: 'network' }; }
+  if (!j) return { ok: false, error: 'network' };
+  if (j.ok) {
+    fitSaveSession(Object.assign({}, j.session, { kind: j.kind, account_id: String(j.account.id) }));
+    fitClearLegacy();
+  }
+  return j;
+}
+function fitLoginErrorText(j, fallback) {
+  if (!j) return fallback;
+  if (j.error === 'locked') return 'ログインの失敗が続いたため、15分ほど待ってからお試しください。';
+  if (j.error === 'blocked') return 'このアカウントは現在ご利用いただけません。f i t までお問い合わせください。';
+  if (j.error === 'network' || j.error === 'server') return '通信がうまくつながりませんでした。電波の良い場所でもう一度お試しください。';
+  return fallback;
+}
+function fitLogout() {
+  const s = fitSession || fitLoadSession();
+  fitSaveSession(null);
+  fitClearLegacy();
+  if (s && s.access_token) {
+    fitRawFetch(FIT_SB_URL + '/auth/v1/logout?scope=local', {
+      method: 'POST', headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + s.access_token }
+    }).catch(() => {});
+  }
+}
+// 保存済みセッションから本人の行を取り直す。旧方式（PIN保存）の端末は1回だけ自動で移行する。
+// 戻り値 { kind, row } / null（未ログイン）。通信エラー時は例外（ログイン情報は消さない）。
+async function fitResume() {
+  let s = fitLoadSession();
+  if (!s) {
+    let email = null, pin = null, pid = null, ppin = null, role = null;
+    try {
+      email = localStorage.getItem('fit_email'); pin = localStorage.getItem('fit_pin');
+      pid = localStorage.getItem('fit_parent_id'); ppin = localStorage.getItem('fit_parent_pin');
+      role = localStorage.getItem('fit_role');
+    } catch (e) {}
+    let j = null;
+    if (email && pin) j = await fitLogin(role === 'staff' ? 'staff' : 'student', email, pin);
+    else if (pid && ppin) j = await fitLogin('parent', pid, ppin);
+    if (j && j.error === 'network') throw new Error('network');
+    fitClearLegacy();
+    s = fitLoadSession();
+    if (!s) return null;
+  }
+  const rr = await fitRefresh(false);
+  if (rr === 'invalid' || rr === 'none') return null;
+  s = fitLoadSession();
+  if (!s) return null;
+  const table = { staff: 'staff', student: 'students', parent: 'parent_accounts', online: 'online_students' }[s.kind];
+  if (!table) { fitLogout(); return null; }
+  // sec4: 生徒・保護者は students を直接読まず、表示用の列だけ返す関数から受け取る（生徒は自分の1行）
+  const res = s.kind === 'student'
+    ? await fitRawFetch(FIT_SB_URL + '/rest/v1/rpc/fit_my_students', {
+        method: 'POST',
+        headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + s.access_token, 'Content-Type': 'application/json' },
+        body: '{}'
+      })
+    : await fitRawFetch(FIT_SB_URL + '/rest/v1/' + table + '?id=eq.' + encodeURIComponent(s.account_id) + '&select=*', {
+        headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + s.access_token }
+      });
+  if (res.status === 401 || res.status === 403) {
+    const again = await fitRefresh(true);
+    if (again === 'invalid' || again === 'none') return null;
+    throw new Error('auth ' + res.status);
+  }
+  if (!res.ok) throw new Error('resume ' + res.status);
+  const rows = await res.json();
+  if (!rows.length || rows[0].is_active === false && s.kind !== 'student') { fitLogout(); return null; }
+  return { kind: s.kind, row: rows[0] };
+}
+// Supabase への fetch をログイン中のトークンに差し替える（各画面のコードはそのまま使える）
+window.fetch = async function (input, init) {
+  const url = typeof input === 'string' ? input : (input && input.url) || '';
+  if (url.indexOf(FIT_SB_URL) !== 0 || url.indexOf('/auth/v1/') > 0 || url.indexOf('/functions/v1/fit-login') > 0) {
+    return fitRawFetch(input, init);
+  }
+  // 呼び出し時点のトークンを控えておく（直後にログアウトしても、その前に始めた保存は通す）
+  const tokenAtCall = fitLoadSession() ? fitSession.access_token : null;
+  if (tokenAtCall) await fitRefresh(false);
+  const send = () => {
+    const opt = Object.assign({}, init || {});
+    const h = new Headers(opt.headers || (input && typeof input !== 'string' ? input.headers : undefined));
+    const tok = (fitSession && fitSession.access_token) || tokenAtCall;
+    if (tok) h.set('Authorization', 'Bearer ' + tok);
+    opt.headers = h;
+    return fitRawFetch(input, opt);
+  };
+  let res = await send();
+  if (res.status === 401 && fitSession && fitSession.refresh_token) {
+    const rr = await fitRefresh(true);
+    if (rr === 'ok') res = await send();
+  }
+  return res;
+};
+setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && fitLoadSession()) fitRefresh(false); });
+// ===== /fit 共通ログイン =====
+
+/* ===== ログインの状態（英検アプリと同じ考え方） ===== */
+let toeicUser = null;   // {kind:"student"|"staff", name}。null はログインなし（結果は保存しない）
+const TOEIC_KINDS = ["student","staff"];
+async function toeicResume(){
+  const s=fitLoadSession();
+  if(s && !TOEIC_KINDS.includes(s.kind)) return;   // 保護者などのログインは消さずに残す
+  try{
+    const r=await fitResume();
+    if(r && TOEIC_KINDS.includes(r.kind) && r.row.is_active!==false) toeicUser={kind:r.kind,name:r.row.name||r.row.email||""};
+  }catch(e){}
+}
+function isStaff(){ return !!toeicUser && toeicUser.kind==="staff"; }
+function applyLoginState(){
+  document.getElementById("whoName").textContent = !toeicUser ? "ログインなし（結果は保存されません）"
+    : toeicUser.name+(isStaff()?"（スタッフ）":"")+" さん";
+  document.getElementById("whoLogin").classList.toggle("hidden",!!toeicUser);
+  document.getElementById("navAdmin").style.display = isStaff() ? "" : "none";
+}
+function toggleGate(open){
+  document.getElementById("loginCard").classList.toggle("hidden",!open);
+  if(open) window.scrollTo({top:0,behavior:"smooth"});
+}
+let gateKind="student";
+function gateSetKind(k){
+  gateKind=k;
+  document.getElementById("gateKindStudent").classList.toggle("on",k==="student");
+  document.getElementById("gateKindStaff").classList.toggle("on",k==="staff");
+  document.getElementById("gateIdLabel").textContent = k==="staff" ? "スタッフID" : "メールアドレス";
+  document.getElementById("gateErr").style.display="none";
+}
+async function gateLogin(){
+  const id=(document.getElementById("gateId").value||"").trim().toLowerCase();
+  const pw=(document.getElementById("gatePw").value||"").trim();
+  const err=document.getElementById("gateErr"), btn=document.getElementById("gateBtn");
+  const show=t=>{ err.textContent=t; err.style.display="block"; };
+  err.style.display="none";
+  const idName = gateKind==="staff" ? "スタッフID" : "メールアドレス";
+  if(!id||!pw){ show(idName+"とパスワードを入力してください。"); return; }
+  btn.disabled=true;
+  try{
+    const j=await fitLogin(gateKind,id,pw);   // 照合はサーバー側（fit-login）
+    if(!j.ok){ show(fitLoginErrorText(j,idName+"またはパスワードが違います。")); return; }
+    if(!TOEIC_KINDS.includes(j.kind)){ fitLogout(); show("生徒本人のログインで入ってください。"); return; }
+    if(j.account.is_active===false){ fitLogout(); show("このアカウントは現在ご利用いただけません。f i t までお問い合わせください。"); return; }
+    if(j.kind==="student"){ try{ localStorage.setItem("fit_email", j.account.email); }catch(e){} }
+    document.getElementById("gatePw").value="";
+    toeicUser={kind:j.kind,name:j.account.name||id};
+    toggleGate(false); applyLoginState();
+  }catch(e){ show("ログイン中にエラーが発生しました。もう一度お試しください。"); }
+  finally{ btn.disabled=false; }
+}
+
+const APP_VERSION = "toeic-20261230a";
 
 const PARTS = {
   1:{t:"写真描写",d:"写真を見て正しい説明を選ぶ",sec:"listening",choices:4,type:"photo"},
@@ -345,6 +582,7 @@ function esc(s){return (s==null?"":String(s)).replace(/[&<>"]/g,c=>({"&":"&amp;"
 function isConfigured(){return !SUPABASE_URL.includes("YOUR-PROJECT") && !SUPABASE_ANON_KEY.includes("YOUR_ANON");}
 
 function showView(v){
+  if(v==="admin" && !isStaff()) v="take";
   document.getElementById("view-take").classList.toggle("hidden",v!=="take");
   document.getElementById("view-admin").classList.toggle("hidden",v!=="admin");
   document.getElementById("navTake").classList.toggle("on",v==="take");
@@ -544,15 +782,14 @@ async function submitExam(){
   document.getElementById("reviewBody").classList.add("hidden");
   document.getElementById("reviewBody").innerHTML="";
 
-  // 保存
-  try{
+  // 保存（生徒のログインのときだけ。ログインなし・スタッフの試しは残さない）
+  if(toeicUser && toeicUser.kind==="student") try{
     await sbPost("toeic_results",{
-      set_id:curSet.id,
-      student_ref:document.getElementById("studentRef").value.trim()||null,
+      set_id:curSet.id, student_ref:toeicUser.name||null,
       answers:examAnswers, num_correct:correct, total:total,
       scaled_score:scaled, section:section
     });
-  }catch(e){console.warn("result save failed",e);}
+  }catch(e){console.warn("result save failed",e);toast("結果を保存できませんでした。画面の点数は正しいです。");}
   window.scrollTo({top:0,behavior:"smooth"});
 }
 
@@ -650,7 +887,7 @@ async function loadAdminSets(){
 }
 
 async function deleteSet(s){
-  if(!confirm(`「${s.title}」を削除します。\nこのテストの設問もすべて削除されます（受験結果は残ります）。\n元に戻せません。よろしいですか？`)) return;
+  if(!confirm(`「${s.title}」を削除します。\nこのテストの設問もすべて削除されます（受験結果も消えます）。\n元に戻せません。よろしいですか？`)) return;
   try{
     let passages=[];
     try{passages=await sbGet("toeic_passages",`set_id=eq.${s.id}&select=id`);}catch(e){}
@@ -910,6 +1147,8 @@ async function checkVersion(){
   renderPartGrid();
   acPartChanged();
   checkVersion();
+  applyLoginState();
+  toeicResume().then(applyLoginState);   // fitアプリでログインずみなら、そのまま入る
 })();
 </script>
 </body>
