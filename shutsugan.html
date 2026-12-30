@@ -238,7 +238,7 @@ setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
 
 // ============================================================
 // 出願大学リスト（shutsugan.html）ea1　2026-12-27
-// ・生徒（?a=1・ログインなし）：アンケートを送るだけ（関数 ea_submit）。ほかの人の回答は読めない
+// ・生徒（?a=1・fitアプリのログイン）：本人の名前で開き、自分の分だけ見る・送る（関数 ea_my・ea_submit、SQL ea3）。登録がまだの人には登録をすすめる
 // ・スタッフ（fitアプリのログイン）：一覧・代わりに入力・名簿と合わない回答を確かめる・エクセルに出す（表 exam_applications）
 // ・大学の一覧は合格者リストと同じ senpai_univs.json。年度は入学する年（合格者リストと同じ）
 // ============================================================
@@ -249,7 +249,6 @@ const SV_NG = SV_PRIVATE ? ['国', '公', '高専'] : [];
 const SV_METHODS = SV_PRIVATE ? [['一般（私大）', '一般'], ...METHODS.filter(m => !m.startsWith('一般'))] : METHODS;
 const SV_WORD = SV_PRIVATE ? '私立大' : '大学';
 const STATUS = ['予定', '出願済', '合格', '不合格', '取りやめ'];
-const SCHOOLS = ['松山東', '松山南', '松山北', '松山中央', '松山西', '愛大附属', '済美', '済美平成', '新田', '新田青雲', '伊予'];
 const OTHER = '__other';
 const $ = (s, r) => (r || document).querySelector(s), $$ = (s, r) => [...(r || document).querySelectorAll(s)];
 const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -329,15 +328,53 @@ document.addEventListener('click', e => {
 });
 
 // ---------- 生徒のアンケート ----------
-function renderSurvey(keep) {
-  document.title = '出願する' + SV_WORD + 'のアンケート｜f i t';
-  const app = $('#app'); app.className = 'wrap sv'; keep = keep || {};
-  app.innerHTML = '<h1>🎓 出願する' + SV_WORD + 'のアンケート</h1><p class="lead">f i t の3年生・高卒生のみなさんへ。' + (SV_PRIVATE ? '<b>今回は、私立大だけ</b>を聞いています（国公立大は入れなくて大丈夫です）。' : '') + '決まっている分だけで大丈夫です。あとから、もう一度送って足せます。</p>' +
-    '<div class="card"><div class="lbl" style="margin-top:0">学年</div>' + pills('track', [['現役', '3年生'], ['高卒', '高卒生']], keep.track || '').replace('data-pills', 'data-must data-pills') +
-    '<label class="lbl">名前<small>フルネーム</small><input class="in" id="sv-name" autocomplete="name" maxlength="40" placeholder="例：山田 太郎" value="' + esc(keep.name) + '"></label>' +
-    '<label class="lbl">高校<small>高卒生は出身校</small><input class="in" id="sv-school" list="sv-schools" maxlength="40" placeholder="例：松山東" value="' + esc(keep.school) + '"></label><datalist id="sv-schools">' + SCHOOLS.map(s => '<option value="' + s + '">').join('') + '</datalist></div>' +
-    '<div id="sv-items"></div><button type="button" class="btn add" id="sv-add">＋ 大学を足す</button><div class="err" id="sv-err" role="alert" hidden></div><button type="button" class="btn big" id="sv-send">送る</button>' +
-    '<p class="lead" style="margin-top:10px">送った内容は、f i t のスタッフだけが見ます。進路の相談に使います。</p>';
+let me = null;   // 答える本人（関数 ea_my の返事）
+const appLine = x => '<div style="padding:8px 0;border-bottom:1px solid var(--border)"><b>' + esc(x.university) + '</b> ' + esc([x.faculty, x.department].filter(Boolean).join(' ')) + '<div class="mut">' + esc([x.method, x.exam_date ? '試験日 ' + md(x.exam_date) : '', { 予定: '出願する予定', 出願済: '出願した' }[x.status] || x.status].filter(Boolean).join('・')) + '</div></div>';
+const svHead = '<h1>🎓 出願する' + SV_WORD + 'のアンケート</h1>';
+async function rpc(name, body) {
+  const r = await fetch(FIT_SB_URL + '/rest/v1/rpc/' + name, { method: 'POST', headers: HDR, body: JSON.stringify(body || {}) });
+  const t = await r.text(); if (!r.ok) throw new Error(r.status + ' ' + t); return t ? JSON.parse(t) : null;
+}
+// アンケートの入口：ログインを確かめて、本人の画面を開く。スタッフが開いたときは見本
+async function openSurvey() {
+  document.title = '出願する' + SV_WORD + 'のアンケート｜f i t'; $('#app').className = 'wrap sv';
+  try {
+    const who = await fitResume();
+    if (who && who.kind === 'staff') { me = { name: '（生徒の名前）', school: '高校', track: '現役', items: [], demo: true }; return renderSurvey(); }
+    if (!who || who.kind !== 'student') return renderLogin(who ? '今は、生徒のログインではありません。生徒本人のメールアドレスでログインしてください。' : '');
+    me = await rpc('ea_my');
+  } catch (e) {
+    $('#app').innerHTML = svHead + '<div class="card"><b>読み込めませんでした。</b><p class="lead">電波の良い場所で、もう一度ためしてください。</p><button type="button" class="btn" id="sv-re">もう一度</button></div>';
+    $('#sv-re').onclick = openSurvey; return;
+  }
+  if (me) return renderSurvey();
+  $('#app').innerHTML = svHead + '<div class="card"><b>3年生・高卒生のアンケートです。</b><p class="lead">今のログインでは答えられません。3年生・高卒生なのにこの画面が出るときは、f i t のスタッフに伝えてください。</p><p><a class="btn" href="app.html">fitアプリへ</a> <button type="button" class="btn sub" id="sv-out">ほかの人でログインする</button></p></div>';
+  $('#sv-out').onclick = () => { fitLogout(); renderLogin(''); };
+}
+function renderLogin(note) {
+  $('#app').innerHTML = svHead + '<p class="lead">fitアプリのログインで答えます。名前や高校は入れなくて大丈夫です。</p>' +
+    '<form class="card" id="lg"><h2>ログイン</h2>' + (note ? '<p class="lead">' + esc(note) + '</p>' : '') + '<label class="lbl">メールアドレス<input class="in" id="lg-id" type="email" inputmode="email" autocomplete="username"></label><label class="lbl">パスワード<input class="in" id="lg-pw" type="password" autocomplete="current-password"></label><div class="err" id="lg-err" role="alert" hidden></div><button class="btn big" id="lg-ok">ログインして答える</button><p class="lead" style="margin-top:10px">パスワードを忘れたときは、<a href="app.html">fitアプリのログイン画面</a>の「パスワードを忘れたとき」から決め直せます。</p></form>' + regCard;
+  $('#lg').onsubmit = async e => {
+    e.preventDefault();
+    const err = $('#lg-err'), btn = $('#lg-ok'), id = $('#lg-id').value.trim().toLowerCase(), pw = $('#lg-pw').value.trim();
+    const bad = t => { err.textContent = t; err.hidden = false; btn.disabled = false; btn.textContent = 'ログインして答える'; };
+    if (!id || !pw) return bad('メールアドレスとパスワードを入れてください。');
+    err.hidden = true; btn.disabled = true; btn.textContent = 'ログインしています…';
+    const j = await fitLogin('student', id, pw);
+    if (!j.ok) return bad(fitLoginErrorText(j, 'メールアドレスかパスワードがちがいます。'));
+    try { localStorage.setItem('fit_email', id); localStorage.setItem('fit_role', 'student'); } catch (e2) {}
+    openSurvey(); scrollTo(0, 0);
+  };
+}
+function renderSurvey() {
+  const app = $('#app');
+  app.innerHTML = svHead + (me.demo ? '<div class="card" style="background:var(--blue-l)"><b>👀 スタッフ用の見本です（送れません）</b><p class="lead">生徒が開くと、本人の名前で出ます。ログインがまだの生徒には、ログインとアプリ登録の画面が出ます。</p><button type="button" class="btn sub small" id="sv-lg">ログイン前の画面を見る</button></div>' : '') +
+    '<p class="lead">' + (SV_PRIVATE ? '<b>今回は、私立大だけ</b>を聞いています（国公立大は入れなくて大丈夫です）。' : '') + '決まっている分だけで大丈夫です。あとから、もう一度送って足せます。</p>' +
+    '<div class="card"><h2><span>' + esc(me.name) + ' さん</span></h2><div class="mut">' + esc(me.school) + '・' + (me.track === '高卒' ? '高卒生' : '3年生') + '</div></div>' +
+    (me.items.length ? '<div class="card"><h2>もう入っている大学</h2>' + me.items.map(appLine).join('') + '<p class="lead" style="margin-top:8px">ここにある大学は、もう一度入れなくて大丈夫です。まちがいや取りやめは、スタッフに伝えてください。</p></div>' : '') +
+    '<div id="sv-items"></div><button type="button" class="btn add" id="sv-add">＋ 大学を足す</button><div class="err" id="sv-err" role="alert" hidden></div><button type="button" class="btn big" id="sv-send"' + (me.demo ? ' disabled' : '') + '>送る</button>' +
+    '<p class="lead" style="margin-top:10px">送った内容は、本人と f i t のスタッフだけが見ます。進路の相談に使います。</p>';
+  if (me.demo) $('#sv-lg').onclick = () => { renderLogin('見本です。スタッフの人は、ここでログインしないでください。'); $('#lg-ok').disabled = true; };
   const add = () => {
     if ($$('.sv-item').length >= 15) return toast('1回に送れるのは15校までです。送ったあと、もう一度送れます。');
     const c = document.createElement('div'); c.className = 'card sv-item';
@@ -347,15 +384,13 @@ function renderSurvey(keep) {
   const num = () => { const a = $$('.sv-item'); a.forEach((c, i) => { $('.no', c).textContent = (i + 1) + '校目'; $('.x', c).hidden = a.length < 2; }); };
   $('#sv-add').onclick = add; $('#sv-send').onclick = sendSurvey; add();
 }
-// 送ったあとの案内。だれが登録ずみかは画面に出さない（名前を入れるだけで、ほかの人の登録がわかってしまうため）ので、3年生みんなに出す
+// ログインの画面に出す、アプリ登録の案内（登録の申請 → スタッフの確認 → メールでパスワードが届く）
 const REG_URL = 'https://app.fit-ehime.com/fit_register.html?openExternalBrowser=1', ABOUT_URL = 'https://app.fit-ehime.com/about.html?openExternalBrowser=1';
-const regCard = '<div class="card" style="border:2px solid var(--orange)"><h2>📱 fitアプリの登録は、もうすみましたか？</h2><p class="lead">授業の日程、小テスト、英単語、ビデオ補習の予約がアプリでできます。まだの人は、ここから1分で登録できます。</p><a class="btn big" style="display:block;text-align:center;text-decoration:none;box-sizing:border-box" href="' + REG_URL + '">アプリに登録する</a><p class="lead" style="margin-top:10px">登録ずみの人は、何もしなくて大丈夫です。<a href="' + ABOUT_URL + '">できることを見る</a></p></div>';
+const regCard = '<div class="card" style="border:2px solid var(--orange)"><h2>📱 アプリの登録がまだの人へ</h2><p class="lead">先に、アプリに登録してください（1分で終わります）。スタッフが確認すると、メールでパスワードが届きます。届いたら、このリンクをもう一度開いて答えてください。</p><a class="btn big" style="display:block;text-align:center;text-decoration:none;box-sizing:border-box" href="' + REG_URL + '">アプリに登録する</a><p class="lead" style="margin-top:10px">授業の日程、小テスト、英単語、ビデオ補習の予約もアプリでできます。<a href="' + ABOUT_URL + '">できることを見る</a></p><p class="lead">高卒生で登録がまだの人は、担任に出願する大学を伝えてください。</p></div>';
 async function sendSurvey() {
   const err = $('#sv-err'), bad = t => { err.textContent = t; err.hidden = false; err.scrollIntoView({ block: 'center' }); };
   err.hidden = true;
-  const b = { track: pillVal(document, 'track'), name: $('#sv-name').value.trim(), school: $('#sv-school').value.trim() };
-  if (!b.track) return bad('学年（3年生・高卒生）を選んでください。');
-  if (!b.name || !b.school) return bad('名前と高校を入れてください。');
+  const b = {};
   const cards = $$('.sv-item');
   if (cards.some(badDate)) return bad('日にちを確かめてください（' + (YEAR - 1) + '年4月〜' + YEAR + '年4月）。');
   b.items = cards.map(c => Object.assign(readFields(c), { status: pillVal(c, 'status') }));
@@ -365,15 +400,14 @@ async function sendSurvey() {
   if (/[<>]/.test(JSON.stringify(b))) return bad('「<」「>」の記号は使えません。');
   const btn = $('#sv-send'); btn.disabled = true; btn.textContent = '送っています…';
   try {
-    const r = await fitRawFetch(FIT_SB_URL + '/rest/v1/rpc/ea_submit', { method: 'POST', headers: HDR, body: JSON.stringify({ p: b }) });
-    if (!r.ok) throw new Error(await r.text());
+    await rpc('ea_submit', { p: b });
   } catch (e) {
     btn.disabled = false; btn.textContent = '送る';
-    return bad(/ea: busy/.test(e.message) ? '今、送信がこみ合っています。1時間ほどあとに、もう一度送ってください。' : '送れませんでした。電波の良い場所で、もう一度「送る」を押してください。');
+    return bad(/ea: busy/.test(e.message) ? '入れられる数をこえました。f i t のスタッフに伝えてください。' : /ea: login|^40[13]/.test(e.message) ? 'ログインが切れました。このページを開き直して、もう一度ログインしてください。' : '送れませんでした。電波の良い場所で、もう一度「送る」を押してください。');
   }
-  $('#app').innerHTML = '<div class="card" style="text-align:center;padding:26px 16px"><div style="font-size:40px">🌸</div><h1>送りました</h1><p class="lead">ありがとうございます。変わったことや、足したい大学があれば、もう一度送ってください。</p></div>' + (b.track === '現役' ? regCard : '') +
-    '<div class="card"><h2>送った大学</h2>' + b.items.map(x => '<div style="padding:8px 0;border-bottom:1px solid var(--border)"><b>' + esc(x.university) + '</b> ' + esc([x.faculty, x.department].filter(Boolean).join(' ')) + '<div class="mut">' + esc([x.method, x.status === '出願済' ? '出願した' : '出願する予定'].filter(Boolean).join('・')) + '</div></div>').join('') + '</div><button class="btn big" id="sv-more">ほかの大学を足す</button>';
-  $('#sv-more').onclick = () => { renderSurvey(b); scrollTo(0, 0); }; scrollTo(0, 0);
+  $('#app').innerHTML = '<div class="card" style="text-align:center;padding:26px 16px"><div style="font-size:40px">🌸</div><h1>送りました</h1><p class="lead">ありがとうございます。変わったことや、足したい大学があれば、もう一度送ってください。</p></div>' +
+    '<div class="card"><h2>送った大学</h2>' + b.items.map(appLine).join('') + '</div><button class="btn big" id="sv-more">ほかの大学を足す</button><p style="text-align:center"><a class="btn sub" href="app.html">fitアプリへ</a></p>';
+  $('#sv-more').onclick = () => { openSurvey(); scrollTo(0, 0); }; scrollTo(0, 0);
 }
 
 // ---------- スタッフ ----------
@@ -417,7 +451,7 @@ function hit(s, rows) { return !S.q || norm([s.name, s.kana, s.school].concat(ro
 // 学校のボタン：3年生は名簿の学校ごと（小さい学校は「ほかの高校」）、高卒生は1つにまとめる
 const MAIN = ['松山東', '松山南', '松山北', '松山中央', '松山西', '愛大附属', '済美'];
 const groupOf = s => s.track === '高卒' ? '高卒生' : MAIN.includes(s.school) ? s.school : 'ほかの高校';
-const linkUrl = () => location.origin + location.pathname + '?a=1';
+const linkUrl = () => location.origin + location.pathname + '?a=1&openExternalBrowser=1';
 async function copy(t) { try { await navigator.clipboard.writeText(t); toast('コピーしました。LINE などにはって送れます'); } catch (e) { prompt('コピーしてください', t); } }
 // ---------- Google シートとそろえる（関数 ea-sheet）。10分ごとの自動もある ----------
 const SHEET_URL = 'https://docs.google.com/spreadsheets/d/1GN7ilIq11ncx8v7qm1vlt9bKyOHpKmOFhGXTwnbdjV8/edit';
@@ -488,7 +522,7 @@ function draw() {
     }
   } else if (S.tab === 'reg') {
     const a = people.filter(noReg);
-    L.innerHTML = !a.length ? empty('アプリ登録がまだの3年生はいません。') : '<p class="lead" style="margin-top:10px">' + a.length + '人（3年生だけ）。アンケートを送ったあとの画面にも、登録の案内が出ます。</p><button class="btn sub small" id="b-reg">📋 登録をすすめる文をコピー</button><div class="tw"><table><tr><th>生徒</th><th>高校</th><th>アンケート</th></tr>' + a.map(s => '<tr><td class="nw"><b>' + esc(s.name) + '</b></td><td class="nw">' + esc(s.school) + '</td><td class="mut">' + ((by[s.id] || []).some(r => r.source === 'link') ? '答えた' : 'まだ') + '</td></tr>').join('') + '</table></div>';
+    L.innerHTML = !a.length ? empty('アプリ登録がまだの3年生はいません。') : '<p class="lead" style="margin-top:10px">' + a.length + '人（3年生だけ）。この人たちがアンケートのリンクを開くと、アプリ登録の案内が出ます。</p><button class="btn sub small" id="b-reg">📋 登録をすすめる文をコピー</button><div class="tw"><table><tr><th>生徒</th><th>高校</th><th>アンケート</th></tr>' + a.map(s => '<tr><td class="nw"><b>' + esc(s.name) + '</b></td><td class="nw">' + esc(s.school) + '</td><td class="mut">' + ((by[s.id] || []).some(r => r.source === 'link') ? '答えた' : 'まだ') + '</td></tr>').join('') + '</table></div>';
     if (a.length) $('#b-reg').onclick = () => copy('【fitアプリ】登録のお願い📱\nf i t のアプリで、授業日程・小テスト・英単語・ビデオ補習の予約ができます。\nまだ登録していない人は、こちらから1分で登録できます👇\n' + REG_URL + '\nできることの紹介はこちら👇\n' + ABOUT_URL);
   } else if (S.tab === 'none') {
     const a = noAnswer().filter(s => okPerson(s) && hit(s, []));
@@ -585,13 +619,13 @@ async function exportXlsx() {
 // ---------- 起動 ----------
 (async function () {
   await loadUniv();
-  if (new URLSearchParams(location.search).get('a') === '1') return renderSurvey();
+  if (new URLSearchParams(location.search).get('a') === '1') return openSurvey();
   let net = false;
   try { const me = await fitResume(); if (me && me.kind === 'staff') staff = me.row; } catch (e) { net = true; }
   const tk = new URLSearchParams(location.search).get('t') === 'k';   // 担任に送るリンク（?t=k）：高卒生だけの一覧で開く
   if (tk) S.track = '高卒';
   if (!staff && !net && tk) { $('#app').innerHTML = '<div class="card"><b>スタッフ用のページです。</b><p class="lead">先に fitアプリにログインしてから、このリンクをもう一度開いてください。</p><p><a class="btn" href="app.html">fitアプリへ</a></p></div>'; return; }
-  if (!staff && !net) return renderSurvey();
+  if (!staff && !net) return openSurvey();
   if (staff) { try { await loadStaff(); renderStaff(); syncSheet(); return; } catch (e) {} }
   $('#app').innerHTML = '<div class="card"><b>読み込めませんでした。</b><p class="lead">少し待ってから、このページを開き直してください。</p><p><a class="btn" href="app.html">fitアプリへ</a></p></div>';
 })();
