@@ -7612,7 +7612,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20270102ks310';   // ks310: 学年の一括更新を4〜6月に押したら、3年生の卒業の日を3月31日にする（新しい年度の在籍に数えないため）
+const APP_VERSION = '20270102ks311';   // ks311: 中3から高校部に上がった子を、3月までは中学部・4月からは高校部の人数に数える（先月・昨年との比べ方がずれないように）
+// (ks310) const APP_VERSION = '20270102ks310';   // ks310: 学年の一括更新を4〜6月に押したら、3年生の卒業の日を3月31日にする（新しい年度の在籍に数えないため）
 // (ks309) const APP_VERSION = '20270102ks309';   // ks309: 中学部担当のホームに、まだ読んでいない中学部 MT の議事録と、保護者からの欠席連絡の数を出す（0件なら出ない）
 // (ks307) const APP_VERSION = '20261230ks307';   // ks307: 授業日を足す・動かすとき、同じ時間に同じ講師（主担当・メイン）の授業があれば「合同で行いますか？」と聞く。合同なら教室をそろえ、Google は1マスに「授業A② / 授業B③」。くらべる画面もこの書き方を読む（SQL なし・Junki 12/30）
 // (ks306) const APP_VERSION = '20261230ks306';   // ks306: 退塾の日を f i t の決まりに合わせる（12/27 Junki）：20日までの申し出はその月の月末・21日からは次の月の月末。生徒の詳細の「🚪 退塾登録」は名簿の編集も、申し出の日を入れると退塾の日が決まる。登録した日は使わない。退塾の登録がある子を名簿で直すと登録が消えていたのも直す（SQLなし）
@@ -76020,10 +76021,11 @@ async function renderEnrollmentTrend() {
     }
     if (!enroll && !withdraw) return;    // 入塾日も退塾日も無ければスキップ
     const membership = (s.membership_status === '時期別のみ') ? '時期別のみ' : '通常';
-    persons.push({ enroll: enroll, withdraw: withdraw, school: s.school || '', grade: s.grade || '', name: s.name || '(名前なし)', src: 'app', membership: membership, examFinished: (s.exam_finished === true), examFinishedOn: s.exam_finished_on || null });
+    persons.push({ sid: s.id, enroll: enroll, withdraw: withdraw, school: s.school || '', grade: s.grade || '', name: s.name || '(名前なし)', src: 'app', membership: membership, examFinished: (s.exam_finished === true), examFinishedOn: s.exam_finished_on || null });
   });
   rosterPersons.forEach(r => { persons.push({ enroll: r._enroll, withdraw: r._withdraw, school: r._school || '', grade: r._grade || '', name: r._name || '(名前なし)', src: 'roster', membership: (r._membership === '時期別のみ') ? '時期別のみ' : '通常' }); });
-  trendPersonsCache = persons; // 絞り込み再集計用にキャッシュ
+  trendPersonsCache = await chuMovedTrend(persons);   // ks311
+  // 絞り込み再集計用にキャッシュ
 
   // 過去24ヶ月分を内部集計（昨年同月比のため）。グラフ表示は直近12ヶ月のみ。
   const todayStr = getTodayJST();
@@ -76149,9 +76151,9 @@ function trendFiscalSeries(fyStart, metric, fmonths) {
         if (metric === 'enrolled') {
           if (p.enroll && p.enroll <= asOf && (!p.withdraw || asOf < p.withdraw)) cnt++;
         } else if (metric === 'joined') {
-          if (p.enroll && p.enroll.slice(0, 7) === mo.ym) cnt++;
+          if (!p.noJoin && p.enroll && p.enroll.slice(0, 7) === mo.ym) cnt++;
         } else {
-          if (p.withdraw && p.withdraw.slice(0, 7) === mo.ym) cnt++;
+          if (!p.noLeft && p.withdraw && p.withdraw.slice(0, 7) === mo.ym) cnt++;
         }
       });
       out.push(cnt);
@@ -76203,8 +76205,8 @@ function recomputeTrend() {
     let en = 0, jo = 0, le = 0;
     persons.forEach(p => {
       if (p.enroll && p.enroll <= mEnd && (!p.withdraw || mEnd < p.withdraw)) en++;
-      if (p.enroll && p.enroll.slice(0, 7) === ymPrefix) jo++;
-      if (p.withdraw && p.withdraw.slice(0, 7) === ymPrefix) le++;
+      if (!p.noJoin && p.enroll && p.enroll.slice(0, 7) === ymPrefix) jo++;
+      if (!p.noLeft && p.withdraw && p.withdraw.slice(0, 7) === ymPrefix) le++;
     });
     allEnrolled.push(en); allJoined.push(jo); allLeft.push(le);
   });
@@ -76230,8 +76232,8 @@ function recomputeTrend() {
       let en = 0, jo = 0, le = 0;
       persons.forEach(p => {
         if (p.enroll && p.enroll <= asOf && (!p.withdraw || asOf < p.withdraw)) en++;
-        if (p.enroll && p.enroll.slice(0, 7) === mo.ym) jo++;
-        if (p.withdraw && p.withdraw.slice(0, 7) === mo.ym) le++;
+        if (!p.noJoin && p.enroll && p.enroll.slice(0, 7) === mo.ym) jo++;
+        if (!p.noLeft && p.withdraw && p.withdraw.slice(0, 7) === mo.ym) le++;
       });
       dispEnrolled.push(en); dispJoined.push(jo); dispLeft.push(le);
     });
@@ -76482,10 +76484,11 @@ async function svEnsureTrendData() {
     }
     if (!enroll && !withdraw) return;
     const membership = (s.membership_status === '時期別のみ') ? '時期別のみ' : '通常';
-    persons.push({ enroll: enroll, withdraw: withdraw, school: s.school || '', grade: s.grade || '', name: s.name || '(名前なし)', src: 'app', membership: membership, examFinished: (s.exam_finished === true), examFinishedOn: s.exam_finished_on || null });
+    persons.push({ sid: s.id, enroll: enroll, withdraw: withdraw, school: s.school || '', grade: s.grade || '', name: s.name || '(名前なし)', src: 'app', membership: membership, examFinished: (s.exam_finished === true), examFinishedOn: s.exam_finished_on || null });
   });
   rosterPersons.forEach(r => { persons.push({ enroll: r._enroll, withdraw: r._withdraw, school: r._school || '', grade: r._grade || '', name: r._name || '(名前なし)', src: 'roster', membership: (r._membership === '時期別のみ') ? '時期別のみ' : '通常' }); });
-  trendPersonsCache = persons;
+  trendPersonsCache = await chuMovedTrend(persons);   // ks311
+ 
   // 24ヶ月メタ
   const todayStr = getTodayJST();
   const [ty, tm] = todayStr.split('-').map(n => parseInt(n, 10));
@@ -80030,9 +80033,9 @@ function trendGridTable(d) {
           if (metric === 'enrolled') {
             if (p.enroll && p.enroll <= asOf && (!p.withdraw || asOf < p.withdraw)) cnt++;
           } else if (metric === 'joined') {
-            if (p.enroll && p.enroll.slice(0, 7) === mo.ym) cnt++;
+            if (!p.noJoin && p.enroll && p.enroll.slice(0, 7) === mo.ym) cnt++;
           } else { // left
-            if (p.withdraw && p.withdraw.slice(0, 7) === mo.ym) cnt++;
+            if (!p.noLeft && p.withdraw && p.withdraw.slice(0, 7) === mo.ym) cnt++;
           }
         });
         grid[g][i] = cnt;
@@ -80346,8 +80349,8 @@ function trendMonthNamesHtml(mo) {
   const enrolledList = [], joinedList = [], leftList = [];
   persons.forEach(p => {
     if (p.enroll && p.enroll <= mEnd && (!p.withdraw || mEnd < p.withdraw)) enrolledList.push(p);
-    if (p.enroll && p.enroll.slice(0, 7) === ym) joinedList.push(p);
-    if (p.withdraw && p.withdraw.slice(0, 7) === ym) leftList.push(p);
+    if (!p.noJoin && p.enroll && p.enroll.slice(0, 7) === ym) joinedList.push(p);
+    if (!p.noLeft && p.withdraw && p.withdraw.slice(0, 7) === ym) leftList.push(p);
   });
   const sortByName = (a, b) => (a.name || '').localeCompare(b.name || '', 'ja');
   enrolledList.sort(sortByName); joinedList.sort(sortByName); leftList.sort(sortByName);
@@ -81209,8 +81212,9 @@ async function loadExecDashboard() {
         stuAll = await sbGet('students', 'select=id,is_active,inactive_reason,inactive_at,withdraw_status,withdraw_effective_date') || [];
       }
     }
-    hs  = computeExecStats(stuAll, regularSet, '高校部');
-    jhs = computeExecStats(stuAll, regularSet, '中学部');
+    const moved = await chuMovedLoad();   // ks311
+    hs  = computeExecStats(stuAll, regularSet, '高校部', moved);
+    jhs = computeExecStats(stuAll, regularSet, '中学部', moved);
   } catch (e) {
     wrap.innerHTML = '<div style="background:#FDF2F2;border:1px solid #E8B4B4;border-radius:12px;padding:14px;margin-bottom:14px;color:#A04040;font-size:12px">経営サマリーの集計に失敗しました（' + escapeHtml(e.message || '') + '）</div>';
     return;
@@ -81313,7 +81317,33 @@ async function computeJhsCampusMatrix() {
 // dlm: 1部門ぶんの在籍・入塾・退塾を集計して返す。
 // stuAll=students全件、regularSet=通常受講中の生徒ID集合、division='高校部'/'中学部'。
 // division 未設定の生徒は高校部側に含める（従来挙動を踏襲）。
-function computeExecStats(stuAll, regularSet, division) {
+// ks311: 中3から高校部に上がった子（中学部の「新年度の準備」で移した子）。人数は「今の部」で数えるので、そのままだと過去の月も高校部になる。
+// 4月1日より前は中学部、4月1日からは高校部に数える。高校部の新規入塾にも、中学部の退塾にも数えない（Junki 1/2）。表がまだなければ空
+async function chuMovedLoad() {
+  const m = {};
+  try { (await sbGetAll('chu_next', 'moved_at=not.is.null&choice=eq.go&select=student_id,fy,before&order=fy,student_id') || []).forEach(x => { const b = (x.before || {}).stu || {}; m[x.student_id] = { on: x.fy + '-04-01', school: b.school || '', grade: b.grade || '中3' }; }); } catch (e) {}
+  return m;
+}
+function chuMovedFix(p, mv, division) {   // p＝1人分 {enroll, withdraw, …}
+  if (!mv) return p;
+  if (division === '中学部') { if (p.enroll && p.enroll < mv.on && !(p.withdraw && p.withdraw < mv.on)) return Object.assign(p, { withdraw: mv.on, noLeft: true, school: mv.school, grade: mv.grade }); return p; }
+  if (division === '高校部' && p.enroll && p.enroll < mv.on) return Object.assign(p, { enroll: mv.on, noJoin: true });
+  return p;
+}
+async function chuMovedTrend(persons) {   // 人数推移（今えらんでいる部）の1人ずつに当てはめる
+  const mv = await chuMovedLoad(), ids = Object.keys(mv);
+  if (!ids.length) return persons;
+  persons.forEach(p => { if (p.sid) chuMovedFix(p, mv[p.sid], currentDivision); });
+  if (currentDivision === '中学部') try {
+    (await sbGetAll('students', 'id=in.(' + ids.join(',') + ')&division=eq.' + encodeURIComponent('高校部') + '&select=id,name,enroll_date,membership_status&order=id') || []).forEach(s => {
+      const q = chuMovedFix({ sid: s.id, enroll: s.enroll_date || null, withdraw: null, name: s.name || '(名前なし)', src: 'app', membership: (s.membership_status === '時期別のみ') ? '時期別のみ' : '通常', examFinished: false, examFinishedOn: null }, mv[s.id], '中学部');
+      if (q.noLeft) persons.push(q);
+    });
+  } catch (e) {}
+  return persons;
+}
+function computeExecStats(stuAll, regularSet, division, moved) {
+  moved = moved || {};
   let persons = [];
   let currentEnrolled = 0;
   let missingEnrollDate = 0;
@@ -81346,8 +81376,9 @@ function computeExecStats(stuAll, regularSet, division) {
         else seasonalOnly++;
       }
       if (!enroll && !withdraw) return;
-      persons.push({ enroll: enroll, withdraw: withdraw, id: s.id, name: s.name || '', school: s.school || '', detail: s.school_detail || '', grade: s.grade || '' });   // ks189: 一覧用に名前も
+      persons.push(chuMovedFix({ enroll: enroll, withdraw: withdraw, id: s.id, name: s.name || '', school: s.school || '', detail: s.school_detail || '', grade: s.grade || '' }, moved[s.id], division));   // ks189: 一覧用に名前も
     });
+    if (division === '中学部') (stuAll || []).forEach(s => { if (moved[s.id] && s.division === '高校部' && s.enroll_date) { const q = chuMovedFix({ enroll: s.enroll_date, withdraw: null, id: s.id, name: s.name || '', detail: '' }, moved[s.id], division); if (q.noLeft) persons.push(q); } });   // ks311
     // roster 合算は行わない（在籍は students を正とする。方針統一）
   }
 
@@ -81361,8 +81392,8 @@ function computeExecStats(stuAll, regularSet, division) {
     return { y: y, m: m, ym: y + '-' + String(m).padStart(2, '0'), lastDay: lastDay };
   };
   const enrolledAt = (mEnd) => persons.filter(p => p.enroll && p.enroll <= mEnd && (!p.withdraw || mEnd < p.withdraw)).length;
-  const joinedIn = (ym) => persons.filter(p => p.enroll && p.enroll.slice(0, 7) === ym).length;
-  const leftIn = (ym) => persons.filter(p => p.withdraw && p.withdraw.slice(0, 7) === ym).length;
+  const joinedIn = (ym) => persons.filter(p => !p.noJoin && p.enroll && p.enroll.slice(0, 7) === ym).length;
+  const leftIn = (ym) => persons.filter(p => !p.noLeft && p.withdraw && p.withdraw.slice(0, 7) === ym).length;
 
   const cur = monthInfo(0), prev = monthInfo(1), yoy = monthInfo(12);
   // 当月は月末が未来なら今日に丸める（当月末発効の退塾者を「もう抜けた」と数えないため。グリッド表と同基準）
@@ -81373,8 +81404,8 @@ function computeExecStats(stuAll, regularSet, division) {
     cur: cur, prev: prev, yoy: yoy,
     enrolledNow: enrolledAt(curAsOf), enrolledPrev: enrolledAt(prev.lastDay), enrolledYoY: enrolledAt(yoy.lastDay),
     joinedNow: joinedIn(cur.ym), leftNow: leftIn(cur.ym),
-    joinedList: persons.filter(p => p.enroll && p.enroll.slice(0, 7) === cur.ym).map(p => Object.assign({ date: p.enroll }, p)),   // ks189
-    leftList: persons.filter(p => p.withdraw && p.withdraw.slice(0, 7) === cur.ym).map(p => Object.assign({ date: p.withdraw }, p)),
+    joinedList: persons.filter(p => !p.noJoin && p.enroll && p.enroll.slice(0, 7) === cur.ym).map(p => Object.assign({ date: p.enroll }, p)),   // ks189
+    leftList: persons.filter(p => !p.noLeft && p.withdraw && p.withdraw.slice(0, 7) === cur.ym).map(p => Object.assign({ date: p.withdraw }, p)),
     currentEnrolled: currentEnrolled, missingEnrollDate: missingEnrollDate, missingList: missingList,
     regularCount: regularCount, seasonalOnly: seasonalOnly
   };
