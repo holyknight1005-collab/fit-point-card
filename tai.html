@@ -28,7 +28,7 @@ button.s{background:transparent;color:inherit;border-color:var(--mut);font-size:
 <script>
 (() => {
 // ============================================================
-// TAI（tai.html）20270102tai2 試作。表 tai_users にいるスタッフだけが使える（関数 tai が確かめる）
+// TAI（tai.html）20270102tai3 試作。表 tai_users にいるスタッフだけが使える（関数 tai が確かめる）
 // ・だれでも読めるファイルなので、話の中身・決まりの文はここに書かない（関数と表の中）
 // ============================================================
 // ===== fit 共通ログイン（Supabase Auth セッション）sec1 =====
@@ -247,7 +247,7 @@ function loginView() {
     load();
   };
 }
-let data = { qa: [], views: [] }, thread = null;
+let data = { qa: [], views: [] };
 async function load(next) {
   box('<p class="m">読み込み中…</p>');
   try { data = await call({ action: 'list' }); } catch (e) {
@@ -258,34 +258,39 @@ async function load(next) {
 }
 function askView() {
   const nav = $('#nav'); nav.hidden = false; nav.textContent = '直した答え（' + data.views.length + '）'; nav.onclick = viewsView;
-  box(`<form id="f"><label for="qq">相談したいことを書いてください</label><textarea id="qq" maxlength="2000"></textarea>
-    <p class="m">生徒や保護者の名前は書かないでください。決定や許可は、責任者か田尾先生に確かめてください。</p>
-    <p class="err" id="msg" role="alert"></p><div class="row"><button id="go" style="margin:0">相談する</button><button type="button" class="s" id="new" hidden>新しい相談にする</button></div></form><div id="now" aria-live="polite"></div><div id="old"></div>`);
-  thread = null;
-  $('#new').onclick = () => askView();
-  $('#f').onsubmit = async e => {
-    e.preventDefault();
-    const q = $('#qq').value.trim(), b = $('#go'); $('#msg').textContent = '';
-    if (!q || b.disabled) return;
-    b.disabled = true; b.textContent = '考えています…（10〜30秒）';
+  box(`<div id="now" aria-live="polite"></div><form id="f"><label for="qq" id="ql">相談したいことを書いてください</label><textarea id="qq" maxlength="2000"></textarea>
+    <p class="err" id="msg" role="alert"></p><div class="row"><button id="go" style="margin:0">相談する</button><button type="button" class="s" id="ans" hidden>もう答えを聞く</button><button type="button" class="s" id="new" hidden>新しい相談にする</button></div>
+    <p class="m">生徒や保護者の名前は書かないでください。決定や許可は、責任者か田尾先生に確かめてください。</p></form><div id="old"></div>`);
+  let thread = null, idle = '相談する', busy = false; const said = [];
+  const send = async (q, now) => {
+    if (!q || busy) return;
+    const b = $('#go'); busy = true; $('#msg').textContent = ''; b.disabled = $('#ans').disabled = true; b.textContent = '考えています…（10〜30秒）';
     try {
-      const r = await call({ action: 'ask', question: q, thread_id: thread });
-      thread = r.thread_id;
-      const it = { id: r.id, question: q, answer: r.answer, basis: r.basis, sources: r.sources, view_ids: r.from_view ? [1] : [] };
-      data.qa.unshift(it); $('#now').append(item(it)); $('#qq').value = '';
-      document.querySelector('label[for=qq]').textContent = '続けて聞く'; $('#new').hidden = false;
-      $('#now').lastChild.scrollIntoView({ block: 'start' });
-    } catch (x) { $('#msg').textContent = x.message; }
-    b.disabled = false; b.textContent = '相談する';
+      const r = await call({ action: 'ask', question: q, thread_id: thread, answer_now: !!now });
+      if (!$('#now')) return;
+      thread = r.thread_id; if (!now) said.push(q);
+      const x = { id: r.id, thread_id: thread, question: q, answer: r.answer, kind: r.kind, basis: r.basis, sources: r.sources, view_ids: r.from_view ? [1] : [] };
+      data.qa.unshift(x); const n = item(x, said.join('\n')); $('#now').append(n); if (!now) $('#qq').value = '';
+      const ask = r.kind === 'ask';
+      $('#ql').textContent = ask ? '返事を書いてください' : '続けて聞く'; idle = ask ? '返事する' : '続けて聞く'; $('#ans').hidden = !ask; $('#new').hidden = false; $('#old').hidden = true;
+      n.scrollIntoView({ block: 'start' });
+    } catch (x) { if ($('#msg')) $('#msg').textContent = x.message; }
+    busy = false; if ($('#go')) { b.disabled = $('#ans').disabled = false; b.textContent = idle; }
   };
+  $('#new').onclick = askView;
+  $('#f').onsubmit = e => { e.preventDefault(); send($('#qq').value.trim()); };
+  $('#ans').onclick = () => { const q = $('#qq').value.trim(); if (q) said.push(q); send(q || 'ここまでの話で、答えてください。', true).then(() => { if ($('#qq') && !$('#msg').textContent) $('#qq').value = ''; }); };
   if (data.qa.length) {
-    const d = el('details'); d.style.marginTop = '32px'; d.append(el('summary', '', 'これまでの相談（' + data.qa.length + '）'));
-    data.qa.forEach(x => d.append(item(x))); $('#old').append(d);
+    const d = el('details'), g = new Map(); d.style.marginTop = '32px';
+    data.qa.forEach(x => { const k = x.thread_id || x.id; if (!g.has(k)) g.set(k, []); g.get(k).unshift(x); });
+    d.append(el('summary', '', 'これまでの相談（' + g.size + '）'));
+    g.forEach(l => { const c = el('div', 'card'), t = []; l.forEach(x => { t.push(x.question); c.append(item(x, t.join('\n'))); }); d.append(c); }); $('#old').append(d);
   }
 }
-function item(x) {
-  const w = el('section'); w.append(el('p', 'q', x.question));
-  const a = el('div', 'a'); a.append(el('b', '', x.basis === 'guess' ? 'TAI（予測）' : 'TAI'), el('p', 'tx', x.answer)); w.append(a);
+function item(x, full) {
+  const ask = x.kind === 'ask', w = el('section'); w.append(el('p', 'q', x.question));
+  const a = el('div', 'a'); a.append(el('b', '', ask ? 'TAIからの質問' : x.basis === 'guess' ? 'TAI（予測）' : 'TAI'), el('p', 'tx', x.answer)); w.append(a);
+  if (ask) return w;
   if (x.basis === 'guess') w.append(el('p', 'm', '近い話がなかったので、田尾先生の考え方から予測しました。ちがうところは直してください。'));
   if ((x.sources || []).length || (x.view_ids || []).length) {
     const d = el('details'); d.style.margin = '8px 0'; d.append(el('summary', '', '元の話を見る')); const ul = el('ul');
@@ -299,7 +304,7 @@ function item(x) {
     b.onclick = async () => { if (v !== 'ok') fix(); msg.textContent = ''; try { await call({ action: 'rate', id: x.id, verdict: v }); x.verdict = v; bs.forEach(o => o.setAttribute('aria-pressed', o === b)); } catch (e) { msg.textContent = e.message; } };
     row.append(b); return b;
   });
-  const fix = () => { if (w.querySelector('form')) return; const f = viewForm(x.question, x.id, x.answer, () => { f.replaceWith(el('p', 'm', '直しました。次の答えから使います。')); $('#nav').textContent = '直した答え（' + data.views.length + '）'; }); w.append(f); f.querySelector('textarea').focus(); };
+  const fix = () => { if (w.querySelector('form')) return; const f = viewForm(full.slice(0, 2000), x.id, x.answer, () => { f.replaceWith(el('p', 'm', '直しました。次の答えから使います。')); $('#nav').textContent = '直した答え（' + data.views.length + '）'; }); w.append(f); f.querySelector('textarea').focus(); };
   w.append(row, msg); return w;
 }
 let fid = 0;
@@ -323,7 +328,7 @@ function viewsView() {
   const b = $('#box'); b.append(viewForm('', null, '', viewsView));
   data.views.forEach(v => {
     const c = el('div', 'card'), m = el('p', 'err'), x = el('button', 's', '使うのをやめる'); x.type = 'button';
-    c.append(el('p', 'm', (v.source === 'self' ? '【本人に確認ずみ】' : '') + v.question), el('p', 'tx', v.view_text), x, m);
+    c.append(el('p', 'm tx', (v.source === 'self' ? '【本人に確認ずみ】' : '') + v.question), el('p', 'tx', v.view_text), x, m);
     x.onclick = async () => { if (x.dataset.y !== '1') { x.dataset.y = '1'; x.textContent = 'もう一度押すと、使わなくなります'; return; } try { await call({ action: 'view_off', id: v.id }); data.views = data.views.filter(o => o !== v); viewsView(); } catch (e) { m.textContent = e.message; } };
     b.append(c);
   });
