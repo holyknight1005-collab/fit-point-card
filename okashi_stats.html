@@ -1,0 +1,313 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta http-equiv="Cache-Control" content="no-cache"><link rel="icon" href="okashi_icon.png"><title>おかしやさん 遊んだ記録｜f i t</title><style>:root{--orange:#F5A623;--orange-d:#A85F08;--bg:#FDF9F4;--surface:#fff;--text:#2C2C2A;--muted:#6B6861;--border:#E8E0D4;--red:#C93434}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.7 "Noto Sans JP","Hiragino Sans",sans-serif}button,input{font-family:inherit;color:inherit}
+.hero{background:#8A4D05;color:#fff;padding:14px 16px}.hero-in{max-width:880px;margin:auto}.hero h1{font-size:20px;margin:0}.who{float:right;font-size:12.5px;padding-top:5px}.who a{color:#fff}
+#list{max-width:880px;margin:14px auto;padding:0 12px 40px}.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:15px 16px;margin:0 0 14px}.off{opacity:.65}
+.top{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline;justify-content:space-between}.top h2{font-size:18px;margin:0}.top span{font-size:13px;color:var(--muted)}
+.tls{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px 14px;margin:12px 0 4px}.tl b{font-size:27px;line-height:1.2;font-variant-numeric:tabular-nums}.tl small{font-size:13px;margin-left:2px}.tl span{display:block;font-size:12.5px;color:var(--muted)}
+.h{font-size:13px;font-weight:700;margin:16px 0 6px}.bars{display:flex;gap:2px;align-items:flex-end;height:84px;border-bottom:1.5px solid var(--border)}.bars i{flex:1;background:var(--orange-d);border-radius:3px 3px 0 0}.ax{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted)}
+.wk{display:flex;flex-wrap:wrap;gap:6px}.wk span{border:1px solid var(--border);border-radius:9px;padding:4px 10px;font-size:13px;color:var(--muted)}.wk .on{background:#FFF3DC;color:var(--text);border-color:#F0D9A8}.wk b{display:block;font-size:12px}.wk em{font-style:normal;font-size:11px;margin-left:4px}
+.sc{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13.5px}th,td{text-align:left;padding:5px 8px 5px 0;border-bottom:1px solid var(--border);white-space:nowrap}th{font-size:12px;color:var(--muted)}.r{text-align:right}
+.ed{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin-top:14px}.ed label{flex:1 1 240px;font-size:12px;color:var(--muted)}.ed .msg{margin:0}
+.btn{border:0;border-radius:10px;padding:9px 15px;font-size:14px;font-weight:700;cursor:pointer;background:var(--orange-d);color:#fff}.btn.sub{background:#fff;color:var(--text);border:1.5px solid var(--border)}.btn.small{font-size:13px;min-height:42px}.btn:disabled{opacity:.5}
+input.in{width:100%;padding:9px 11px;border:1.5px solid var(--border);border-radius:10px;font-size:16px;color:var(--text);background:#fff}.lbl{font-size:12px;font-weight:700;display:block;margin:12px 0 3px;color:var(--muted)}.msg{font-size:13px;color:var(--muted);margin:10px 0 0}.msg.err{color:var(--red)}</style></head><body><div id="hero"></div><main id="list"></main><script>
+// ===== fit 共通ログイン（Supabase Auth セッション）sec1 =====
+// ・ID＋PINの照合はサーバー（Edge Function fit-login）で行い、ブラウザには PIN を残さない。
+// ・発行されたセッションは localStorage 'fit_session_v1' に保存し、同じサイトの全アプリで共有する。
+// ・Supabase への fetch は自動でログイン中のトークンに差し替え、期限切れなら自動更新して1回だけ再送する。
+const FIT_SB_URL = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
+const FIT_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJxZHZtZnNrcG5sc2hxbGp3aHF6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkwOTYzOTksImV4cCI6MjA5NDY3MjM5OX0.I26ODw819ueVfEnfS3SN8ZT_O_oJg6ET6W8GWsRSBfU';
+const FIT_SESSION_KEY = 'fit_session_v1';
+const FIT_LEGACY_KEYS = ['fit_pin', 'fit_parent_pin', 'fit_staff_hash', 'fit_staff_pin'];
+let fitSession = null;
+let fitRefreshing = null;
+const fitRawFetch = window.fetch.bind(window);
+
+function fitLoadSession() {
+  try { fitSession = JSON.parse(localStorage.getItem(FIT_SESSION_KEY) || 'null'); } catch (e) { fitSession = fitSession || null; }
+  return fitSession;
+}
+function fitSaveSession(s) {
+  fitSession = s || null;
+  try { if (s) localStorage.setItem(FIT_SESSION_KEY, JSON.stringify(s)); else localStorage.removeItem(FIT_SESSION_KEY); } catch (e) {}
+}
+function fitClearLegacy() {
+  try { FIT_LEGACY_KEYS.forEach(k => localStorage.removeItem(k)); } catch (e) {}
+}
+// 'ok' | 'invalid'（ログインし直しが必要） | 'error'（通信エラー等。セッションは残す）| 'none'
+async function fitRefresh(force) {
+  const cur = fitLoadSession();
+  if (!cur || !cur.refresh_token) return 'none';
+  const now = Math.floor(Date.now() / 1000);
+  if (!force && (cur.expires_at || 0) - now > 300) return 'ok';
+  if (fitRefreshing) return fitRefreshing;
+  fitRefreshing = (async () => {
+    try {
+      const r = await fitRawFetch(FIT_SB_URL + '/auth/v1/token?grant_type=refresh_token', {
+        method: 'POST',
+        headers: { 'apikey': FIT_ANON, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: cur.refresh_token })
+      });
+      if (r.status === 400 || r.status === 401 || r.status === 403) {
+        // 別タブが先に更新していればそちらを使う
+        const latest = fitLoadSession();
+        if (latest && latest.refresh_token !== cur.refresh_token) return 'ok';
+        fitSaveSession(null);
+        return 'invalid';
+      }
+      if (!r.ok) return 'error';
+      const j = await r.json();
+      fitSaveSession(Object.assign({}, cur, {
+        access_token: j.access_token,
+        refresh_token: j.refresh_token,
+        expires_at: j.expires_at || (now + (j.expires_in || 3600))
+      }));
+      return 'ok';
+    } catch (e) { return 'error'; }
+    finally { fitRefreshing = null; }
+  })();
+  return fitRefreshing;
+}
+// ログイン：kind = 'staff' | 'student' | 'parent' | 'online'
+// 戻り値 { ok:true, kind, account } / { ok:false, error:'invalid'|'blocked'|'locked'|... }
+async function fitLogin(kind, id, pin) {
+  let r, j = null;
+  try {
+    r = await fitRawFetch(FIT_SB_URL + '/functions/v1/fit-login', {
+      method: 'POST',
+      headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: kind, id: id, pin: pin })
+    });
+    j = await r.json();
+  } catch (e) { return { ok: false, error: 'network' }; }
+  if (!j) return { ok: false, error: 'network' };
+  if (j.ok) {
+    fitSaveSession(Object.assign({}, j.session, { kind: j.kind, account_id: String(j.account.id) }));
+    fitClearLegacy();
+  }
+  return j;
+}
+function fitLoginErrorText(j, fallback) {
+  if (!j) return fallback;
+  if (j.error === 'locked') return 'ログインの失敗が続いたため、15分ほど待ってからお試しください。';
+  if (j.error === 'blocked') return 'このアカウントは現在ご利用いただけません。f i t までお問い合わせください。';
+  if (j.error === 'network' || j.error === 'server') return '通信がうまくつながりませんでした。電波の良い場所でもう一度お試しください。';
+  return fallback;
+}
+// ===== 段階B：サーバー関数（RPC）=====
+// ポイント加算・ログインボーナス・面談共有メモなどは、サーバー側の関数で行う（生徒は直接書き換えできない）。
+async function fitRpc(name, args) {
+  const r = await fetch(FIT_SB_URL + '/rest/v1/rpc/' + name, {
+    method: 'POST',
+    headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json' },
+    body: JSON.stringify(args || {})
+  });
+  const tx = await r.text();
+  if (!r.ok) throw new Error('rpc ' + name + ' ' + r.status + ' ' + tx);
+  return tx ? JSON.parse(tx) : null;
+}
+// 戻り値 { awarded: 実際に加算された点, points: 加算後の合計 }
+async function fitAwardPoints(type, points, reason, ref) {
+  return await fitRpc('fit_award_points', { p_type: type, p_points: points, p_reason: reason || null, p_ref: ref == null ? null : String(ref) });
+}
+function fitLogout() {
+  const s = fitSession || fitLoadSession();
+  fitSaveSession(null);
+  fitClearLegacy();
+  if (s && s.access_token) {
+    fitRawFetch(FIT_SB_URL + '/auth/v1/logout?scope=local', {
+      method: 'POST', headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + s.access_token }
+    }).catch(() => {});
+  }
+}
+// 保存済みセッションから本人の行を取り直す。旧方式（PIN保存）の端末は1回だけ自動で移行する。
+// 戻り値 { kind, row } / null（未ログイン）。通信エラー時は例外（ログイン情報は消さない）。
+async function fitResume() {
+  let s = fitLoadSession();
+  if (!s) {
+    let email = null, pin = null, pid = null, ppin = null, role = null;
+    try {
+      email = localStorage.getItem('fit_email'); pin = localStorage.getItem('fit_pin');
+      pid = localStorage.getItem('fit_parent_id'); ppin = localStorage.getItem('fit_parent_pin');
+      role = localStorage.getItem('fit_role');
+    } catch (e) {}
+    let j = null;
+    if (email && pin) j = await fitLogin(role === 'staff' ? 'staff' : 'student', email, pin);
+    else if (pid && ppin) j = await fitLogin('parent', pid, ppin);
+    if (j && j.error === 'network') throw new Error('network');
+    fitClearLegacy();
+    s = fitLoadSession();
+    if (!s) return null;
+  }
+  const rr = await fitRefresh(false);
+  if (rr === 'invalid' || rr === 'none') return null;
+  s = fitLoadSession();
+  if (!s) return null;
+  const table = { staff: 'staff', student: 'students', parent: 'parent_accounts', online: 'online_students' }[s.kind];
+  if (!table) { fitLogout(); return null; }
+  // sec4: 生徒・保護者は students を直接読まず、表示用の列だけ返す関数から受け取る（生徒は自分の1行）
+  const res = s.kind === 'student'
+    ? await fitRawFetch(FIT_SB_URL + '/rest/v1/rpc/fit_my_students', {
+        method: 'POST',
+        headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + s.access_token, 'Content-Type': 'application/json' },
+        body: '{}'
+      })
+    : await fitRawFetch(FIT_SB_URL + '/rest/v1/' + table + '?id=eq.' + encodeURIComponent(s.account_id) + '&select=*', {
+        headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + s.access_token }
+      });
+  if (res.status === 401 || res.status === 403) {
+    const again = await fitRefresh(true);
+    if (again === 'invalid' || again === 'none') return null;
+    throw new Error('auth ' + res.status);
+  }
+  if (!res.ok) throw new Error('resume ' + res.status);
+  const rows = await res.json();
+  if (!rows.length || rows[0].is_active === false && s.kind !== 'student') { fitLogout(); return null; }
+  return { kind: s.kind, row: rows[0] };
+}
+// Supabase への fetch をログイン中のトークンに差し替える（各画面のコードはそのまま使える）
+window.fetch = async function (input, init) {
+  const url = typeof input === 'string' ? input : (input && input.url) || '';
+  if (url.indexOf(FIT_SB_URL) !== 0 || url.indexOf('/auth/v1/') > 0 || url.indexOf('/functions/v1/fit-login') > 0) {
+    return fitRawFetch(input, init);
+  }
+  // 呼び出し時点のトークンを控えておく（直後にログアウトしても、その前に始めた保存は通す）
+  const tokenAtCall = fitLoadSession() ? fitSession.access_token : null;
+  if (tokenAtCall) await fitRefresh(false);
+  const send = () => {
+    const opt = Object.assign({}, init || {});
+    const h = new Headers(opt.headers || (input && typeof input !== 'string' ? input.headers : undefined));
+    const tok = (fitSession && fitSession.access_token) || tokenAtCall;
+    if (tok) h.set('Authorization', 'Bearer ' + tok);
+    opt.headers = h;
+    return fitRawFetch(input, opt);
+  };
+  let res = await send();
+  if (res.status === 401 && fitSession && fitSession.refresh_token) {
+    const rr = await fitRefresh(true);
+    if (rr === 'ok') res = await send();
+  }
+  return res;
+};
+setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
+
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const UNIT = {"1":[["nara","なんばんめ"],["tasu","たし算・ひき算"],["clock","時計（何時・何時半・何時何分）"],["saku","くり上がりのあるたし算"],["sakuh","くり下がりのあるひき算"],["kazu","100までの数"]],"2":[["hissan","たし算・ひき算の筆算"],["nagasa","長さ（cm・mm）"],["clock","時こくと時間"],["kazu","1000までの数"],["kasa","水のかさ（L・dL・mL）"],["saku","たし算・ひき算の暗算"],["kuku","かけ算・九九"],["cake","分数（2分の1など）"]],"3":[["choco","かけ算（たて×横で数える）"],["clock","時こくと時間・秒"],["cookie","あまりのあるわり算"],["reji","筆算を使う文章題"],["scale","重さ（g・kg・t）"],["cake","分数"]],"4":[["cookie","わり算の筆算（2けたでわる）"],["angle","角の大きさ（角度）"],["scale","小数（しくみと、たし算・ひき算）"],["reji","式と計算の順序"],["choco","面積"],["cake","分数（仮分数・帯分数）"]]};
+const ST = ['', 'えを うごかす', 'えを みながら', 'えは ヒントだけ', 'あんざん', 'じかん せいげん'];
+const DAY = 86400000, jd = t => Math.floor((+new Date(t) + 9 * 3600000) / DAY);          // 日本時間の日付（通し番号）
+const md = n => { const d = new Date(n * DAY); return (d.getUTCMonth() + 1) + '/' + d.getUTCDate(); };
+const hm = t => new Date(+new Date(t) + 9 * 3600000).toISOString().slice(11, 16);
+const mn = s => s ? Math.max(1, Math.round(s / 60)) : 0;
+let ME = null, DATA = { kids: [], log: [] }, ALLV = false;
+function hero() {
+  $('#hero').innerHTML = `<div class="hero"><div class="hero-in">${ME && ME.kind === 'staff' ? `<span class="who">${esc(ME.row.name || '')}　<a href="#" data-logout>ログアウト</a></span>` : ''}<h1>おかしやさん　遊んだ記録</h1></div></div>`;
+}
+async function boot() {
+  let netErr = false;
+  try { ME = await fitResume(); } catch (e) { netErr = true; }   // fitアプリに入っている端末は、そのまま自動で入れる
+  hero();
+  if (netErr) {
+    $('#list').innerHTML = `<div class="card"><p style="margin:0 0 8px;font-weight:700">通信がうまくつながりませんでした。</p><p class="msg">少し待ってから、このページを開き直してください。</p></div>`;
+    return;
+  }
+  if (!ME) return loginView();
+  if (ME.kind !== 'staff') return notStaff();
+  start();
+}
+function notStaff() {
+  $('#list').innerHTML = `<div class="card"><p style="margin:0 0 8px;font-weight:700">このページはスタッフだけが見られます。</p>
+    <p class="msg">いまは生徒・保護者のアカウントでログインしています。スタッフのIDで入り直してください。</p>
+    <p style="margin:12px 0 0"><button class="btn sub" data-logout>ログアウトして、スタッフで入る</button></p></div>`;
+}
+function loginView(msg) {
+  $('#list').innerHTML = `<div class="card" style="max-width:420px;margin:10px auto">
+    <p style="margin:0 0 4px;font-weight:800;font-size:16px">スタッフのログイン</p>
+    <p class="msg" style="margin-top:0">fitアプリと同じスタッフIDとパスワードで入れます。一度入ると、この端末では次から自動で入れます（fitアプリも同じです）。</p>
+    <label class="lbl" for="lg-id">スタッフID</label><input class="in" id="lg-id" type="text" autocomplete="username" autocapitalize="off" spellcheck="false">
+    <label class="lbl" for="lg-pw">パスワード</label><input class="in" id="lg-pw" type="password" autocomplete="current-password">
+    <label style="display:flex;gap:6px;align-items:center;font-size:13px;color:var(--muted);margin-top:6px"><input type="checkbox" id="lg-show">パスワードを表示する</label>
+    <div id="lg-msg" class="msg err">${esc(msg || '')}</div>
+    <button class="btn" id="lg-go" style="width:100%;margin-top:4px">ログイン</button>
+    <p class="msg" style="text-align:center">パスワードを忘れたときは、fitアプリの管理者に聞いてください。<br><a href="app.html" style="color:var(--orange-d)">fitアプリを開く</a></p></div>`;
+  $('#lg-show').onchange = e => { $('#lg-pw').type = e.target.checked ? 'text' : 'password'; };
+  $('#lg-go').onclick = doLogin;
+  $('#lg-pw').onkeydown = e => { if (e.key === 'Enter') doLogin(); };
+  $('#lg-id').focus();
+}
+async function doLogin() {
+  const id = ($('#lg-id').value || '').trim().toLowerCase(), pw = ($('#lg-pw').value || '').trim();
+  if (!id || !pw) { $('#lg-msg').textContent = 'スタッフIDとパスワードを入れてください'; return; }
+  const btn = $('#lg-go'); btn.disabled = true; btn.textContent = 'ログイン中…';
+  const j = await fitLogin('staff', id, pw);
+  btn.disabled = false; btn.textContent = 'ログイン';
+  if (!j.ok) { $('#lg-msg').textContent = fitLoginErrorText(j, 'IDかパスワードがちがいます'); return; }
+  if (j.account && j.account.must_change_pw) {
+    $('#lg-msg').innerHTML = '最初にパスワードを変える必要があります。<a href="app.html" style="color:var(--orange-d)">fitアプリ</a>で変えてから、もう一度開いてください。';
+    return;
+  }
+  ME = { kind: j.kind, row: j.account };
+  if (ME.kind !== 'staff') return notStaff();
+  start();
+}
+
+async function start() {
+  hero(); $('#list').innerHTML = '<p class="msg">読みこみ中…</p>';
+  try { DATA = await fitRpc('okashi_stats'); } catch (e) {
+    $('#list').innerHTML = `<div class="card"><p class="msg err">記録を読めませんでした。少し待ってから、もう一度開いてください。</p><p class="msg">${esc(String(e.message).slice(0, 160))}</p></div>`; return;
+  }
+  draw();
+}
+function calc(k) {
+  const L = DATA.log.filter(x => x.u === k.u), by = {}, un = {};
+  L.forEach(x => { const d = jd(x.at); (by[d] = by[d] || { s: 0, n: 0 }).s += x.sec; by[d].n += x.n; if (x.k) { const q = un[x.k + x.g] = un[x.k + x.g] || { n: 0, one: 0, s: 0, c: 0 }; q.n += x.n; q.one += x.one; q.s += x.sec; q.c++; } });
+  const ds = Object.keys(by).map(Number).sort((a, b) => a - b), sum = f => L.reduce((a, x) => a + f(x), 0);
+  const first = ds[0], wk = [];
+  if (ds.length) for (let w = 0; first + w * 7 <= jd(Date.now()); w++) { const q = ds.filter(d => Math.floor((d - first) / 7) === w); wk.push({ d: q.length, s: q.reduce((a, d) => a + by[d].s, 0), now: first + w * 7 + 6 >= jd(Date.now()) }); }
+  const G = L.filter(x => x.kind === 'game');
+  return { L, by, un, ds, wk, sec: sum(x => x.sec), n: G.reduce((a, x) => a + x.n, 0), one: G.reduce((a, x) => a + x.one, 0), c: G.length, last: L.length ? L.reduce((a, x) => x.at > a ? x.at : a, '') : k.last_at };
+}
+const tile = (v, u, l) => `<div class="tl"><b>${v}<small>${u}</small></b><span>${l}</span></div>`;
+function bars(c) {
+  const t = jd(Date.now()), a = []; for (let d = t - 29; d <= t; d++) a.push([d, c.by[d] ? mn(c.by[d].s) : 0, c.by[d] ? c.by[d].n : 0]);
+  const m = Math.max(10, ...a.map(x => x[1]));
+  return `<div class="h">1日ごとの 遊んだ時間（30日・いちばん上が ${m}分）</div><div class="bars" role="img" aria-label="30日のうち${a.filter(x => x[2]).length}日 遊んだ">${a.map(x => `<i title="${md(x[0])}　${x[1]}分・${x[2]}問" style="height:${x[2] ? Math.max(5, x[1] / m * 100) : 0}%"></i>`).join('')}</div><div class="ax"><span>${md(t - 29)}</span><span>${md(t - 15)}</span><span>${md(t)}</span></div>`;
+}
+function kid(k) {
+  const c = calc(k), no = k.u.slice(0, 4).toUpperCase(), un = [1, 2, 3, 4].flatMap(g => UNIT[g].map(x => [x[0] + g, (g === k.g ? '' : '小' + g + '　') + x[1]]));
+  const rows = un.filter(x => k.d[x[0]] || c.un[x[0]]).map(([id, n]) => { const s = k.d[id] || 0, q = c.un[id]; return `<tr><td>${esc(n)}</td><td>${s === 9 ? 'ぜんぶ クリア' : s ? s + '（' + ST[s] + '）' : '—'}</td><td class="r">${q ? q.c + '回' : '—'}</td><td class="r">${q ? mn(q.s) + '分' : '—'}</td><td class="r">${q && q.n ? Math.round(q.one / q.n * 100) + '%' : '—'}</td></tr>`; }).join('');
+  return `<section class="card${k.hide ? ' off' : ''}" data-u="${k.u}"><div class="top"><h2>${esc(k.memo || '（メモなし）')}</h2><span>番号 ${no}・小${k.g}・最後に遊んだ日 ${md(jd(c.last))} ${hm(c.last)}</span></div>
+  <div class="tls">${tile(c.ds.length, '日', '遊んだ日')}${tile(mn(c.sec), '分', '合計')}${tile(c.ds.length ? mn(c.sec / c.ds.length) : 0, '分', '遊んだ日の 1日平均')}${tile(c.n, '問', 'といた数')}${tile(c.n ? Math.round(c.one / c.n * 100) : '—', c.n ? '%' : '', '1回目で正解')}</div>
+  ${bars(c)}
+  <div class="h">続いているか（はじめた日から 1週間ごと）</div><div class="wk">${c.wk.slice(0, 12).map((w, i) => `<span class="${w.d ? 'on' : ''}"><b>${i + 1}週目</b>${w.d}日・${mn(w.s)}分${w.now ? '<em>途中</em>' : ''}</span>`).join('') || '<span>まだ</span>'}</div>
+  ${rows ? `<div class="h">単元ごと</div><div class="sc"><table><thead><tr><th>単元</th><th>いまのレベル</th><th class="r">遊んだ</th><th class="r">時間</th><th class="r">1回目で正解</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
+  <div class="ed"><label>メモ（だれか分かる名前など・スタッフだけが見られます）<input class="in" maxlength="40" value="${esc(k.memo || '')}"></label><button class="btn small" data-save>メモを保存</button><button class="btn sub small" data-hide>${k.hide ? '集計にもどす' : '集計から外す'}</button><span class="msg" role="status"></span></div></section>`;
+}
+function draw() {
+  const on = DATA.kids.filter(k => !k.hide), cs = on.map(calc), hid = DATA.kids.length - on.length;
+  const ok2 = cs.filter(c => c.wk.length > 1), day = cs.reduce((a, c) => a + c.ds.length, 0);
+  const pop = {}; cs.forEach(c => { for (const k in c.un) { const n = '小' + k.slice(-1) + '　' + (UNIT[k.slice(-1)].find(x => x[0] === k.slice(0, -1)) || [0, k])[1], p = pop[n] = pop[n] || { c: 0, s: 0 }; p.c += c.un[k].c; p.s += c.un[k].s; } });
+  const P = Object.entries(pop).sort((a, b) => b[1].s - a[1].s || b[1].c - a[1].c).slice(0, 5);
+  $('#list').innerHTML = `<section class="card"><div class="top"><h2>全体</h2><button class="btn sub small" data-csv>CSVで保存</button></div><div class="tls">${tile(on.length, '人', '遊んだ子')}${tile(day ? mn(cs.reduce((a, c) => a + c.sec, 0) / day) : 0, '分', '遊んだ日の 1日平均')}${tile(on.length ? (day / on.length).toFixed(1) : 0, '日', '1人あたりの 遊んだ日')}${tile(ok2.length ? cs.filter(c => c.wk[1] && c.wk[1].d).length + '／' + ok2.length : '—', ok2.length ? '人' : '', '2週目も 遊んだ子')}</div>
+  ${P.length ? `<div class="h">よく遊ばれている単元</div><div class="wk">${P.map(x => `<span class="on"><b>${esc(x[0])}</b>${x[1].c}回・${mn(x[1].s)}分</span>`).join('')}</div>` : ''}
+  <p class="msg">時間は、問題に向かっていた時間の合計です。1問で3分以上止まっていたら、3分までで数えます。番号は、アプリの「きろく」の いちばん下に出ています。名前と画像は送られません。</p></section>
+  ${on.map(kid).join('') || '<div class="card"><p class="msg">まだ記録がありません。アプリで遊ぶと、ここに出ます。</p></div>'}
+  ${hid ? `<p><button class="btn sub" data-all>${ALLV ? '集計から外した子を かくす' : `集計から外した子を 見る（${hid}人）`}</button></p>` : ''}${ALLV ? DATA.kids.filter(k => k.hide).map(kid).join('') : ''}`;
+}
+document.addEventListener('click', async e => {
+  const h = s => e.target.closest(s);
+  if (h('[data-logout]')) { e.preventDefault(); fitLogout(); ME = null; DATA = { kids: [], log: [] }; hero(); loginView(); return; }
+  if (h('[data-all]')) { ALLV = !ALLV; draw(); return; }
+  if (h('[data-csv]')) {
+    const m = {}; DATA.kids.forEach(k => m[k.u] = k);
+    const cell = s => { s = String(s == null ? '' : s); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+    const r = [['日付', '時刻', '番号', 'メモ', '学年', '種類', '単元', 'レベル', '問題数', '1回目で正解', '秒']].concat(DATA.log.filter(x => m[x.u] && !m[x.u].hide).map(x => [new Date(jd(x.at) * DAY).toISOString().slice(0, 10), hm(x.at), x.u.slice(0, 4).toUpperCase(), m[x.u].memo, x.g, x.kind === 'test' ? 'はじめのテスト' : '遊び', x.k ? (UNIT[x.g].find(y => y[0] === x.k) || [0, x.k])[1] : '', x.st, x.n, x.one, x.sec]));
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + r.map(x => x.map(cell).join(',')).join('\r\n')], { type: 'text/csv' })); a.download = 'おかしやさん_遊んだ記録.csv'; a.click(); return;
+  }
+  const b = h('[data-save]') || h('[data-hide]'); if (!b) return;
+  const s = b.closest('section'), k = DATA.kids.find(x => x.u === s.dataset.u), memo = b.matches('[data-save]') ? s.querySelector('input').value.trim() : (k.memo || ''), hide = b.matches('[data-hide]') ? !k.hide : k.hide;
+  b.disabled = true;
+  try { if (!await fitRpc('okashi_memo', { p_u: k.u, p_memo: memo, p_hide: hide })) throw 0; k.memo = memo; k.hide = hide; draw(); } catch (x) { b.disabled = false; s.querySelector('.ed .msg').textContent = '保存できませんでした。もう一度押してください。'; }
+});
+boot();
+</script></body></html>
