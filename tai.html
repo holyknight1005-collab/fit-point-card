@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="same-origin">
+<title>TAI（試作）</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#15110e);--ink:light-dark(#15110e,#f8f0e8);--mut:light-dark(#66594d,#b9a898);--line:light-dark(#d9cdc2,#4a3f36);--box:light-dark(#fff4ea,#2a211a);--or:#ff7a0f}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 16px/1.8 "Zen Kaku Gothic New","Hiragino Sans",system-ui,sans-serif}
+.top{background:var(--or);color:#15110e;padding:14px 20px}.in{max-width:680px;margin:0 auto}
+.top .in{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.top a,.top button.t{color:#15110e;font-size:14px;background:none;border:0;padding:4px;margin:0;text-decoration:underline;font-weight:700}
+h1{margin:0;font-size:22px;font-weight:900;line-height:1.3;flex:1}h1 small{font-size:13px;font-weight:700;margin-left:8px}
+main{padding:20px 20px 80px}p{margin:0 0 12px}.m{color:var(--mut);font-size:14px;line-height:1.6}
+label{display:block;font-weight:700;margin:14px 0 4px}
+input[type=text],input[type=password],textarea{width:100%;font:inherit;color:inherit;background:transparent;border:1px solid var(--mut);border-radius:8px;padding:10px 12px}
+textarea{min-height:88px;resize:vertical}
+.ck{display:flex;gap:8px;align-items:flex-start;font-weight:500;font-size:14px;line-height:1.5}.ck input{margin-top:3px}
+button{font:inherit;font-weight:700;cursor:pointer;background:var(--or);color:#15110e;border:1px solid var(--or);border-radius:8px;padding:10px 18px;margin-top:10px}
+button.s{background:transparent;color:inherit;border-color:var(--mut);font-size:14px;padding:6px 12px;margin:0}button.s[aria-pressed=true]{background:var(--or);color:#15110e;border-color:var(--or)}
+.wide{width:100%}button:disabled{opacity:.6}:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+.err{color:light-dark(#b3261e,#ffb4ab);font-weight:700;font-size:14px;margin:8px 0 0}a{color:inherit}
+.q{margin:26px 0 10px;padding-left:12px;border-left:4px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere}
+.a{background:var(--box);border-radius:12px;padding:14px 16px;overflow-wrap:anywhere}.a b{font-size:13px}.a .tx{white-space:pre-wrap;margin:2px 0 0}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}details{font-size:14px}summary{cursor:pointer;font-weight:700}details ul{margin:6px 0;padding-left:20px}
+.card{border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin:10px 0}.card .tx{white-space:pre-wrap;overflow-wrap:anywhere}
+</style></head><body>
+<div class="top"><div class="in"><h1>TAI<small>試作・AIの返事です</small></h1><button class="t" id="nav" hidden></button><a href="app.html">アプリに戻る</a></div></div>
+<main><div class="in" id="box"><p class="m">読み込み中…</p></div></main>
+<script>
+(() => {
+// ============================================================
+// TAI（tai.html）20270102tai1 試作。表 tai_users にいるスタッフだけが使える（関数 tai が確かめる）
+// ・だれでも読めるファイルなので、話の中身・決まりの文はここに書かない（関数と表の中）
+// ============================================================
+// ===== fit 共通ログイン（Supabase Auth セッション）sec1 =====
+// ・ID＋PINの照合はサーバー（Edge Function fit-login）で行い、ブラウザには PIN を残さない。
+// ・発行されたセッションは localStorage 'fit_session_v1' に保存し、同じサイトの全アプリで共有する。
+// ・Supabase への fetch は自動でログイン中のトークンに差し替え、期限切れなら自動更新して1回だけ再送する。
+const FIT_SB_URL = 'https://bqdvmfskpnlshqljwhqz.supabase.co';
+const FIT_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJxZHZtZnNrcG5sc2hxbGp3aHF6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkwOTYzOTksImV4cCI6MjA5NDY3MjM5OX0.I26ODw819ueVfEnfS3SN8ZT_O_oJg6ET6W8GWsRSBfU';
+const FIT_SESSION_KEY = 'fit_session_v1';
+const FIT_LEGACY_KEYS = ['fit_pin', 'fit_parent_pin', 'fit_staff_hash', 'fit_staff_pin'];
+let fitSession = null;
+let fitRefreshing = null;
+const fitRawFetch = window.fetch.bind(window);
+
+function fitLoadSession() {
+  try { fitSession = JSON.parse(localStorage.getItem(FIT_SESSION_KEY) || 'null'); } catch (e) { fitSession = fitSession || null; }
+  return fitSession;
+}
+function fitSaveSession(s) {
+  fitSession = s || null;
+  try { if (s) localStorage.setItem(FIT_SESSION_KEY, JSON.stringify(s)); else localStorage.removeItem(FIT_SESSION_KEY); } catch (e) {}
+}
+function fitClearLegacy() {
+  try { FIT_LEGACY_KEYS.forEach(k => localStorage.removeItem(k)); } catch (e) {}
+}
+// 'ok' | 'invalid'（ログインし直しが必要） | 'error'（通信エラー等。セッションは残す）| 'none'
+async function fitRefresh(force) {
+  const cur = fitLoadSession();
+  if (!cur || !cur.refresh_token) return 'none';
+  const now = Math.floor(Date.now() / 1000);
+  if (!force && (cur.expires_at || 0) - now > 300) return 'ok';
+  if (fitRefreshing) return fitRefreshing;
+  fitRefreshing = (async () => {
+    try {
+      const r = await fitRawFetch(FIT_SB_URL + '/auth/v1/token?grant_type=refresh_token', {
+        method: 'POST',
+        headers: { 'apikey': FIT_ANON, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: cur.refresh_token })
+      });
+      if (r.status === 400 || r.status === 401 || r.status === 403) {
+        // 別タブが先に更新していればそちらを使う
+        const latest = fitLoadSession();
+        if (latest && latest.refresh_token !== cur.refresh_token) return 'ok';
+        fitSaveSession(null);
+        return 'invalid';
+      }
+      if (!r.ok) return 'error';
+      const j = await r.json();
+      fitSaveSession(Object.assign({}, cur, {
+        access_token: j.access_token,
+        refresh_token: j.refresh_token,
+        expires_at: j.expires_at || (now + (j.expires_in || 3600))
+      }));
+      return 'ok';
+    } catch (e) { return 'error'; }
+    finally { fitRefreshing = null; }
+  })();
+  return fitRefreshing;
+}
+// ログイン：kind = 'staff' | 'student' | 'parent' | 'online'
+// 戻り値 { ok:true, kind, account } / { ok:false, error:'invalid'|'blocked'|'locked'|... }
+async function fitLogin(kind, id, pin) {
+  let r, j = null;
+  try {
+    r = await fitRawFetch(FIT_SB_URL + '/functions/v1/fit-login', {
+      method: 'POST',
+      headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: kind, id: id, pin: pin })
+    });
+    j = await r.json();
+  } catch (e) { return { ok: false, error: 'network' }; }
+  if (!j) return { ok: false, error: 'network' };
+  if (j.ok) {
+    fitSaveSession(Object.assign({}, j.session, { kind: j.kind, account_id: String(j.account.id) }));
+    fitClearLegacy();
+  }
+  return j;
+}
+function fitLoginErrorText(j, fallback) {
+  if (!j) return fallback;
+  if (j.error === 'locked') return 'ログインの失敗が続いたため、15分ほど待ってからお試しください。';
+  if (j.error === 'blocked') return 'このアカウントは現在ご利用いただけません。f i t までお問い合わせください。';
+  if (j.error === 'network' || j.error === 'server') return '通信がうまくつながりませんでした。電波の良い場所でもう一度お試しください。';
+  return fallback;
+}
+// ===== 段階B：サーバー関数（RPC）=====
+// ポイント加算・ログインボーナス・面談共有メモなどは、サーバー側の関数で行う（生徒は直接書き換えできない）。
+async function fitRpc(name, args) {
+  const r = await fetch(FIT_SB_URL + '/rest/v1/rpc/' + name, {
+    method: 'POST',
+    headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json' },
+    body: JSON.stringify(args || {})
+  });
+  const tx = await r.text();
+  if (!r.ok) throw new Error('rpc ' + name + ' ' + r.status + ' ' + tx);
+  return tx ? JSON.parse(tx) : null;
+}
+// 戻り値 { awarded: 実際に加算された点, points: 加算後の合計 }
+async function fitAwardPoints(type, points, reason, ref) {
+  return await fitRpc('fit_award_points', { p_type: type, p_points: points, p_reason: reason || null, p_ref: ref == null ? null : String(ref) });
+}
+function fitLogout() {
+  const s = fitSession || fitLoadSession();
+  fitSaveSession(null);
+  fitClearLegacy();
+  if (s && s.access_token) {
+    fitRawFetch(FIT_SB_URL + '/auth/v1/logout?scope=local', {
+      method: 'POST', headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + s.access_token }
+    }).catch(() => {});
+  }
+}
+// 保存済みセッションから本人の行を取り直す。旧方式（PIN保存）の端末は1回だけ自動で移行する。
+// 戻り値 { kind, row } / null（未ログイン）。通信エラー時は例外（ログイン情報は消さない）。
+async function fitResume() {
+  let s = fitLoadSession();
+  if (!s) {
+    let email = null, pin = null, pid = null, ppin = null, role = null;
+    try {
+      email = localStorage.getItem('fit_email'); pin = localStorage.getItem('fit_pin');
+      pid = localStorage.getItem('fit_parent_id'); ppin = localStorage.getItem('fit_parent_pin');
+      role = localStorage.getItem('fit_role');
+    } catch (e) {}
+    let j = null;
+    if (email && pin) j = await fitLogin(role === 'staff' ? 'staff' : 'student', email, pin);
+    else if (pid && ppin) j = await fitLogin('parent', pid, ppin);
+    if (j && j.error === 'network') throw new Error('network');
+    fitClearLegacy();
+    s = fitLoadSession();
+    if (!s) return null;
+  }
+  const rr = await fitRefresh(false);
+  if (rr === 'invalid' || rr === 'none') return null;
+  s = fitLoadSession();
+  if (!s) return null;
+  const table = { staff: 'staff', student: 'students', parent: 'parent_accounts', online: 'online_students' }[s.kind];
+  if (!table) { fitLogout(); return null; }
+  // sec4: 生徒・保護者は students を直接読まず、表示用の列だけ返す関数から受け取る（生徒は自分の1行）
+  const res = s.kind === 'student'
+    ? await fitRawFetch(FIT_SB_URL + '/rest/v1/rpc/fit_my_students', {
+        method: 'POST',
+        headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + s.access_token, 'Content-Type': 'application/json' },
+        body: '{}'
+      })
+    : await fitRawFetch(FIT_SB_URL + '/rest/v1/' + table + '?id=eq.' + encodeURIComponent(s.account_id) + '&select=*', {
+        headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + s.access_token }
+      });
+  if (res.status === 401 || res.status === 403) {
+    const again = await fitRefresh(true);
+    if (again === 'invalid' || again === 'none') return null;
+    throw new Error('auth ' + res.status);
+  }
+  if (!res.ok) throw new Error('resume ' + res.status);
+  const rows = await res.json();
+  if (!rows.length || rows[0].is_active === false && s.kind !== 'student') { fitLogout(); return null; }
+  return { kind: s.kind, row: rows[0] };
+}
+// Supabase への fetch をログイン中のトークンに差し替える（各画面のコードはそのまま使える）
+window.fetch = async function (input, init) {
+  const url = typeof input === 'string' ? input : (input && input.url) || '';
+  if (url.indexOf(FIT_SB_URL) !== 0 || url.indexOf('/auth/v1/') > 0 || url.indexOf('/functions/v1/fit-login') > 0) {
+    return fitRawFetch(input, init);
+  }
+  // 呼び出し時点のトークンを控えておく（直後にログアウトしても、その前に始めた保存は通す）
+  const tokenAtCall = fitLoadSession() ? fitSession.access_token : null;
+  if (tokenAtCall) await fitRefresh(false);
+  const send = () => {
+    const opt = Object.assign({}, init || {});
+    const h = new Headers(opt.headers || (input && typeof input !== 'string' ? input.headers : undefined));
+    const tok = (fitSession && fitSession.access_token) || tokenAtCall;
+    if (tok) h.set('Authorization', 'Bearer ' + tok);
+    opt.headers = h;
+    return fitRawFetch(input, opt);
+  };
+  let res = await send();
+  if (res.status === 401 && fitSession && fitSession.refresh_token) {
+    const rr = await fitRefresh(true);
+    if (rr === 'ok') res = await send();
+  }
+  return res;
+};
+setInterval(() => { if (fitSession) fitRefresh(false); }, 60000);
+
+const $ = s => document.querySelector(s);
+const box = h => { $('#box').innerHTML = h; };
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const MSG = { day_limit: '今日の回数（30回）を使いきりました。また明日ためしてください。', month_limit: '今月の費用の上限になったので、止めています。', too_long: '文が長すぎます。2,000字までにしてください。', ai_failed: '答えを作れませんでした。もう一度ためしてください。', not_confirmed: '「本人から聞いた」にチェックを入れてください。' };
+async function call(body) {
+  let r, j = null;
+  try {
+    r = await fetch(FIT_SB_URL + '/functions/v1/tai', { method: 'POST', headers: { 'apikey': FIT_ANON, 'Authorization': 'Bearer ' + FIT_ANON, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    j = await r.json();
+  } catch (e) {}
+  if (j && j.ok) return j;
+  const e = new Error(j && MSG[j.error] || '通信がうまくつながりませんでした。もう一度ためしてください。');
+  e.code = j && j.error || 'network'; throw e;
+}
+function denied() {
+  $('#nav').hidden = true;
+  box('<p><b>TAI は試作中で、まだ使える人を限っています。</b></p><button id="out">別のIDで入る</button>');
+  $('#out').onclick = () => { fitLogout(); loginView(); };
+}
+function loginView() {
+  $('#nav').hidden = true;
+  box(`<p>fitアプリと同じスタッフIDとパスワードで入れます。</p>
+    <form id="f"><label for="id">スタッフID</label><input id="id" type="text" autocomplete="username" autocapitalize="off" spellcheck="false">
+    <label for="pw">パスワード</label><input id="pw" type="password" autocomplete="current-password">
+    <p class="err" id="msg" role="alert"></p><button class="wide" id="go">ログイン</button></form>`);
+  $('#f').onsubmit = async e => {
+    e.preventDefault();
+    const id = $('#id').value.trim().toLowerCase(), pw = $('#pw').value.trim();
+    if (!id || !pw) { $('#msg').textContent = 'スタッフIDとパスワードを入れてください。'; return; }
+    const b = $('#go'); b.disabled = true; b.textContent = 'ログイン中…';
+    const j = await fitLogin('staff', id, pw);
+    if (!j.ok) { b.disabled = false; b.textContent = 'ログイン'; $('#msg').textContent = fitLoginErrorText(j, 'IDかパスワードがちがいます。'); return; }
+    if (j.account && j.account.must_change_pw) { box('<p><b>先にパスワードを変える必要があります。</b></p><p><a href="app.html">fitアプリ</a>で変えてから、もう一度開いてください。</p>'); return; }
+    load();
+  };
+}
+let data = { qa: [], views: [] }, thread = null;
+async function load(next) {
+  box('<p class="m">読み込み中…</p>');
+  try { data = await call({ action: 'list' }); } catch (e) {
+    if (e.code === 'not_allowed' || e.code === 'not_staff') return denied();
+    box('<p><b></b></p><button id="re">もう一度ためす</button>'); $('#box b').textContent = e.message; $('#re').onclick = () => load(next); return;
+  }
+  (next || askView)();
+}
+function askView() {
+  const nav = $('#nav'); nav.hidden = false; nav.textContent = '田尾先生の考え（' + data.views.length + '）'; nav.onclick = viewsView;
+  box(`<form id="f"><label for="qq">相談したいことを書いてください</label><textarea id="qq" maxlength="2000"></textarea>
+    <p class="m">生徒や保護者の名前は書かないでください。決定や許可は、責任者か田尾先生に確かめてください。</p>
+    <p class="err" id="msg" role="alert"></p><div class="row"><button id="go" style="margin:0">相談する</button><button type="button" class="s" id="new" hidden>新しい相談にする</button></div></form><div id="now" aria-live="polite"></div><div id="old"></div>`);
+  thread = null;
+  $('#new').onclick = () => askView();
+  $('#f').onsubmit = async e => {
+    e.preventDefault();
+    const q = $('#qq').value.trim(), b = $('#go'); $('#msg').textContent = '';
+    if (!q || b.disabled) return;
+    b.disabled = true; b.textContent = '考えています…（10〜30秒）';
+    try {
+      const r = await call({ action: 'ask', question: q, thread_id: thread });
+      thread = r.thread_id;
+      const it = { id: r.id, question: q, answer: r.answer, grounded: r.grounded, sources: r.sources, view_ids: r.from_view ? [1] : [] };
+      data.qa.unshift(it); $('#now').append(item(it)); $('#qq').value = '';
+      document.querySelector('label[for=qq]').textContent = '続けて聞く'; $('#new').hidden = false;
+      $('#now').lastChild.scrollIntoView({ block: 'start' });
+    } catch (x) { $('#msg').textContent = x.message; }
+    b.disabled = false; b.textContent = '相談する';
+  };
+  if (data.qa.length) {
+    const d = el('details'); d.style.marginTop = '32px'; d.append(el('summary', '', 'これまでの相談（' + data.qa.length + '）'));
+    data.qa.forEach(x => d.append(item(x))); $('#old').append(d);
+  }
+}
+function item(x) {
+  const w = el('section'); w.append(el('p', 'q', x.question));
+  const a = el('div', 'a'); a.append(el('b', '', 'TAI'), el('p', 'tx', x.answer)); w.append(a);
+  if ((x.sources || []).length || (x.view_ids || []).length) {
+    const d = el('details'); d.style.margin = '8px 0'; d.append(el('summary', '', '元の話を見る')); const ul = el('ul');
+    if ((x.view_ids || []).length) ul.append(el('li', '', '田尾先生本人の考え（ためたもの）'));
+    (x.sources || []).forEach(s => { const li = el('li'); const ok = /^https:\/\/youtu\.be\//.test(s.url || ''); const k = el(ok ? 'a' : 'span', '', s.head); if (ok) { k.href = s.url; k.target = '_blank'; k.rel = 'noopener'; } li.append(k, el('span', 'm', ' ' + s.title)); ul.append(li); });
+    d.append(ul); w.append(d);
+  }
+  const row = el('div', 'row'), msg = el('p', 'err'); msg.setAttribute('role', 'alert');
+  const bs = [['ok', '田尾先生らしい'], ['fix', '少しちがう'], ['no', 'ちがう']].map(([v, t]) => {
+    const b = el('button', 's', t); b.type = 'button'; b.setAttribute('aria-pressed', x.verdict === v);
+    b.onclick = async () => { msg.textContent = ''; try { await call({ action: 'rate', id: x.id, verdict: v }); x.verdict = v; bs.forEach(o => o.setAttribute('aria-pressed', o === b)); } catch (e) { msg.textContent = e.message; } };
+    row.append(b); return b;
+  });
+  const add = el('button', 's', '＋ 田尾先生の考えを入れる'); add.type = 'button'; row.append(add);
+  add.onclick = () => { if (!w.querySelector('form')) w.append(viewForm(x.question, x.id, f => { f.replaceWith(el('p', 'm', '入れました。次の答えから使います。')); $('#nav').textContent = '田尾先生の考え（' + data.views.length + '）'; })); };
+  w.append(row, msg); return w;
+}
+let fid = 0;
+function viewForm(q, qa, done) {
+  const n = ++fid, f = el('form', 'card');
+  f.innerHTML = `<label for="vq${n}">相談</label><textarea id="vq${n}" maxlength="2000" style="min-height:60px"></textarea><label for="vv${n}">田尾先生ならこう言う</label><textarea id="vv${n}" maxlength="4000"></textarea>
+    <label class="ck"><input type="checkbox" id="vc${n}"><span>田尾先生本人から聞いたこと（自分の予想は入れない）</span></label><p class="err" role="alert"></p><button>入れる</button>`;
+  const g = k => f.querySelector('#' + k + n), m = f.querySelector('.err'), b = f.querySelector('button'); g('vq').value = q || '';
+  f.onsubmit = async e => {
+    e.preventDefault(); const qq = g('vq').value.trim(), v = g('vv').value.trim(); m.textContent = '';
+    if (!qq || !v) { m.textContent = '両方の欄に書いてください。'; return; }
+    if (!g('vc').checked) { m.textContent = MSG.not_confirmed; return; }
+    b.disabled = true;
+    try { const r = await call({ action: 'view_add', question: qq, view: v, qa_id: qa, confirmed: true }); data.views.unshift({ id: r.id, question: qq, view_text: v }); done(f); } catch (x) { m.textContent = x.message; b.disabled = false; }
+  };
+  return f;
+}
+function viewsView() {
+  const nav = $('#nav'); nav.textContent = '相談にもどる'; nav.onclick = askView;
+  box('<p><b>田尾先生の考え</b></p><p class="m">ここに入れたものは、講義の記録より先に使います。</p>');
+  const b = $('#box'); b.append(viewForm('', null, viewsView));
+  data.views.forEach(v => {
+    const c = el('div', 'card'), m = el('p', 'err'), x = el('button', 's', '使うのをやめる'); x.type = 'button';
+    c.append(el('p', 'm', v.question), el('p', 'tx', v.view_text), x, m);
+    x.onclick = async () => { if (x.dataset.y !== '1') { x.dataset.y = '1'; x.textContent = 'もう一度押すと、使わなくなります'; return; } try { await call({ action: 'view_off', id: v.id }); data.views = data.views.filter(o => o !== v); viewsView(); } catch (e) { m.textContent = e.message; } };
+    b.append(c);
+  });
+}
+(async () => {
+  let me;
+  try { me = await fitResume(); } catch (e) { box('<p><b>通信がうまくつながりませんでした。</b></p><button onclick="location.reload()">もう一度ためす</button>'); return; }
+  if (!me) return loginView();
+  if (me.kind !== 'staff') return denied();
+  load();
+})();
+})();
+</script>
+</body></html>
