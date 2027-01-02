@@ -7632,7 +7632,8 @@ body.ex2-on #exec-mode-overlay:has(#ex2-pg-rep.on){max-width:1100px}
 
 <script>// ===== アプリバージョン（更新検知用） =====
 // デプロイのたびにこの値を上げる。version.txt の中身と一致させること。
-const APP_VERSION = '20270102ks312';   // ks312: 高校部の保護者の画面（ホーム・授業・お知らせ・連絡。成績は出さない）・生徒の詳細に「👪 保護者のアプリ」・お知らせに写真とビデオ（f i t のいま）と、保護者にだけ／生徒にだけ出す選択（SQL hp1 が先・Junki 1/2）
+const APP_VERSION = '20270102ks313';   // ks313: 総点検の残り（1/2 Junki）：授業日を動かすとき報告書は「その学校の分」だけ正しく移す／データの控えの並び順／増減レポートに停止だけの退塾も／中学部の学年比と学年のしぼりこみ／目安箱の名前なしは関数で読む（SQL st1）
+// (ks312) const APP_VERSION = '20270102ks312';   // ks312: 高校部の保護者の画面（ホーム・授業・お知らせ・連絡。成績は出さない）・生徒の詳細に「👪 保護者のアプリ」・お知らせに写真とビデオ（f i t のいま）と、保護者にだけ／生徒にだけ出す選択（SQL hp1 が先・Junki 1/2）
 // (ks311) const APP_VERSION = '20270102ks311';   // ks311: 中3から高校部に上がった子を、3月までは中学部・4月からは高校部の人数に数える（先月・昨年との比べ方がずれないように）
 // (ks310) const APP_VERSION = '20270102ks310';   // ks310: 学年の一括更新を4〜6月に押したら、3年生の卒業の日を3月31日にする（新しい年度の在籍に数えないため）
 // (ks309) const APP_VERSION = '20270102ks309';   // ks309: 中学部担当のホームに、まだ読んでいない中学部 MT の議事録と、保護者からの欠席連絡の数を出す（0件なら出ない）
@@ -12268,10 +12269,16 @@ async function openMeyasuStaff() {
   let rows = [];
   try {
     // ks287: 「名前なし」の子の名前は、読み込みもしない
+    // ks313: 関数（SQL st1）で読む。「名前なし」は、だれが送ったかを関数が渡さない
+    let viaFn = null;
+    try { viaFn = await fitRpc('fit_meyasu_staff', {}); } catch (e) {}
+    if (Array.isArray(viaFn)) rows = viaFn.map(r => Object.assign({}, r, { students: r.anonymous ? null : { name: r.name, school: r.school, grade: r.grade } }));
+    else {
     rows = await sbGet('fit_meyasu', 'select=id,body,anonymous,status,reply,handled_by,created_at&order=created_at.desc&limit=200') || [];
     const named = {};
     if (rows.some(r => !r.anonymous)) (await sbGet('fit_meyasu', 'anonymous=eq.false&select=id,students(name,school,grade)&order=created_at.desc&limit=200') || []).forEach(r => { named[r.id] = r.students; });
     rows.forEach(r => { r.students = r.anonymous ? null : (named[r.id] || null); });
+    }
   }
   catch (e) { const b = document.getElementById('meyasu-staff'); if (b) b.innerHTML = '<span style="color:#B42318">目安箱の表がまだありません（SQL を流してください）</span>'; return; }
   window._meyasuRows = rows;
@@ -12296,7 +12303,8 @@ async function meyasuStaffSave(i) {
   const st = (document.getElementById('meyasu-st-' + i) || {}).value || r.status;
   const rp = ((document.getElementById('meyasu-rp-' + i) || {}).value || '').trim();
   try {
-    await sbPatch('fit_meyasu', 'id=eq.' + r.id, { status: st, reply: rp || null, handled_by: currentStaff ? (currentStaff.name || currentStaff.staff_id || '') : '', updated_at: new Date().toISOString() });
+    if (r.anonymous) await fitRpc('fit_meyasu_save', { p_id: r.id, p_status: st, p_reply: rp || null });   // ks313
+    else await sbPatch('fit_meyasu', 'id=eq.' + r.id, { status: st, reply: rp || null, handled_by: currentStaff ? (currentStaff.name || currentStaff.staff_id || '') : '', updated_at: new Date().toISOString() });
     showToast('保存しました', 'success');
     openMeyasuStaff();
     try { staffMeyasuBadge(); } catch (e) {}   // 20261111ks81: 赤い数字（未読）をすぐ直す
@@ -18447,7 +18455,11 @@ async function staffMissingChips(force) {
 }
 async function staffMeyasuBadge() {
   const el = document.getElementById('staff-meyasu-badge'); if (!el) return;
-  try { const r = await sbGet('fit_meyasu', 'status=eq.' + encodeURIComponent('未読') + '&select=id&limit=99') || []; el.textContent = r.length; el.style.display = r.length ? 'block' : 'none'; } catch (e) { el.style.display = 'none'; }
+  try {
+    let r = null;
+    try { r = await fitRpc('fit_meyasu_staff', {}); } catch (e) {}   // ks313
+    r = Array.isArray(r) ? r.filter(x => x.status === '未読') : (await sbGet('fit_meyasu', 'status=eq.' + encodeURIComponent('未読') + '&select=id&limit=99') || []);
+    el.textContent = r.length; el.style.display = r.length ? 'block' : 'none'; } catch (e) { el.style.display = 'none'; }
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', staffHomeTopSetup); else staffHomeTopSetup();
 // ===== 今日やること（スタッフトップ集計） =====
@@ -20503,13 +20515,10 @@ async function faiDoMove(idx) {
       await sbPatch('class_sessions', 'id=eq.' + x.id, Object.assign({ session_date: f.nd, period: f.np, start_time: f.ns || null, end_time: f.ne || null }, f.j && f.j.jroom ? { room: f.j.jroom } : {}));
       // 同じ日・同じ時限に、動かさない同じ授業（学校別の回など）が残るときは、出席は動かさない
       let stay = [];
-      try { stay = await sbGet('class_sessions', 'class_master_id=eq.' + cid + '&session_date=eq.' + oldD + '&select=id,period') || []; } catch (e) {}
-      const sameSlotStays = stay.some(s2 => (s2.period == null ? null : parseInt(s2.period, 10)) === oldP);
+      try { stay = await sbGet('class_sessions', 'class_master_id=eq.' + cid + '&session_date=eq.' + oldD + '&select=id,period,school') || []; } catch (e) { stay = null; }
+      const sameSlotStays = !stay || stay.some(s2 => (s2.period == null ? null : parseInt(s2.period, 10)) === oldP);
       if (!sameSlotStays) { try { await sbPatch('session_attendance', 'class_master_id=eq.' + cid + '&session_date=eq.' + oldD + (oldP == null ? '&period=is.null' : '&period=eq.' + oldP), { session_date: f.nd, period: f.np }); } catch (e) {} }
-      if (f.nd !== oldD && !stay.length) {
-        try { await sbPatch('class_reports', 'class_master_id=eq.' + cid + '&session_date=eq.' + oldD, { session_date: f.nd }); } catch (e) {}
-        try { await sbPatch('video_lessons', 'class_master_id=eq.' + cid + '&session_date=eq.' + oldD, { session_date: f.nd }); } catch (e) {}
-      }
+      if (f.nd !== oldD && stay && await repMoveWithSession(cid, oldD, f.nd, x.school, stay)) errs.push(f.cname + '：授業報告は、新しい日にもう入っているため元の日に残しました');   // ks313
       try { await sbPost('session_change_logs', { class_master_id: cid, period: f.np, old_date: oldD, new_date: f.nd, changed_by: currentStaff.staff_id || '', changed_by_name: currentStaff.name || '' }); } catch (e) {}
       done.push(f);
     } catch (e) { errs.push(f.cname + '：' + String(e.message || e).slice(0, 80)); }
@@ -31832,13 +31841,16 @@ const BACKUP_TABLES = [
   'online_students', 'online_courses', 'online_lessons', 'online_enrollments', 'online_plans'
 ];
 
+// ks313: 1000件ずつ分けて読むので、並び順を決める（決めないと抜けや重なりが出ることがある）。id がない表だけここに
+const BACKUP_KEYS = { staff_permissions: 'staff_id', subject_prices: 'subject_count', subject_prices_jhs: 'subject_count', school_settings: 'school', mt_days: 'mt_date', kosotsu_homeroom: 'student_id',
+  kosotsu_family_profile: 'student_id', kosotsu_dorm_members: 'student_id', kp_student_info: 'student_id,section', iv_round_rows: 'round_id,student_id', kp_plan_notes: 'plan_id', pe_staff: 'staff_uuid' };
 async function backupFetchAll(table) {
   const pageSize = 1000;
   let from = 0;
   let all = [];
   for (;;) {
     const to = from + pageSize - 1;
-    const url = SB_URL + '/rest/v1/' + table + '?select=*';
+    const url = SB_URL + '/rest/v1/' + table + '?select=*&order=' + (BACKUP_KEYS[table] || 'id');
     const res = await fetch(url, {
       headers: {
         'apikey': SB_KEY,
@@ -45653,7 +45665,7 @@ async function sbkSave() {
   var moving = {}; rows.forEach(function (r) { moving[r.s.id] = true; });
   var stay = sbkState.sessions.filter(function (s) { return !moving[s.id]; });
   showLoading('変更中...');
-  var done = 0;
+  var done = 0, repNg = 0;
   try {
     for (var i = 0; i < rows.length; i++) {
       var r = rows[i], s = r.s;
@@ -45669,9 +45681,11 @@ async function sbkSave() {
         if (!sameSlotStays) {
           try { await sbPatch('session_attendance', 'class_master_id=eq.' + cid + '&session_date=eq.' + oldD + (oldP == null ? '&period=is.null' : '&period=eq.' + oldP), { session_date: r.nd, period: r.np }); } catch (e) {}
         }
-        if (r.nd !== oldD && !stay.some(function (x) { return x.session_date === oldD; }) && !rows.some(function (y) { return y !== r && y.od === oldD && y.nd === oldD; })) {
-          try { await sbPatch('class_reports', 'class_master_id=eq.' + cid + '&session_date=eq.' + oldD, { session_date: r.nd }); } catch (e) {}
-          try { await sbPatch('video_lessons', 'class_master_id=eq.' + cid + '&session_date=eq.' + oldD, { session_date: r.nd }); } catch (e) {}
+        if (r.nd !== oldD) {
+          // ks313: 元の日に残る回＝動かさない回・同じ日のまま時限だけ変わる回・このあと動かすほかの学校の回
+          var leftS = stay.filter(function (x) { return x.session_date === oldD; })
+            .concat(rows.filter(function (y, k) { return y !== r && y.od === oldD && (y.nd === oldD || (k > i && repSchool(y.s.school) !== repSchool(s.school))); }).map(function (y) { return y.s; }));
+          if (await repMoveWithSession(cid, oldD, r.nd, s.school, leftS)) repNg++;
         }
         try {
           await sbPost('session_change_logs', { class_master_id: cid, period: r.np, old_date: oldD, new_date: r.nd,
@@ -45681,7 +45695,7 @@ async function sbkSave() {
       done++;
     }
     hideLoading();
-    showToast('📅 ' + done + '回の授業日を変更しました', 'success');
+    showToast('📅 ' + done + '回の授業日を変更しました' + (repNg ? '（授業報告 ' + repNg + '件は、新しい日にもう入っているため元の日に残しました）' : ''), repNg ? 'info' : 'success');
     try { ttpAuto({ removes: rows.map(function (r) { return r.s; }), adds: rows.map(function (r) { return jtFlag(Object.assign({}, r.s, { session_date: r.nd, period: r.np, start_time: r.ns || null, end_time: r.ne || null, room: r.nr || r.s.room || null }), r.j); }) }); } catch (e) {}   // ks108
     var cid2 = cid; sbkClose();
     if (typeof loadSessionList === 'function') { try { loadSessionList(); } catch (e) {} }
@@ -60389,6 +60403,19 @@ async function saveAttendance() {
 }
 
 // ===== ks139: 授業報告は「授業・日付・学校」で1つ（学校なし＝その日の全部の回をまかなう）=====
+// ks313: 授業日を動かしたあと、報告書と動画を新しい日へ。元の日に同じ授業の回が残るときは、その学校だけの報告書なら動かす（1回ずつの変更と同じ）
+//   left＝元の日に残る回（school つき）。動かせなかったもの（新しい日にもう入っている）があれば true
+async function repMoveWithSession(cid, oldD, newD, school, left) {
+  const sch = repSchool(school), base = 'class_master_id=eq.' + cid + '&session_date=eq.' + oldD;
+  let ng = false;
+  try {
+    const reps = await sbGet('class_reports', base + '&select=id,school') || [];
+    const mv = !left.length ? reps : (sch && !left.some(x => repSchool(x.school) === sch) ? reps.filter(x => repSchool(x.school) === sch) : []);
+    for (const x of mv) { try { await sbPatch('class_reports', 'id=eq.' + x.id, { session_date: newD }); } catch (e) { ng = true; } }
+    if (!left.length) await sbPatch('video_lessons', base, { session_date: newD });
+  } catch (e) {}
+  return ng;
+}
 function repSchool(v) { return String(v == null ? '' : v).trim(); }
 // set に入れる：'授業|日付'（どれか1つでもある）と '授業|日付|#学校'
 function repSetAdd(set, cid, date, school) { const b = cid + '|' + date; set.add(b); set.add(b + '|#' + repSchool(school)); }
@@ -71429,7 +71456,7 @@ async function initInterview() {
   const schoolSel = document.getElementById('interview-school');
   if (schoolSel) { schoolSel.innerHTML = '<option value="all">学校：すべて</option>' + SA_SCHOOLS.map(s => '<option>' + s + '</option>').join(''); schoolSel.value = 'all'; }
   const gradeSel = document.getElementById('interview-grade');
-  if (gradeSel) { gradeSel.innerHTML = '<option value="all">学年：すべて</option>' + SA_GRADES.map(g => '<option>' + g + '</option>').join(''); gradeSel.value = 'all'; }
+  if (gradeSel) { gradeSel.innerHTML = '<option value="all">学年：すべて</option>' + divGrades().map(g => '<option>' + g + '</option>').join(''); gradeSel.value = 'all'; }
   // スタッフ名マップ
   try {
     const staff = await sbGet('staff', 'is_active=eq.true&select=staff_id,name') || [];
@@ -73056,6 +73083,8 @@ function isStaffInChargeOf(chargeSchools, school) {
   return chargeSchools.some(c => normSchoolForTodo(c) === target);
 }
 const SA_GRADES = ['1年','2年','3年'];
+// ks313: 今見ている部門の学年（中学部は 中1〜中3）
+function divGrades() { return currentDivision === '中学部' ? ['中1', '中2', '中3'] : currentDivision === '高卒部' ? ['高卒'] : SA_GRADES; }
 const SA_SUBJ_COLOR = { '英語': '#C0392B', '国語': '#8E44AD', '数学': '#2980B9', '理科': '#27AE60', '社会': '#E67E22', 'その他': '#7F8C8D' };
 
 function saPct(n, total) {
@@ -75747,6 +75776,7 @@ function saToggleFilterGrade(item, grade) {
 // フィルタを生徒配列に適用（schools/grades が空ならその条件は無視。AND条件）
 function saApplyFilter(item, arr) {
   const f = saFilter[item] || { schools: [], grades: [] };
+  f.grades = f.grades.filter(g => divGrades().includes(g));   // ks313: 部門を切りかえたあとに、前の部門の学年が残らないように
   return arr.filter(s => {
     if (f.schools.length && !f.schools.includes(s.school)) return false;
     if (f.grades.length && !f.grades.includes(s.grade)) return false;
@@ -75871,6 +75901,11 @@ async function renderEnrollmentFlow() {
       conf = await sbGet('students', 'select=id,name,school,grade,withdraw_status,withdraw_requested_at,withdraw_effective_date,inactive_reason,inactive_at,division&division=eq.'+encodeURIComponent(currentDivision)+'&or=(withdraw_status.eq.'+encodeURIComponent('確定')+',withdraw_status.eq.'+encodeURIComponent('退塾')+')&order=withdraw_effective_date.desc') || [];
     }
     confRows = conf.filter(s => s.inactive_reason !== '除外');
+    // ks313: 退塾の登録がなく「停止（退塾）」だけの子も、停止した日を退塾の日として数える（経営サマリーと同じ）
+    const stopOnly = (await sbGetAll('students', 'select=id,name,school,grade,withdraw_status,withdraw_requested_at,withdraw_effective_date,withdraw_reason,inactive_reason,inactive_at,division&division=eq.' + encodeURIComponent(currentDivision) + '&is_active=eq.false&inactive_reason=eq.' + encodeURIComponent('退塾')) || [])
+      .filter(s => s.withdraw_status !== '確定' && s.withdraw_status !== '退塾');
+    stopOnly.forEach(s => { s.withdraw_effective_date = s.withdraw_effective_date || (s.inactive_at ? toJSTDateStr(new Date(s.inactive_at)) : null); });
+    confRows = confRows.concat(stopOnly);
     // 退塾申し出中（相談中・まだ確定でない）
     const pend = await sbGet('students', 'select=id,name,school,grade,withdraw_status,withdraw_requested_at,withdraw_effective_date,inactive_reason,inactive_at,division&division=eq.'+encodeURIComponent(currentDivision)+'&withdraw_status=eq.申し出&order=withdraw_requested_at.desc') || [];
     pendRows = pend.filter(s => s.inactive_reason !== '除外');
@@ -82370,10 +82405,10 @@ function saRenderItem(key) {
   // ===== 学校・学年 =====
   if (key === 'school_grade') {
     // 学年比（全体内訳：棒/円）
-    const gradeSegs = SA_GRADES.map((g, i) => ({
+    const gradeSegs = divGrades().map((g, i) => ({
       label: g, value: students.filter(s => s.grade === g).length, color: ['#E8923A', '#3B82C4', '#7B5BA0'][i]
     }));
-    const otherGradeN = students.filter(s => s.grade && !SA_GRADES.includes(s.grade)).length;
+    const otherGradeN = students.filter(s => s.grade && !divGrades().includes(s.grade)).length;
     const noGradeN = students.filter(s => !s.grade).length;
     if (otherGradeN) gradeSegs.push({ label: 'その他', value: otherGradeN, color: '#5A9E3C' });
     if (noGradeN) gradeSegs.push({ label: '未設定', value: noGradeN, color: '#BBB' });
@@ -82674,6 +82709,7 @@ function saRenderItem(key) {
 // availSchools: スコープ内で実在する学校（チェック対象）。accent: アクセント色
 function saFilterBar(item, availSchools, accent) {
   const f = saFilter[item] || { schools: [], grades: [] };
+  f.grades = f.grades.filter(g => divGrades().includes(g));   // ks313
   const chip = (label, on, onclick) =>
     '<button onclick="' + onclick + '" style="flex:0 0 auto;padding:5px 12px;border-radius:14px;border:1px solid '
     + (on ? accent : 'var(--border)') + ';background:' + (on ? accent : '#fff') + ';color:' + (on ? '#fff' : 'var(--text)')
@@ -82692,7 +82728,7 @@ function saFilterBar(item, availSchools, accent) {
   h += '<div style="font-size:10px;color:var(--muted);margin-bottom:3px">学年</div>';
   h += '<div style="display:flex;flex-wrap:wrap;gap:6px">';
   h += chip('全学年', f.grades.length === 0, "saToggleFilterGrade('" + item + "','')");
-  SA_GRADES.forEach(g => {
+  divGrades().forEach(g => {
     h += chip(g, f.grades.includes(g), "saToggleFilterGrade('" + item + "','" + g + "')");
   });
   h += '</div>';
@@ -84412,7 +84448,7 @@ function renderRosterList() {
   const schoolsInData = SA_SCHOOLS.filter(sc => roster.some(r => r.school === sc));
   const otherSchools = [...new Set(roster.map(r => r.school).filter(sc => sc && !SA_SCHOOLS.includes(sc)))];
   const schoolBtns = schoolsInData.concat(otherSchools);
-  const gradesInData = SA_GRADES.filter(g => roster.some(r => r.grade === g));
+  const gradesInData = divGrades().filter(g => roster.some(r => r.grade === g));
 
   // フィルタ適用
   const filtered = roster.filter(r => {
